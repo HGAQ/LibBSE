@@ -7,7 +7,10 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
+#include <string>
 #include <stdexcept>
 #include <vector>
 
@@ -26,6 +29,112 @@ void write_wc(const fs::path &file, int iat, int jat, double value)
            << "% atom pair " << iat << ' ' << jat << " R = (0 0 0)\n"
            << "1 1 1\n"
            << "1 1 " << value << " 0\n";
+}
+
+// Expected Wc entry of the multi-file test: distinct for every atom pair,
+// cell, row and column, with exponent notation in the written text.
+double wc_test_real(int iat, int jat, int ir, int row, int col)
+{
+    return 1.0e-3 * (1000 * iat + 100 * jat + 10 * ir + 2 * row + col) + 0.125;
+}
+
+double wc_test_imag(int iat, int jat, int ir, int row, int col)
+{
+    return -2.5e-9 * (1 + iat + 2 * jat + 3 * ir + row * col);
+}
+
+// 2 x 2 atom pairs, 3 cells, 2 x 2 blocks; entry (2,1) omitted (sparse,
+// must stay zero). Cells are written with and without inner spaces.
+void test_wc_reader_parallel_files(const fs::path &root)
+{
+    const fs::path wc_input_dir = root / "wc_parallel_input";
+    const fs::path wc_dir = root / "wc_parallel_librpa.d";
+    fs::create_directories(wc_input_dir);
+    fs::create_directories(wc_dir);
+    const std::vector<libbse::Cell> wc_test_cells{{0, 0, 0}, {-1, 0, 2}, {3, -2, 1}};
+
+    libbse::TensorMap<libbse::Complex> wc_test_bare;
+    for (int iat = 0; iat < 2; ++iat)
+        for (int jat = 0; jat < 2; ++jat)
+            for (int ir = 0; ir < 3; ++ir)
+            {
+                RI::Tensor<libbse::Complex> wc_test_bare_block({2, 2});
+                wc_test_bare_block(0, 0) = libbse::Complex(10.0 * ir, 0.0);
+                wc_test_bare[iat][{jat, wc_test_cells[ir]}] = std::move(wc_test_bare_block);
+
+                std::ostringstream wc_test_name;
+                wc_test_name << "Wc_Mu_" << iat << "_Nu_" << jat << "_iR_" << ir
+                             << "_ifreq_0.mtx";
+                std::ofstream wc_test_output(wc_dir / wc_test_name.str());
+                if (!wc_test_output) throw std::runtime_error("cannot create Wc test file");
+                const libbse::Cell &wc_test_cell = wc_test_cells[ir];
+                wc_test_output << "%%MatrixMarket matrix coordinate complex general\n%\n";
+                if (ir % 2 == 0)
+                    wc_test_output << "% Wc at iR " << ir << " ( " << wc_test_cell[0] << ' '
+                                   << wc_test_cell[1] << ' ' << wc_test_cell[2]
+                                   << " ) and ifreq 0 ( 0.004152 a.u. )\n%\n";
+                else
+                    wc_test_output << "% R = (" << wc_test_cell[0] << ' ' << wc_test_cell[1]
+                                   << ' ' << wc_test_cell[2] << ")\n";
+                wc_test_output << "2 2 3\n" << std::scientific << std::setprecision(15);
+                for (int row = 1; row <= 2; ++row)
+                    for (int col = 1; col <= 2; ++col)
+                    {
+                        if (row == 2 && col == 1) continue;
+                        wc_test_output << row << ' ' << col << ' '
+                                       << wc_test_real(iat, jat, ir, row, col) << ' '
+                                       << wc_test_imag(iat, jat, ir, row, col) << '\n';
+                    }
+            }
+
+    libbse::InputParameters wc_test_options;
+    wc_test_options.input_dir = wc_input_dir.string();
+    wc_test_options.screened_dir = wc_dir.string();
+    const auto wc_test_screened = libbse::read_screened_interaction(
+        wc_test_options, wc_test_bare, 3, std::vector<int>{0, 1}, std::vector<int>{0, 1});
+    for (int iat = 0; iat < 2; ++iat)
+        for (int jat = 0; jat < 2; ++jat)
+            for (int ir = 0; ir < 3; ++ir)
+            {
+                const auto &wc_test_block =
+                    wc_test_screened.at(iat).at({jat, wc_test_cells[ir]});
+                for (int row = 1; row <= 2; ++row)
+                    for (int col = 1; col <= 2; ++col)
+                    {
+                        // W = V + Wc; V is 10*ir at (1,1) only.
+                        libbse::Complex wc_test_expected(0.0, 0.0);
+                        if (!(row == 2 && col == 1))
+                            wc_test_expected = libbse::Complex(
+                                wc_test_real(iat, jat, ir, row, col),
+                                wc_test_imag(iat, jat, ir, row, col));
+                        if (row == 1 && col == 1)
+                            wc_test_expected += libbse::Complex(10.0 * ir, 0.0);
+                        // The text round trip at 15 digits must reproduce the doubles.
+                        if (std::abs(wc_test_block(row - 1, col - 1) - wc_test_expected)
+                            > 1.0e-13)
+                            throw std::runtime_error("multi-file Wc reader value is incorrect");
+                    }
+            }
+
+    // A malformed entry anywhere must be reported, not skipped.
+    {
+        std::ofstream wc_bad_output(wc_dir / "Wc_Mu_1_Nu_0_iR_2_ifreq_0.mtx");
+        wc_bad_output << "%%MatrixMarket matrix coordinate complex general\n"
+                      << "% R = (3 -2 1)\n2 2 2\n1 1 0.5 0.0\n1 x 0.5 0.0\n";
+    }
+    bool wc_bad_rejected = false;
+    try
+    {
+        libbse::read_screened_interaction(wc_test_options, wc_test_bare, 3,
+                                          std::vector<int>{0, 1}, std::vector<int>{0, 1});
+    }
+    catch (const std::runtime_error &wc_bad_error)
+    {
+        wc_bad_rejected = std::string(wc_bad_error.what()).find("Wc_Mu_1_Nu_0_iR_2")
+                          != std::string::npos;
+    }
+    if (!wc_bad_rejected)
+        throw std::runtime_error("malformed Wc entry was not rejected with its file name");
 }
 
 void test_coarse_qp_reader(const fs::path &input_dir)
@@ -144,6 +253,7 @@ int main(int argc, char **argv)
         fs::create_directories(wc_dir);
 
         test_coarse_qp_reader(input_dir);
+        test_wc_reader_parallel_files(root);
         test_aims_reader_view(input_dir, root / "adapter_output");
         test_aims_reader_rejects_missing_velocity(
             root / "missing_velocity_input",

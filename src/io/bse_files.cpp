@@ -1,5 +1,6 @@
 #include "utils/memory_views.h"
 #include "bse_files.h"
+#include "aims_text_parser.h"
 
 #include <librpa_file_reader.hpp>
 
@@ -435,6 +436,163 @@ TensorMap<Complex> convert_lri_coefficients(librpa_int::Dataset &dataset)
     return ri_coefficients;
 }
 
+namespace
+{
+// One LibRPA Wc file to read: atom pair (iat, jat) and the index of its cell.
+struct WcFileTask
+{
+    int iat = 0;
+    int jat = 0;
+    std::size_t ir = 0;
+};
+
+// Read the whole Wc file at once; the parser then walks one buffer instead of
+// running one istream extraction per number.
+std::string read_wc_file_text(const fs::path &wc_file)
+{
+    std::ifstream wc_input(wc_file, std::ios::binary);
+    if (!wc_input)
+    {
+        throw std::runtime_error("cannot open screened interaction: " + wc_file.string());
+    }
+    wc_input.seekg(0, std::ios::end);
+    const std::streamoff wc_file_size = wc_input.tellg();
+    if (wc_file_size < 0)
+    {
+        throw std::runtime_error("cannot size screened interaction: " + wc_file.string());
+    }
+    wc_input.seekg(0, std::ios::beg);
+    std::string wc_file_text(static_cast<std::size_t>(wc_file_size), '\0');
+    if (wc_file_size > 0 && !wc_input.read(&wc_file_text[0], wc_file_size))
+    {
+        throw std::runtime_error("failed reading screened interaction: " + wc_file.string());
+    }
+    return wc_file_text;
+}
+
+// Parse the "( Rx Ry Rz )" cell written by LibRPA in a MatrixMarket comment line.
+// Returns false when the line carries no complete cell.
+bool parse_wc_comment_cell(const std::string &wc_comment_line, Cell &wc_cell)
+{
+    const std::size_t wc_left = wc_comment_line.find('(');
+    if (wc_left == std::string::npos)
+    {
+        return false;
+    }
+    const std::size_t wc_right = wc_comment_line.find(')', wc_left);
+    if (wc_right == std::string::npos)
+    {
+        return false;
+    }
+    // Copy the cell text so every integer token ends in whitespace or '\0'.
+    const std::string wc_cell_text =
+        wc_comment_line.substr(wc_left + 1, wc_right - wc_left - 1);
+    const char *wc_cell_cursor = wc_cell_text.c_str();
+    try
+    {
+        wc_cell[0] = aims_read_integer(wc_cell_cursor);
+        wc_cell[1] = aims_read_integer(wc_cell_cursor);
+        wc_cell[2] = aims_read_integer(wc_cell_cursor);
+    }
+    catch (const std::runtime_error &)
+    {
+        return false;
+    }
+    return true;
+}
+
+// Read one complex MatrixMarket Wc(R) file: the cell R from the comment
+// header, then nnz entries "row col re im" (1-based) into a dense tensor.
+void read_wc_matrix_market(const fs::path &wc_file, Cell &wc_cell,
+                           RI::Tensor<Complex> &wc_tensor)
+{
+    const std::string wc_file_text = read_wc_file_text(wc_file);
+    std::size_t wc_line_begin = 0;
+    std::string wc_line;
+    bool wc_found_cell = false;
+    bool wc_found_dimensions = false;
+
+    // Header: banner and '%' comments, then the "nrow ncol nnz" line.
+    while (wc_line_begin < wc_file_text.size())
+    {
+        std::size_t wc_line_end = wc_file_text.find('\n', wc_line_begin);
+        if (wc_line_end == std::string::npos)
+        {
+            wc_line_end = wc_file_text.size();
+        }
+        wc_line = wc_file_text.substr(wc_line_begin, wc_line_end - wc_line_begin);
+        wc_line_begin = wc_line_end + 1;
+        if (!wc_line.empty() && wc_line.front() == '%')
+        {
+            Cell wc_comment_cell{};
+            if (parse_wc_comment_cell(wc_line, wc_comment_cell))
+            {
+                wc_cell = wc_comment_cell;
+                wc_found_cell = true;
+            }
+            continue;
+        }
+        wc_found_dimensions = true;
+        break;
+    }
+    if (!wc_found_cell)
+    {
+        throw std::runtime_error("missing R vector in " + wc_file.string());
+    }
+    if (!wc_found_dimensions)
+    {
+        throw std::runtime_error("invalid MatrixMarket dimensions in " + wc_file.string());
+    }
+
+    int wc_rows = 0;
+    int wc_columns = 0;
+    int wc_entries = 0;
+    try
+    {
+        const char *wc_dimension_cursor = wc_line.c_str();
+        wc_rows = aims_read_integer(wc_dimension_cursor);
+        wc_columns = aims_read_integer(wc_dimension_cursor);
+        wc_entries = aims_read_integer(wc_dimension_cursor);
+    }
+    catch (const std::runtime_error &)
+    {
+        throw std::runtime_error("invalid MatrixMarket dimensions in " + wc_file.string());
+    }
+    if (wc_rows < 0 || wc_columns < 0 || wc_entries < 0)
+    {
+        throw std::runtime_error("invalid MatrixMarket dimensions in " + wc_file.string());
+    }
+
+    const std::size_t wc_row_count = static_cast<std::size_t>(wc_rows);
+    const std::size_t wc_column_count = static_cast<std::size_t>(wc_columns);
+    wc_tensor = RI::Tensor<Complex>({wc_row_count, wc_column_count});
+    // The entry lines start after the dimension line; the buffer is
+    // '\0'-terminated, so a truncated file fails in the number parser.
+    const char *wc_entry_cursor =
+        wc_file_text.c_str() + std::min(wc_line_begin, wc_file_text.size());
+    try
+    {
+        for (int wc_entry = 0; wc_entry < wc_entries; ++wc_entry)
+        {
+            const int wc_row = aims_read_integer(wc_entry_cursor);
+            const int wc_column = aims_read_integer(wc_entry_cursor);
+            const double wc_real = aims_read_real(wc_entry_cursor);
+            const double wc_imag = aims_read_real(wc_entry_cursor);
+            if (wc_row < 1 || wc_column < 1 || wc_row > wc_rows || wc_column > wc_columns)
+            {
+                throw std::runtime_error("entry index out of range");
+            }
+            wc_tensor(static_cast<std::size_t>(wc_row - 1),
+                      static_cast<std::size_t>(wc_column - 1)) = Complex(wc_real, wc_imag);
+        }
+    }
+    catch (const std::runtime_error &)
+    {
+        throw std::runtime_error("invalid MatrixMarket entry in " + wc_file.string());
+    }
+}
+} // namespace
+
 TensorMap<Complex> read_screened_interaction(const InputParameters &options,
                                              const TensorMap<Complex> &bare_coulomb,
                                              std::size_t cell_count,
@@ -446,84 +604,85 @@ TensorMap<Complex> read_screened_interaction(const InputParameters &options,
     const fs::path wc_dir = options.screened_dir.empty()
                                 ? fs::path(options.input_dir).parent_path() / "librpa.d"
                                 : fs::path(options.screened_dir);
+
+    // Every (local I, local J, R) file of this rank, in the former read order.
+    std::vector<WcFileTask> wc_file_tasks;
     for (const int iat : local_i_atoms)
     {
         for (const int jat : local_j_atoms)
         {
             for (std::size_t ir = 0; ir != cell_count; ++ir)
             {
-                std::ostringstream name;
-                name << "Wc_Mu_" << iat << "_Nu_" << jat << "_iR_" << ir << "_ifreq_0.mtx";
-                const fs::path file = wc_dir / name.str();
-                std::ifstream input(file);
-                if (!input)
-                {
-                    throw std::runtime_error("cannot open screened interaction: " + file.string());
-                }
-                std::string line;
-                std::getline(input, line);
-                Cell r{};
-                bool found_r = false;
-                while (std::getline(input, line) && !line.empty() && line.front() == '%')
-                {
-                    const auto left = line.find('(');
-                    const auto right = line.find(')', left);
-                    if (left != std::string::npos && right != std::string::npos)
-                    {
-                        std::istringstream rs(line.substr(left + 1, right - left - 1));
-                        if (rs >> r[0] >> r[1] >> r[2])
-                        {
-                            found_r = true;
-                        }
-                    }
-                }
-                if (!found_r)
-                {
-                    throw std::runtime_error("missing R vector in " + file.string());
-                }
-
-                std::size_t nrow = 0, ncol = 0, nnz = 0;
-                {
-                    std::istringstream dims(line);
-                    if (!(dims >> nrow >> ncol >> nnz))
-                    {
-                        throw std::runtime_error("invalid MatrixMarket dimensions in " +
-                                                 file.string());
-                    }
-                }
-                const auto bare_iter = bare_coulomb.at(iat).find({jat, r});
-                if (bare_iter == bare_coulomb.at(iat).end())
-                {
-                    throw std::runtime_error("Wc R vector is absent from bare Coulomb map");
-                }
-                if (bare_iter->second.shape.size() != 2 || bare_iter->second.shape[0] != nrow ||
-                    bare_iter->second.shape[1] != ncol)
-                {
-                    throw std::runtime_error("Wc and bare Coulomb dimensions differ in " +
-                                             file.string());
-                }
-
-                RI::Tensor<Complex> tensor({nrow, ncol});
-                std::size_t row = 0, col = 0;
-                double re = 0.0, im = 0.0;
-                for (std::size_t inz = 0; inz != nnz; ++inz)
-                {
-                    if (!(input >> row >> col >> re >> im) || row == 0 || col == 0 || row > nrow ||
-                        col > ncol)
-                    {
-                        throw std::runtime_error("invalid MatrixMarket entry in " + file.string());
-                    }
-                    tensor(row - 1, col - 1) = Complex(re, im);
-                }
-                // LibRPA writes the correlation part Wc = W - V.  At the
-                // lowest minimax imaginary-frequency node used here, Fourier
-                // linearity gives W(R,iw0) = V(R) + Wc(R,iw0).  This is the
-                // static-limit real-space interaction contracted by LibRI in
-                // the direct electron-hole kernel.
-                tensor += bare_iter->second;
-                screened[iat][{jat, r}] = std::move(tensor);
+                WcFileTask wc_file_task;
+                wc_file_task.iat = iat;
+                wc_file_task.jat = jat;
+                wc_file_task.ir = ir;
+                wc_file_tasks.push_back(wc_file_task);
             }
         }
+    }
+
+    // Read and parse the files in parallel. Each thread writes only its own
+    // slots; errors are kept per file and rethrown below in file order, so the
+    // reported error does not depend on the thread schedule.
+    std::vector<RI::Tensor<Complex>> wc_file_tensors(wc_file_tasks.size());
+    auto wc_file_tensors_memory = watch_memory("wc_file_tensors", wc_file_tensors);
+    std::vector<Cell> wc_file_cells(wc_file_tasks.size());
+    std::vector<std::string> wc_file_errors(wc_file_tasks.size());
+    const long long wc_file_count = static_cast<long long>(wc_file_tasks.size());
+#pragma omp parallel for schedule(dynamic)
+    for (long long wc_file_index = 0; wc_file_index < wc_file_count; ++wc_file_index)
+    {
+        const WcFileTask &wc_file_task = wc_file_tasks[static_cast<std::size_t>(wc_file_index)];
+        std::ostringstream wc_file_name;
+        wc_file_name << "Wc_Mu_" << wc_file_task.iat << "_Nu_" << wc_file_task.jat
+                     << "_iR_" << wc_file_task.ir << "_ifreq_0.mtx";
+        try
+        {
+            read_wc_matrix_market(wc_dir / wc_file_name.str(),
+                                  wc_file_cells[static_cast<std::size_t>(wc_file_index)],
+                                  wc_file_tensors[static_cast<std::size_t>(wc_file_index)]);
+        }
+        catch (const std::exception &wc_file_error)
+        {
+            wc_file_errors[static_cast<std::size_t>(wc_file_index)] = wc_file_error.what();
+        }
+    }
+    for (const std::string &wc_file_error : wc_file_errors)
+    {
+        if (!wc_file_error.empty())
+        {
+            throw std::runtime_error(wc_file_error);
+        }
+    }
+
+    for (std::size_t wc_file_index = 0; wc_file_index != wc_file_tasks.size(); ++wc_file_index)
+    {
+        const WcFileTask &wc_file_task = wc_file_tasks[wc_file_index];
+        const Cell &wc_cell = wc_file_cells[wc_file_index];
+        RI::Tensor<Complex> &wc_tensor = wc_file_tensors[wc_file_index];
+        const auto bare_iter = bare_coulomb.at(wc_file_task.iat).find({wc_file_task.jat, wc_cell});
+        if (bare_iter == bare_coulomb.at(wc_file_task.iat).end())
+        {
+            throw std::runtime_error("Wc R vector is absent from bare Coulomb map");
+        }
+        if (bare_iter->second.shape.size() != 2
+            || bare_iter->second.shape[0] != wc_tensor.shape[0]
+            || bare_iter->second.shape[1] != wc_tensor.shape[1])
+        {
+            std::ostringstream wc_file_name;
+            wc_file_name << "Wc_Mu_" << wc_file_task.iat << "_Nu_" << wc_file_task.jat
+                         << "_iR_" << wc_file_task.ir << "_ifreq_0.mtx";
+            throw std::runtime_error("Wc and bare Coulomb dimensions differ in "
+                                     + (wc_dir / wc_file_name.str()).string());
+        }
+        // LibRPA writes the correlation part Wc = W - V.  At the
+        // lowest minimax imaginary-frequency node used here, Fourier
+        // linearity gives W(R,iw0) = V(R) + Wc(R,iw0).  This is the
+        // static-limit real-space interaction contracted by LibRI in
+        // the direct electron-hole kernel.
+        wc_tensor += bare_iter->second;
+        screened[wc_file_task.iat][{wc_file_task.jat, wc_cell}] = std::move(wc_tensor);
     }
     return screened;
 }
