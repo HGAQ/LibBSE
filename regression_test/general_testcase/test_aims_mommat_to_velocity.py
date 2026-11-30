@@ -11,7 +11,7 @@ import numpy as np
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "tools" / "aims_mommat_to_velocity.py"
+SCRIPT = ROOT / "tools" / "Formats" / "aims_mommat_to_velocity.py"
 SPEC = importlib.util.spec_from_file_location("aims_mommat_to_velocity", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 CONVERTER = importlib.util.module_from_spec(SPEC)
