@@ -1,0 +1,3 @@
+Eigenvalue(eV) Real(S_x) Imag(S_x) Abs(S_x) Real(S_y) Imag(S_y) Abs(S_y) Real(S_z) Imag(S_z) Abs(S_z)
+2.0 1.0 0.0 1.0 0.0 0.0 0.0 0.0 0.0 0.0
+3.0 0.0 0.0 0.0 1.0 0.0 1.0 0.0 0.0 0.0

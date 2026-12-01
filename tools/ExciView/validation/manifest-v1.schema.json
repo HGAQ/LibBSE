@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ruiyiQM/ExciView/validation/manifest-v1.schema.json",
+  "title": "ExciView golden validation manifest v1",
+  "type": "object",
+  "required": ["schema_version", "name", "metadata", "files", "eigenvector_norms"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "name": {"type": "string", "minLength": 1},
+    "provenance": {"type": "object"},
+    "metadata": {
+      "type": "object",
+      "required": ["aims_version", "k_grid", "n_electrons", "n_spin", "valence_bands", "conduction_bands", "bse_channel", "tda", "cell_volume_bohr3", "dimension"],
+      "properties": {
+        "aims_version": {"type": "string", "minLength": 1},
+        "aims_commit": {"type": ["string", "null"]},
+        "k_grid": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 1}},
+        "n_electrons": {"type": "number", "exclusiveMinimum": 0},
+        "n_spin": {"const": 1},
+        "valence_bands": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "integer", "minimum": 1}},
+        "conduction_bands": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "integer", "minimum": 1}},
+        "bse_channel": {"enum": ["singlet", "triplet"]},
+        "tda": {"const": true},
+        "cell_volume_bohr3": {"type": "number", "exclusiveMinimum": 0},
+        "dimension": {"type": "integer", "minimum": 1}
+      },
+      "additionalProperties": false
+    },
+    "files": {
+      "type": "object",
+      "required": ["control.in", "geometry.in", "aims.out", "bse_eigenvector.csc"],
+      "additionalProperties": {
+        "type": "object",
+        "required": ["bytes", "sha256"],
+        "properties": {
+          "bytes": {"type": "integer", "minimum": 0},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "eigenvector_norms": {
+      "type": "object",
+      "required": ["count", "tolerance"],
+      "properties": {
+        "count": {"type": "integer", "minimum": 1},
+        "tolerance": {"type": "number", "exclusiveMinimum": 0},
+        "observed_max_abs_error": {"type": "number", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "average_density": {
+      "type": "object",
+      "required": ["state_index", "retained_mass", "density_unit", "snippet", "cube_pattern", "expected"],
+      "properties": {
+        "state_index": {"type": "integer", "minimum": 0},
+        "retained_mass": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "density_unit": {"enum": ["bohr^-3", "angstrom^-3"]},
+        "snippet": {"type": "string"},
+        "cube_pattern": {"type": "string"},
+        "expected": {
+          "type": "object",
+          "required": ["hole", "electron"],
+          "properties": {
+            "hole": {"$ref": "#/$defs/density"},
+            "electron": {"$ref": "#/$defs/density"}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "mulliken": {
+      "type": "object",
+      "required": ["state_index", "snippet", "file_pattern", "offset", "expected"],
+      "properties": {
+        "state_index": {"type": "integer", "minimum": 0},
+        "snippet": {"type": "string"},
+        "file_pattern": {"type": "string"},
+        "offset": {"type": "integer", "minimum": 0},
+        "expected": {
+          "type": "object",
+          "required": ["atom_ids", "hole_retained_weight", "hole_omitted_weight", "electron_retained_weight", "electron_omitted_weight", "hole_population_sum", "electron_population_sum", "array_sha256"],
+          "properties": {
+            "atom_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "integer", "minimum": 1}},
+            "hole_retained_weight": {"type": "number"},
+            "hole_omitted_weight": {"type": "number"},
+            "electron_retained_weight": {"type": "number"},
+            "electron_omitted_weight": {"type": "number"},
+            "hole_population_sum": {"type": "number"},
+            "electron_population_sum": {"type": "number"},
+            "array_sha256": {
+              "type": "object",
+              "required": ["hole_atoms", "electron_atoms", "hole_orbitals", "electron_orbitals"],
+              "properties": {
+                "hole_atoms": {"$ref": "#/$defs/sha256"},
+                "electron_atoms": {"$ref": "#/$defs/sha256"},
+                "hole_orbitals": {"$ref": "#/$defs/sha256"},
+                "electron_orbitals": {"$ref": "#/$defs/sha256"}
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "density": {
+      "type": "object",
+      "required": ["full_weight", "retained_weight", "omitted_weight", "request_count", "shape", "origin", "spacing", "data_sha256"],
+      "properties": {
+        "full_weight": {"type": "number"},
+        "retained_weight": {"type": "number"},
+        "omitted_weight": {"type": "number"},
+        "request_count": {"type": "integer", "minimum": 1},
+        "shape": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 1}},
+        "origin": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}},
+        "spacing": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number"}}},
+        "data_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

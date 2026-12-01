@@ -1,0 +1,29 @@
+{
+  "environment": {
+    "ase_version": "3.29.0",
+    "numpy_version": "2.2.6",
+    "platform": "macOS-14.1-arm64-arm-64bit",
+    "python_version": "3.10.9",
+    "scipy_version": "1.15.3"
+  },
+  "exciview_version": "0.1.0",
+  "generated_at": "2026-09-18T21:31:43.291390+00:00",
+  "parameters": {
+    "cube_count": 16,
+    "cube_shape": [
+      24,
+      24,
+      24
+    ],
+    "nonzeros_per_state": 16,
+    "random_reads": 100,
+    "states": 100000
+  },
+  "results": {
+    "all_state_norm_scan_seconds": 1.05619383299927,
+    "cube_streaming_sum_seconds": 0.0380955830005405,
+    "elsi_file_bytes": 20000128,
+    "random_state_read_seconds": 0.013535540998418583
+  },
+  "schema_version": 1
+}
