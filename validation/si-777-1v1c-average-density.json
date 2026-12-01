@@ -1,0 +1,303 @@
+{
+  "schema_version": 1,
+  "name": "Si 7x7x7 periodic BSE average-density golden run",
+  "provenance": {
+    "date": "2026-09-18",
+    "purpose": "End-to-end request mapping, cube validation, retained-mass normalization, and average-density regression; not a physical GW/BSE benchmark",
+    "fhi_aims_base_commit": "2cfe4d723de13d070f58d203111425f661145df1",
+    "fhi_aims_fix_commit": "7eb777bb2cd6dd89d266972d4711740847015974",
+    "bse_euler_job_id": "14582905",
+    "cube_euler_job_id": "14585122",
+    "euler_directory": "/cluster/scratch/zhourui/ExciView/validation/fhiaims-master-fix-7eb777bb2/case-si-777-1v1c-average-density-golden",
+    "artifact_layout": "control.in/aims.out/ELSI/dipoles are the BSE run; cube_control.in/cube_aims.out and the 16 cubes are the companion DFT run with identical geometry, XC, basis, and 7x7x7 full grid",
+    "same_process_cube_note": "Cubes emitted after the BSE solve were nonfinite and were rejected/discarded; the validated companion run uses symmetry_reduced_k_grid .false. so FHI-aims cube k-point indices match the 343-point BSE ordering",
+    "quasiparticle_input": "KS energies with a constructed +0.02 Ha conduction scissor",
+    "cube_grid": "24x24x24 full primitive cell, explicit FHI-aims grid center and edge vectors; cube_content_unit bohr",
+    "snippet_note": "Regenerated from the final ELSI vector; its 16 request pairs were used by the companion cube run",
+    "source_cube_integral_range": [
+      0.9968723047402543,
+      0.9986128685433918
+    ],
+    "generator_environment": {
+      "exciview_version": "0.1.0",
+      "python_version": "3.10.9",
+      "numpy_version": "2.2.6",
+      "scipy_version": "1.15.3",
+      "ase_version": "3.29.0"
+    },
+    "mulliken_euler_job_id": "14586387"
+  },
+  "metadata": {
+    "aims_version": "260824",
+    "aims_commit": null,
+    "k_grid": [
+      7,
+      7,
+      7
+    ],
+    "n_electrons": 28.0,
+    "n_spin": 1,
+    "valence_bands": [
+      14
+    ],
+    "conduction_bands": [
+      15
+    ],
+    "bse_channel": "singlet",
+    "tda": true,
+    "cell_volume_bohr3": 273.33642630208277,
+    "dimension": 343
+  },
+  "files": {
+    "control.in": {
+      "bytes": 9029,
+      "sha256": "df12f001b85f715a0b5b5698e16aeaa3f77bad7a304054b9238e1d571c69f912"
+    },
+    "geometry.in": {
+      "bytes": 313,
+      "sha256": "572018df5a2fd947a65e5bffcd93da358a589cdf1a15afc92b415d82e0e2aa1c"
+    },
+    "energy_qp": {
+      "bytes": 97910,
+      "sha256": "483aef7bd8f2563c47448e857509f5bc87d35ed7928536de6333e4606b5ed85e"
+    },
+    "aims.out": {
+      "bytes": 5674420,
+      "sha256": "be2a76796f4839128072498009b67c2640f7b508bd6c7a38b72076534b773a94"
+    },
+    "bse_eigenvector.csc": {
+      "bytes": 2355852,
+      "sha256": "daac4cc556f9611b01d07e814ad8c79ec2f2ebcda7856ac7f1d656a69b75223c"
+    },
+    "BSE_transition_dipole.dat": {
+      "bytes": 41624,
+      "sha256": "7d7e76298c31f4670433a2688d26db8bc723cc808589bc0cc2bf651d5fd0ef9e"
+    },
+    "cube_snippet.in": {
+      "bytes": 1155,
+      "sha256": "89acddb621ba9ca29b5b3313e3a5b0e12be59bacaf76047947913a23ce4e7e95"
+    },
+    "cube_control.in": {
+      "bytes": 8878,
+      "sha256": "5d58c76894c4b72cb85d1a7df46412dce82e5733c1ea694ec3c7803dc7996979"
+    },
+    "cube_aims.out": {
+      "bytes": 1532678,
+      "sha256": "89b95d1b6631f77d06dad09911201f1e8ec4d22b55aa9a063d296292250889ca"
+    },
+    "cube_001_eigenstate_density_00014_spin_1_k_point_0001.cube": {
+      "bytes": 226132,
+      "sha256": "3cab7d97323281a8f527ad4a17b7f06b6dfc902c6a0e180dad7f6cfda01c1852"
+    },
+    "cube_002_eigenstate_density_00014_spin_1_k_point_0004.cube": {
+      "bytes": 226132,
+      "sha256": "10199326e24ec72fb5d4eca261bd26d622cf9ae97a25f6e03813e61d630fade3"
+    },
+    "cube_003_eigenstate_density_00014_spin_1_k_point_0050.cube": {
+      "bytes": 226132,
+      "sha256": "263b6d5e0f52003296e778022d0370bacde4067ebc7ca96436e2d56d677d459e"
+    },
+    "cube_004_eigenstate_density_00014_spin_1_k_point_0099.cube": {
+      "bytes": 226132,
+      "sha256": "31f69e0b9d8698719d4acc629a19bf3ac27b2924251635ae37565e14fe420f68"
+    },
+    "cube_005_eigenstate_density_00014_spin_1_k_point_0148.cube": {
+      "bytes": 226132,
+      "sha256": "5c0c59f0337986b0b5f8f6d1c669465f3cf3c3289ae89a2b4af381930a079942"
+    },
+    "cube_006_eigenstate_density_00014_spin_1_k_point_0197.cube": {
+      "bytes": 226132,
+      "sha256": "6c141dc014ba9e68a262de64e430d924ad9432815f6701e850b896b8f3b295a3"
+    },
+    "cube_007_eigenstate_density_00014_spin_1_k_point_0246.cube": {
+      "bytes": 226132,
+      "sha256": "4985d86da0e01c541757fc49dd90d1d1d6d6cc97979ec333abf0cbb54b75ae0c"
+    },
+    "cube_008_eigenstate_density_00014_spin_1_k_point_0295.cube": {
+      "bytes": 226132,
+      "sha256": "dfc3f7d1f9f6fff9f1e0cefc48cb3871ec6c47535a7be7ddde845ed49cf13e7a"
+    },
+    "cube_009_eigenstate_density_00015_spin_1_k_point_0001.cube": {
+      "bytes": 226132,
+      "sha256": "708e824da995566f822e7346b8e5666f17e3ab8b98e3007637becfcd935aa720"
+    },
+    "cube_010_eigenstate_density_00015_spin_1_k_point_0004.cube": {
+      "bytes": 226132,
+      "sha256": "d6f3db8416a581ae38d1d494763f53fec2b2788e1ebae68d0fb8d54e8bf5ab34"
+    },
+    "cube_011_eigenstate_density_00015_spin_1_k_point_0050.cube": {
+      "bytes": 226132,
+      "sha256": "d8d17692bf5713d1b253cb6ff4c8e6550461a0128f734eed8d3fc2f7160a0305"
+    },
+    "cube_012_eigenstate_density_00015_spin_1_k_point_0099.cube": {
+      "bytes": 226132,
+      "sha256": "a31599d2248a0de157631744e5c367d450312f09df248fc7e624c3ea9295b0d1"
+    },
+    "cube_013_eigenstate_density_00015_spin_1_k_point_0148.cube": {
+      "bytes": 226132,
+      "sha256": "ab31be6e88a5d977aa40e1b10792dfcf8da661a88db2f64d56a42b6ade3c7f51"
+    },
+    "cube_014_eigenstate_density_00015_spin_1_k_point_0197.cube": {
+      "bytes": 226132,
+      "sha256": "ab31be6e88a5d977aa40e1b10792dfcf8da661a88db2f64d56a42b6ade3c7f51"
+    },
+    "cube_015_eigenstate_density_00015_spin_1_k_point_0246.cube": {
+      "bytes": 226132,
+      "sha256": "a31599d2248a0de157631744e5c367d450312f09df248fc7e624c3ea9295b0d1"
+    },
+    "cube_016_eigenstate_density_00015_spin_1_k_point_0295.cube": {
+      "bytes": 226132,
+      "sha256": "dd38fa92c1e92898b0942b393f87b4732725e96df7b0fcb547a7f732d67493f6"
+    },
+    "mulliken_control.in": {
+      "bytes": 4469,
+      "sha256": "bc78231fa7da5096e019700b6442cd5b5bb6ce7d5e0881132783cc1133e8b9a6"
+    },
+    "mulliken_aims.out": {
+      "bytes": 1829256,
+      "sha256": "6856a5ac5a53e0e6ca85932e53e5c74183b3a99fbba7065a7b85b4140e9f2bc1"
+    },
+    "mulliken_snippet.in": {
+      "bytes": 953,
+      "sha256": "0ea2479fe2171eef833843cc0102852d379d9ac42e3568ef060e2c085a3b4a7e"
+    },
+    "bandmlk1001.out": {
+      "bytes": 12994,
+      "sha256": "3bbef3894bac85524143bad29dfef86929631d8d0bc86f21b8e4082464202301"
+    },
+    "bandmlk1002.out": {
+      "bytes": 12994,
+      "sha256": "1b8116877ca96ea4abaf5e3760344e1afd7926deb1b61cc522b475ed04e89e8d"
+    },
+    "bandmlk1003.out": {
+      "bytes": 12994,
+      "sha256": "7161d94a8e212715bddb3beb49c5b12f2f3ab138fbc9a5d32db6de2ea33685d4"
+    },
+    "bandmlk1004.out": {
+      "bytes": 12994,
+      "sha256": "8e9c9b2d8b8e43e102bf2e3bceff3b2d221c8193f069f5eecce64a539b901c3f"
+    },
+    "bandmlk1005.out": {
+      "bytes": 12994,
+      "sha256": "8ea6a821d0fd7f6b89956d82ea4a0386f6b1a8e7c71063d61c2b3ac2ec5d89a8"
+    },
+    "bandmlk1006.out": {
+      "bytes": 12994,
+      "sha256": "f9553e064c745cc6ef346390f14380d40ea731a15bad837cfea4a1bd8107e327"
+    },
+    "bandmlk1007.out": {
+      "bytes": 12994,
+      "sha256": "1a90d2194da396a08923a27a5264d6c92587ad021675eb62831506d4c4d66124"
+    },
+    "bandmlk1008.out": {
+      "bytes": 12994,
+      "sha256": "fbf51bf30c7967ebf9cecdb153b563cd8affd92f9effb121046e914c73dcded2"
+    }
+  },
+  "eigenvector_norms": {
+    "count": 343,
+    "observed_max_abs_error": 1.5543122344752192e-15,
+    "tolerance": 1e-12
+  },
+  "average_density": {
+    "state_index": 0,
+    "density_unit": "bohr^-3",
+    "snippet": "cube_snippet.in",
+    "cube_pattern": "cube_*_eigenstate_density_{:05d}_spin_1_k_point_{:04d}.cube",
+    "expected": {
+      "hole": {
+        "full_weight": 1.0000000000000022,
+        "retained_weight": 0.9749282160554231,
+        "omitted_weight": 0.025071783944579096,
+        "request_count": 8,
+        "shape": [
+          24,
+          24,
+          24
+        ],
+        "origin": [
+          -0.0,
+          -0.0,
+          0.0
+        ],
+        "spacing": [
+          [
+            0.0,
+            0.11357412964005385,
+            0.11357412964005385
+          ],
+          [
+            0.11357412964005385,
+            -0.0,
+            0.11357412964005385
+          ],
+          [
+            0.11357412964005385,
+            0.11357412964005385,
+            0.0
+          ]
+        ],
+        "data_sha256": "5a1554657c2d0354bf60b18d1afd3d0c47b6e94c13af312c2772de08f0af45ca"
+      },
+      "electron": {
+        "full_weight": 1.0000000000000022,
+        "retained_weight": 0.9749282160554231,
+        "omitted_weight": 0.025071783944579096,
+        "request_count": 8,
+        "shape": [
+          24,
+          24,
+          24
+        ],
+        "origin": [
+          -0.0,
+          -0.0,
+          0.0
+        ],
+        "spacing": [
+          [
+            0.0,
+            0.11357412964005385,
+            0.11357412964005385
+          ],
+          [
+            0.11357412964005385,
+            -0.0,
+            0.11357412964005385
+          ],
+          [
+            0.11357412964005385,
+            0.11357412964005385,
+            0.0
+          ]
+        ],
+        "data_sha256": "b456919c288cf5e03b47d62cde2a2737c603d14a37cf77daf10953b1e451214c"
+      }
+    },
+    "retained_mass": 0.9749
+  },
+  "mulliken": {
+    "state_index": 0,
+    "snippet": "mulliken_snippet.in",
+    "file_pattern": "bandmlk{:04d}.out",
+    "offset": 1001,
+    "expected": {
+      "atom_ids": [
+        1,
+        2
+      ],
+      "hole_retained_weight": 0.9749282160554231,
+      "hole_omitted_weight": 0.025071783944579096,
+      "electron_retained_weight": 0.9749282160554231,
+      "electron_omitted_weight": 0.025071783944579096,
+      "hole_population_sum": 1.0,
+      "electron_population_sum": 1.0,
+      "array_sha256": {
+        "hole_atoms": "606e5166986dd9f186277d16e3d18bae3887a944a829487b59fd8672bbb20251",
+        "electron_atoms": "606e5166986dd9f186277d16e3d18bae3887a944a829487b59fd8672bbb20251",
+        "hole_orbitals": "f2af4399df5c44efcb778d86b9119a17ccea60f268f90080af12e1ff65996d6e",
+        "electron_orbitals": "d626076e5f038a6a9c470353455928dae3e4b7648262eaab3d971f43f714409e"
+      }
+    }
+  }
+}

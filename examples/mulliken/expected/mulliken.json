@@ -1,0 +1,59 @@
+{
+  "active_bands": {
+    "conduction": [
+      41
+    ],
+    "valence": [
+      40
+    ]
+  },
+  "arrays": {
+    "file": "mulliken.npz",
+    "keys": [
+      "atom_ids",
+      "electron_atoms",
+      "electron_orbitals",
+      "hole_atoms",
+      "hole_orbitals"
+    ],
+    "sha256": "0a3a6d058a45864949cef33cf5d24e692a3fbf2a084368968c1e9ab4da72c316"
+  },
+  "kind": "periodic_bse_mulliken",
+  "kpoint_files": [
+    {
+      "aims_kpoint": 1,
+      "file": "bandmlk1001.out",
+      "k_index": 0,
+      "sha256": "c9953b72982c5d6d97c7e2de454e585f93dbccb2c41b30628e85848dccb3730b"
+    },
+    {
+      "aims_kpoint": 2,
+      "file": "bandmlk1002.out",
+      "k_index": 1,
+      "sha256": "558baffd976ad04133f740229bafce9c592b30d735b349703c773293e3996220"
+    }
+  ],
+  "population_sums": {
+    "electron": 1.0000000000000002,
+    "hole": 1.0000000000000002
+  },
+  "run": {
+    "bse_channel": "singlet",
+    "fhi_aims_commit": "independently-authored",
+    "fhi_aims_version": "synthetic-mgo-1",
+    "k_grid": [
+      2,
+      1,
+      1
+    ],
+    "tda": true
+  },
+  "schema_version": 1,
+  "state_index": 0,
+  "weights": {
+    "electron_omitted": 0.0,
+    "electron_retained": 1.0,
+    "hole_omitted": 0.0,
+    "hole_retained": 1.0
+  }
+}

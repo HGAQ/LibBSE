@@ -1,0 +1,17 @@
+FHI-aims version      : synthetic-mgo-1
+Commit number         : independently-authored
+Found k-point grid:         2         1         1
+BSE eigenvectors will be saved.
+calculating BSE singlet states
+| Number of spin channels           :        1
+The structure contains 8 atoms, and a total of 80.000 electrons.
+| Number of k-points                             :       2
+K-point: 1 at 0.000000 0.000000 0.000000 (in units of recip. lattice)
+K-point: 2 at 0.500000 0.000000 0.000000 (in units of recip. lattice)
+Periodic BSE calculation starts...
+n_high_state= 41
+n_low_state= 40
+The volume of the cell is : 503.550335268495
+solve BSE matrix, dimension: 2
+bse result TDA, lowest 20
+Have a nice day.

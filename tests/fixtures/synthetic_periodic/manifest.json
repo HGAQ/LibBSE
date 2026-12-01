@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "name": "Independently authored synthetic periodic contract fixture",
+  "provenance": {
+    "purpose": "Public format/indexing/fail-closed contract fixture; not FHI-aims output and not a physical benchmark",
+    "redistribution": "Authored as part of ExciView and covered by the repository LICENSE"
+  },
+  "metadata": {
+    "aims_version": "synthetic-1",
+    "aims_commit": "independently-authored",
+    "k_grid": [
+      2,
+      1,
+      1
+    ],
+    "n_electrons": 4.0,
+    "n_spin": 1,
+    "valence_bands": [
+      2
+    ],
+    "conduction_bands": [
+      3
+    ],
+    "bse_channel": "singlet",
+    "tda": true,
+    "cell_volume_bohr3": 10.0,
+    "dimension": 2
+  },
+  "files": {
+    "BSE_transition_dipole.dat": {
+      "bytes": 182,
+      "sha256": "11195273d657dbfbe0c0bd97c79704e8f76134a90bc131317202c9a85d20cd78"
+    },
+    "aims.out": {
+      "bytes": 679,
+      "sha256": "d99a34cf1ff650460d0b45e3583c4b2e319440f607b57446d1f9e8f5f5633a50"
+    },
+    "bandmlk1001.out": {
+      "bytes": 426,
+      "sha256": "51cd3499646ceb3c71bf0c630fc200e5e7ded4c365331210a812246442e804c7"
+    },
+    "bse_eigenvector.csc": {
+      "bytes": 184,
+      "sha256": "68257c3b6a0f2d3ec906be8a828d705a64e2a6cdbb2ad55849263d50030f2aaf"
+    },
+    "control.in": {
+      "bytes": 123,
+      "sha256": "6f7c522e3f31450558ce167cc2bd61594cd6fe6ceb38ef3757e5fd354ae7d938"
+    },
+    "cube_001_eigenstate_density_00002_spin_1_k_point_0001.cube": {
+      "bytes": 411,
+      "sha256": "06643ba75e3cdc07ff14796a42876cd4330cf51cb8c6f7943e4df5cf61ecee68"
+    },
+    "cube_002_eigenstate_density_00003_spin_1_k_point_0001.cube": {
+      "bytes": 411,
+      "sha256": "3f02f5b39e9a6e862bd4e37a12c2893462d2b656e202649e96eb1ef4fa856475"
+    },
+    "cube_snippet.in": {
+      "bytes": 348,
+      "sha256": "23a246dc1f141c1bb18dff738afeb77a2b7a71e8e740416fc90d221ed8e7e969"
+    },
+    "geometry.in": {
+      "bytes": 77,
+      "sha256": "43404f9405eaa6c0589d6bb07bc16b84adbf8065d1a14cd38f443911faa45ce5"
+    },
+    "mulliken_snippet.in": {
+      "bytes": 216,
+      "sha256": "f06aecd2c0dc451fb3b18c6b20fb18fd89f077ad6b974df6a99ba69a2ae633c9"
+    }
+  },
+  "eigenvector_norms": {
+    "count": 2,
+    "observed_max_abs_error": 0.0,
+    "tolerance": 1e-12
+  },
+  "average_density": {
+    "state_index": 0,
+    "retained_mass": 1.0,
+    "density_unit": "bohr^-3",
+    "snippet": "cube_snippet.in",
+    "cube_pattern": "cube_*_eigenstate_density_{:05d}_spin_1_k_point_{:04d}.cube",
+    "expected": {
+      "hole": {
+        "full_weight": 1.0,
+        "retained_weight": 1.0,
+        "omitted_weight": 0.0,
+        "request_count": 1,
+        "shape": [
+          2,
+          2,
+          2
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "spacing": [
+          [
+            0.49999996670498265,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.49999996670498265,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.49999996670498265
+          ]
+        ],
+        "data_sha256": "fe5b7d5309402fa73f02fe2905b3d9eeb69d9c468cf3a1b6cfc35f01f27b43ab"
+      },
+      "electron": {
+        "full_weight": 1.0,
+        "retained_weight": 1.0,
+        "omitted_weight": 0.0,
+        "request_count": 1,
+        "shape": [
+          2,
+          2,
+          2
+        ],
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "spacing": [
+          [
+            0.49999996670498265,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.49999996670498265,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.49999996670498265
+          ]
+        ],
+        "data_sha256": "d12b361067e63a5dc640b9aceba9a97488e54a0d09171e72ae55512052fea7ba"
+      }
+    }
+  },
+  "mulliken": {
+    "state_index": 0,
+    "snippet": "mulliken_snippet.in",
+    "file_pattern": "bandmlk{:04d}.out",
+    "offset": 1001,
+    "expected": {
+      "atom_ids": [
+        1
+      ],
+      "hole_retained_weight": 1.0,
+      "hole_omitted_weight": 0.0,
+      "electron_retained_weight": 1.0,
+      "electron_omitted_weight": 0.0,
+      "hole_population_sum": 1.0,
+      "electron_population_sum": 1.0,
+      "array_sha256": {
+        "hole_atoms": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712",
+        "electron_atoms": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712",
+        "hole_orbitals": "3239b05c38b825ebb79f103172438292a22a0951351a6b81be1df5d44776cc65",
+        "electron_orbitals": "fc62429c3e69001d65972cdeb94fb9aa18a7d9c16bc449e1e474e7e41bb95a7d"
+      }
+    }
+  }
+}

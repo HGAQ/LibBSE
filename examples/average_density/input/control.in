@@ -1,0 +1,8 @@
+# Independently authored synthetic MgO metadata; not FHI-aims output.
+xc pbe
+k_grid 2 1 1
+output bse_eigenvectors
+neutral_excitation bse
+bse_s_t singlet
+state_lower_limit 40
+state_upper_limit 41

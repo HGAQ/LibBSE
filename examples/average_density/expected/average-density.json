@@ -1,0 +1,93 @@
+{
+  "arrays": {
+    "file": "average-density.npz",
+    "keys": [
+      "atomic_numbers",
+      "cell_angstrom",
+      "electron_density",
+      "hole_density",
+      "origin_angstrom",
+      "positions_angstrom",
+      "spacing_angstrom"
+    ],
+    "sha256": "ca3c4d665bb21a99a65ca37bad9beeacd4c0ae9b2ae5a4c1b9791b8a50eebd0b"
+  },
+  "cube_files": [
+    {
+      "band": 40,
+      "file": "cube_001_eigenstate_density_00040_spin_1_k_point_0001.cube",
+      "kpoint": 1,
+      "sha256": "3ff8e4696feae2a346a8da23dff3eb3920669eefec82fc8f67cac7a7fa328c13"
+    },
+    {
+      "band": 40,
+      "file": "cube_002_eigenstate_density_00040_spin_1_k_point_0002.cube",
+      "kpoint": 2,
+      "sha256": "edc2d82d9dab87ae6659d5ced6b13bc5c8a2ce5457087417017118bba93e0545"
+    },
+    {
+      "band": 41,
+      "file": "cube_003_eigenstate_density_00041_spin_1_k_point_0001.cube",
+      "kpoint": 1,
+      "sha256": "c7f2c68083e43f4477515b00fe4aa20147582f92f5e9b004e42c7cae5f3052ac"
+    },
+    {
+      "band": 41,
+      "file": "cube_004_eigenstate_density_00041_spin_1_k_point_0002.cube",
+      "kpoint": 2,
+      "sha256": "ed19a11b85ff2eb6ed2f5cb994e4fa486d08c7312f0280690979ca212c89607b"
+    }
+  ],
+  "density_unit": "bohr^-3",
+  "grid": {
+    "origin_angstrom": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "shape": [
+      24,
+      24,
+      24
+    ],
+    "spacing_angstrom": [
+      [
+        0.17541642435259713,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.17541642435259713,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.17541642435259713
+      ]
+    ],
+    "voxel_volume_angstrom3": 0.005397725099458447
+  },
+  "integrals": {
+    "electron": 0.9999958690774358,
+    "hole": 0.9999958431511405
+  },
+  "kind": "periodic_bse_average_density",
+  "schema_version": 1,
+  "state_index": 0,
+  "weights": {
+    "electron": {
+      "full": 1.0,
+      "omitted": 0.0,
+      "request_count": 2,
+      "retained": 1.0
+    },
+    "hole": {
+      "full": 1.0,
+      "omitted": 0.0,
+      "request_count": 2,
+      "retained": 1.0
+    }
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "name": "Si 7x7x7 periodic BSE exporter golden run",
+  "provenance": {
+    "date": "2026-09-18",
+    "purpose": "ELSI format, indexing, normalization, and post-processing validation; not a physical GW benchmark",
+    "fhi_aims_base_commit": "2cfe4d723de13d070f58d203111425f661145df1",
+    "fhi_aims_fix_commit": "7eb777bb2cd6dd89d266972d4711740847015974",
+    "euler_directory": "/cluster/scratch/zhourui/ExciView/validation/fhiaims-master-fix-7eb777bb2/case-si-777-1v1c",
+    "quasiparticle_input": "KS energies with a constructed +0.02 Ha conduction scissor"
+  },
+  "metadata": {
+    "aims_version": "260824",
+    "k_grid": [7, 7, 7],
+    "n_electrons": 28.0,
+    "n_spin": 1,
+    "valence_bands": [14],
+    "conduction_bands": [15],
+    "bse_channel": "singlet",
+    "tda": true,
+    "cell_volume_bohr3": 273.33642630208277,
+    "dimension": 343
+  },
+  "files": {
+    "control.in": {
+      "bytes": 3874,
+      "sha256": "5533efd276426476da0f556b35470c943c0062a1732a30c1dc68b053f7797016"
+    },
+    "geometry.in": {
+      "bytes": 313,
+      "sha256": "572018df5a2fd947a65e5bffcd93da358a589cdf1a15afc92b415d82e0e2aa1c"
+    },
+    "aims.out": {
+      "bytes": 5655938,
+      "sha256": "c5aec7298494f77e23c295db4b20dfbdd84b083b9d20113942a2e3290efe4126"
+    },
+    "bse_eigenvector.csc": {
+      "bytes": 2355852,
+      "sha256": "f65ddc76d1850034e5f130077978b5dd8e67310b0296929c0b0dd7c6a30eaf55"
+    },
+    "BSE_transition_dipole.dat": {
+      "bytes": 41624,
+      "sha256": "cf382232f351ffbab5e54a2a67639831dfcc0ad40667829c076091f613651657"
+    }
+  },
+  "eigenvector_norms": {
+    "count": 343,
+    "observed_max_abs_error": 1.5543122344752192e-15,
+    "tolerance": 1e-12
+  }
+}

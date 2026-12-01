@@ -1,0 +1,94 @@
+{
+  "eigenvector_norms": {
+    "count": 2,
+    "observed_max_abs_error": 0.0,
+    "tolerance": 1e-12
+  },
+  "files": {
+    "aims.out": {
+      "bytes": 698,
+      "sha256": "a1e072d1ba933f14cb5ffd1d6de8255f0c61eb8d3f2d85daf9b8e292199a5a5f"
+    },
+    "bandmlk1001.out": {
+      "bytes": 1294,
+      "sha256": "c9953b72982c5d6d97c7e2de454e585f93dbccb2c41b30628e85848dccb3730b"
+    },
+    "bandmlk1002.out": {
+      "bytes": 1294,
+      "sha256": "558baffd976ad04133f740229bafce9c592b30d735b349703c773293e3996220"
+    },
+    "bse_eigenvector.csc": {
+      "bytes": 224,
+      "sha256": "e5e4d79cee9f5b1741e183e3fc60e3c3b7be88fef0aa3277288d8ff44113e416"
+    },
+    "control.in": {
+      "bytes": 195,
+      "sha256": "0a048bdabf60fa0776713156eaea545bb73b63f5853a770af9207187230c93ac"
+    },
+    "geometry.in": {
+      "bytes": 522,
+      "sha256": "beb683d5b5ee1fbe2d02aba2c7df3ec0241448dd9cbf56fbe044ec728baad162"
+    },
+    "mulliken_snippet.in": {
+      "bytes": 313,
+      "sha256": "2422d945ed1211e1f21512dd8670b5f66f9259fb76ee67e13a43e988e4601346"
+    }
+  },
+  "metadata": {
+    "aims_commit": "independently-authored",
+    "aims_version": "synthetic-mgo-1",
+    "bse_channel": "singlet",
+    "cell_volume_bohr3": 503.550335268495,
+    "conduction_bands": [
+      41
+    ],
+    "dimension": 2,
+    "k_grid": [
+      2,
+      1,
+      1
+    ],
+    "n_electrons": 80.0,
+    "n_spin": 1,
+    "tda": true,
+    "valence_bands": [
+      40
+    ]
+  },
+  "mulliken": {
+    "expected": {
+      "array_sha256": {
+        "electron_atoms": "4fa8ce2f695b8ac434f5701ca0c4c62ea998bd1de0958e78d3a059260e745a9a",
+        "electron_orbitals": "4344f87e1049a3606419df62a85a6aa7554fbf91fce07e420a3c26b111afbc79",
+        "hole_atoms": "a332bbe92512d8d6e66f21c72cf6de09d1d3caa6b808b3a4e9e8b567bbcb57cd",
+        "hole_orbitals": "a245ec8bffbd67ae99466169dc43af8c8cbe0e31a8df470481a98172ec716afb"
+      },
+      "atom_ids": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "electron_omitted_weight": 0.0,
+      "electron_population_sum": 1.0000000000000002,
+      "electron_retained_weight": 1.0,
+      "hole_omitted_weight": 0.0,
+      "hole_population_sum": 1.0000000000000002,
+      "hole_retained_weight": 1.0
+    },
+    "file_pattern": "bandmlk{:04d}.out",
+    "offset": 1001,
+    "snippet": "mulliken_snippet.in",
+    "state_index": 0
+  },
+  "name": "Synthetic MgO Mulliken example",
+  "provenance": {
+    "purpose": "Independently authored synthetic MgO workflow example; not FHI-aims output or a physical benchmark",
+    "redistribution": "Authored as part of ExciView and covered by the repository LICENSE"
+  },
+  "schema_version": 1
+}

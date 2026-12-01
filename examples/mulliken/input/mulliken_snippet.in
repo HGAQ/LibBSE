@@ -1,0 +1,7 @@
+# ExciView Mulliken requests | state 0
+# retained_mass_target=1
+# full_weight=1
+# retained_weight=1
+# omitted_weight=0
+output band_mulliken 0.00000000 0.00000000 0.00000000 0.00000000 0.00000000 0.00000000 2 K_0 K_0
+output band_mulliken 0.50000000 0.00000000 0.00000000 0.50000000 0.00000000 0.00000000 2 K_1 K_1
