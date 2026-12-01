@@ -2,7 +2,8 @@
 /libbse.in
 /libbse.d/
 
-/regression_test/**/__pycache__/
+**/__pycache__/
+*.pyc
 
 /build-ci/
 /ci-deps/
