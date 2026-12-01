@@ -2,7 +2,7 @@
 
 `control.in` and `geometry.in` export KS/RI/Coulomb data and `mommat.h5`; the included Python converter writes `aims_export/velocity_matrix`. NumPy and h5py are required. The exporter runs with one MPI rank and four OpenMP threads on node-local scratch, then copies all outputs back, avoiding the shared-filesystem HDF5 stall recorded in the existing benchmark. `AIMS_EXPORT_THREADS` can override the export thread count within your allocated CPUs.
 
-`control_gw.in` performs native FHI-aims GW in `aims_gw`. It uses the same structure, species/basis, coarse k grid and 16 frequency points as the export stage. Native W/chi0 output is incompatible with `output librpa bse`, so the two aims runs must remain separate. No standalone LibRPA job is used. `output k_eigenvalue 8` is required in addition to `read_write_qpe w` to write all eight regular-grid QP blocks.
+`control_gw.in` performs native FHI-aims GW in `aims_gw`. It uses the same structure, species/basis, coarse k grid and 16 frequency points as the export stage. Native W/chi0 output is incompatible with `output librpa`, so the two aims runs must remain separate. No standalone LibRPA job is used. `output k_eigenvalue 8` is required in addition to `read_write_qpe w` to write all eight regular-grid QP blocks.
 
 `libbse.in` selects `screened_format fhi_aims_chi0`, singlet TDA, ELPA, velocity-gauge spectra and all excitation states. The window is four occupied and three empty bands (FHI-aims bands 11--17; GW also includes band 18).
 

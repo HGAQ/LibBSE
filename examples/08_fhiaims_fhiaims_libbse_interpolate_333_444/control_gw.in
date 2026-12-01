@@ -1,5 +1,5 @@
 # Native aims GW: keep geometry, basis, grid and frequency_points matched to control.in.
-# Do not add output librpa bse: it is incompatible with native W/chi0 export.
+# Do not add output librpa: it is incompatible with native W/chi0 export.
 xc pbe
 relativistic atomic_zora scalar
 override_illconditioning true

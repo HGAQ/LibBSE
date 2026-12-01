@@ -8,7 +8,7 @@ frequency_points 16
 anacon_type 0
 periodic_gw_optimize_kgrid_symmetry inverse
 compute_momentummatrix 0 100 0
-output librpa bse
+output librpa version:1
 
 output band 0.00000000 0.00000000 0.00000000 0.00000000 0.00000000 0.75000000 4
 output band 0.00000000 0.25000000 0.00000000 0.00000000 0.25000000 0.75000000 4

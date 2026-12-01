@@ -2,7 +2,7 @@
 
 `control.in` and `geometry.in` export KS/RI/Coulomb data and `mommat.h5`; the included Python converter writes `aims_export/velocity_matrix`. NumPy and h5py are required. The exporter runs with one MPI rank and four OpenMP threads on node-local scratch, then copies all outputs back, avoiding the shared-filesystem HDF5 stall recorded in the existing benchmark. `AIMS_EXPORT_THREADS` can override the export thread count within your allocated CPUs.
 
-`control_gw.in` performs native FHI-aims GW in `aims_gw`. It uses the same structure, species/basis, coarse k grid and 16 frequency points as the export stage. Native W/chi0 output is incompatible with `output librpa bse`, so the two aims runs must remain separate. No standalone LibRPA job is used.
+`control_gw.in` performs native FHI-aims GW in `aims_gw`. It uses the same structure, species/basis, coarse k grid and 16 frequency points as the export stage. Native W/chi0 output is incompatible with `output librpa`, so the two aims runs must remain separate. No standalone LibRPA job is used.
 
 The 16 `output band` segments in both control files sample all 64 points of the unshifted 4x4x4 grid. `bands_444.in` records those lines. `band_to_energy_qp.py` validates and converts `GW_band1001.out` through `GW_band1016.out` to `aims_gw/energy_qp`, following the existing `11_LibBSE_interpolate` benchmark. The common chemical-potential energy shift cancels from transitions; its e_gs column copies QP energies as a placeholder, while LibBSE obtains KS data from the exporter.
 

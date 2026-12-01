@@ -357,7 +357,7 @@ export AIMS_EXPORT_THREADS=4
 unset NPROCS
 ```
 
-每个例子的 `env.sh` 会保留已导出的程序路径，否则回落到本地旧构建 `build_external_libri/LibBSE` 和 `build_chi0/chi0_main.exe`。因此必须设置上面的程序路径变量，或修改运行副本的 `env.sh`。这些脚本仍含原集群的 module 和动态库路径；在其他环境运行时，应修改副本中的相应路径，并可设置 `LOAD_MODULES=0` 保留当前已配置的 module 环境。
+每个例子的 `env.sh` 会保留已导出的程序路径，否则回落到本地构建 `build/LibBSE` 和 `build_chi0/chi0_main.exe`。因此必须设置上面的程序路径变量，或修改运行副本的 `env.sh`。这些脚本仍含原集群的 module 和动态库路径；在其他环境运行时，应修改副本中的相应路径，并可设置 `LOAD_MODULES=0` 保留当前已配置的 module 环境。
 
 默认资源为 `inter` 分区、1 节点、4 MPI 进程、每进程 1 CPU、64 GB 内存、2 小时；按所在机器修改 `run.sh` 的 `#SBATCH` 行。不设置 `NPROCS` 时，脚本采用 `SLURM_NTASKS`，没有 Slurm 变量则用 4。FHI-aims 的导出阶段采用 1 个 MPI 进程和默认 4 个线程，在节点临时目录运行后复制回来；确保分配的 CPU 足够。
 
@@ -783,7 +783,7 @@ bash run.sh --check
 sbatch --export=ALL run.sh
 ```
 
-先查看 `control.in`。`output librpa bse` 使 FHI-aims 导出 BSE 所需的 KS、RI 和 Coulomb 数据；动量矩阵由 `compute_momentummatrix` 输出到 `mommat.h5`。`run.sh` 将这一阶段放在 `aims_export` 目录，并自动调用 `aims_mommat_to_velocity.py`，把 HDF5 中的动量数据转换为 `aims_export/velocity_matrix`。因而后面的 `abs_gauge velocity` 仍然成立。这里需要第 2 节安装的 NumPy 和 h5py；不能仅将 `mommat.h5` 改名来代替转换。
+先查看 `control.in`。`output librpa version:1` 使 FHI-aims 导出 BSE 所需的 KS、RI 和 Coulomb 数据（2026-11-03 合并后的 FHI-aims 不再接受旧写法 `output librpa bse`，会以 "Unknown 'output librpa' subtag: bse" 退出）；动量矩阵由 `compute_momentummatrix` 输出到 `mommat.h5`。`run.sh` 将这一阶段放在 `aims_export` 目录，并自动调用 `aims_mommat_to_velocity.py`，把 HDF5 中的动量数据转换为 `aims_export/velocity_matrix`。因而后面的 `abs_gauge velocity` 仍然成立。这里需要第 2 节安装的 NumPy 和 h5py；不能仅将 `mommat.h5` 改名来代替转换。
 
 接着阅读 `libbse.in`：
 
@@ -823,7 +823,7 @@ bash run.sh --check
 sbatch --export=ALL run.sh
 ```
 
-运行脚本先以 `control.in` 在 `aims_export` 生成 KS、RI 和速度数据，再以 `control_gw.in` 在 `aims_gw` 做原生 GW。需要分成两次 FHI-aims 运行，是因为本地接口的 `output librpa bse` 不能与原生 W/χ₀ 导出合用。两套输入的结构、基组和粗网格必须一致；本例也保持相同的 16 点频率设置。整个流程无需执行独立 LibRPA 驱动。
+运行脚本先以 `control.in` 在 `aims_export` 生成 KS、RI 和速度数据，再以 `control_gw.in` 在 `aims_gw` 做原生 GW。需要分成两次 FHI-aims 运行，是因为本地接口的 `output librpa` 不能与原生 W/χ₀ 导出合用。两套输入的结构、基组和粗网格必须一致；本例也保持相同的 16 点频率设置。整个流程无需执行独立 LibRPA 驱动。
 
 打开 `control_gw.in`，可以看到原生 GW 的输出设置：
 
