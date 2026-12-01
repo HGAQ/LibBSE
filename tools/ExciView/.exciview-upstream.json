@@ -1,0 +1,10 @@
+{
+  "repository": "https://github.com/ruiyiQM/ExciView",
+  "version": "0.2.0",
+  "tag": "v0.2.0",
+  "file_count": 187,
+  "tree_manifest_sha256": "bf82d0937ee795bc5419dd26f504bee9cbda0aa430e3cda10bd99695a9020478",
+  "max_file_bytes": 512000,
+  "max_tree_bytes": 2621440,
+  "commit_sha": "c4835191dba5dd8c0f6e7cb11a6b1f29f7b84067"
+}
