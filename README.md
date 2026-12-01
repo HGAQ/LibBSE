@@ -10,8 +10,7 @@ LibBSE solves the periodic Bethe–Salpeter equation from FHI-aims/ABACUS/LibRPA
 The migrated calculation path reads data through LibRPA, constructs the BSE
 matrix elements with the external LibRI checkout, and diagonalizes both the
 Tamm–Dancoff (TDA) and full BSE problems with ELPA. Optical analysis is
-velocity-gauge only. The producer-specific derivation and data mapping are
-documented in [`docs/fhi_aims_io.md`](docs/fhi_aims_io.md).
+velocity-gauge only. See the [input formats and data mapping in the LibBSE tutorial](docs/tutorial.md#bse-inputs).
 
 ## How to build LibBSE
 
@@ -77,13 +76,14 @@ LibRPA workflow. The working path consumes:
 - lowest-imaginary-frequency `Wc_Mu_*_Nu_*_iR_*_ifreq_0.mtx` files in the
   sibling `librpa.d`, used as the static-limit approximation.
 
-For direct FHI-aims exports, use `input_format=fhi_aims`. First run
-`tools/aims_mommat_to_velocity.py AIMS_EXPORT_DIR`; it converts `mommat.h5`
-to the canonical `velocity_matrix` while correcting the Fortran HDF5 k-grid
+For direct FHI-aims exports, use `input_format=fhi_aims`. Run the
+[momentum converter](tools/Formats/aims_mommat_to_velocity.py) with
+`python3 tools/Formats/aims_mommat_to_velocity.py AIMS_EXPORT_DIR`. It converts
+`mommat.h5` to the canonical `velocity_matrix` while correcting the Fortran HDF5 k-grid
 axis order. LibBSE aliases that file and the FHI-aims `coulomb_cut_*` files in
 a non-destructive compatibility view. A velocity matrix is required for every
-calculation. Quasiparticle energies must come from the standalone LibRPA step
-(`energy_qp`); FHI-aims `GW_band*.out` files are not a LibBSE input.
+calculation. Use the regular-grid `energy_qp` from the standalone LibRPA step
+or a compatible native FHI-aims GW export.
 
 The coarse `velocity_matrix` contains `velocity_mo` on the SCF k-grid.  If the BSE grid is identical, LibBSE uses those MO matrix elements directly.  For a double-grid calculation, such as the 5x5x5 to 6x6x6 Si example, it transforms the operator through a localized AO/real-space representation and then forms `velocity_mo` with the fine-grid KS wavefunctions.  The final spectrum contraction always uses `velocity_mo`.
 
@@ -135,6 +135,26 @@ Parameter names and enumerated values are case-insensitive. Paths retain their
 case and are resolved relative to the directory containing `libbse.in`.
 Boolean parameters accept `1`, `true`, `t`, `.true.`, or `yes` for true and
 `0`, `false`, `f`, `.false.`, or `no` for false.
+
+## Exciton analysis with ExciView
+
+ExciView analyzes LibBSE eigenvectors and matching FHI-aims orbital cubes.
+Its conditional probability analysis computes the electron density at a fixed
+hole position or the hole density at a fixed electron position, for both TDA
+and full BSE. The package is bundled under [`tools/ExciView/`](tools/ExciView/README.md)
+under the [BSD 3-Clause license](tools/ExciView/LICENSE). LibBSE is licensed
+under the [GNU LGPLv3](LICENSE).
+
+Convert a finished LibBSE run to a NumPy archive with just NumPy installed.
+The band indices are one based. Use `--bse-mode full` for full-BSE output.
+
+```sh
+python3 tools/Formats/libbse_to_exciview.py RUN_DIR --v-start 4 --c-start 7 -o excitons.npz
+```
+
+The [analysis example](examples/09_libbse_exciview_analysis/README.md) runs the
+bundled examples from a plain checkout and shows how to prepare FHI-aims data,
+export LibBSE eigenvectors, and compute a conditional density.
 
 ## Complete parameter reference
 

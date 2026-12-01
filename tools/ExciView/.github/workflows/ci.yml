@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install .
+      - run: python -m unittest discover -s tests -p 'test_*.py'
+      - run: python -m compileall -q exciview
+      - name: Machine contract fixture
+        run: |
+          exciview-validate tests/fixtures/synthetic_periodic tests/fixtures/synthetic_periodic/manifest.json --json | python -m json.tool
+          exciview-report tests/fixtures/synthetic_periodic 0 /tmp/exciview-state-0 --retained-mass 1
+      - name: Synthetic MgO and LiF examples
+        run: |
+          rm -rf /tmp/exciview-mgo-mulliken /tmp/exciview-mgo-density
+          python examples/mulliken/run.py /tmp/exciview-mgo-mulliken
+          python examples/average_density/run.py /tmp/exciview-mgo-density
+          cmp examples/mulliken/expected/mulliken.dat /tmp/exciview-mgo-mulliken/mulliken.dat
+          cmp examples/average_density/expected/avg_hole_state_0.cube /tmp/exciview-mgo-density/avg_hole_state_0.cube
+          cmp examples/average_density/expected/avg_elec_state_0.cube /tmp/exciview-mgo-density/avg_elec_state_0.cube
+          exciview-validate examples/mulliken/input examples/mulliken/input/manifest.json --json | python -m json.tool
+          exciview-validate examples/average_density/input examples/average_density/input/manifest.json --json | python -m json.tool
+          exciview-conditional validate examples/conditional_density/input --json | python -m json.tool
+          python -m unittest discover -s tests -p 'test_examples.py' -v
+      - run: python -m pip wheel . --no-deps --wheel-dir dist
+      - name: Performance benchmark smoke test
+        if: matrix.python-version == '3.12'
+        run: python benchmarks/benchmark_pipeline.py --states 1000 --reads 10 --kpoints 2 --cube-size 8 | python -m json.tool
+      - name: Installed CLI smoke tests
+        working-directory: /tmp
+        run: |
+          exciview --version
+          exciview-spectrum --help
+          exciview-report --help
+          exciview-conditional --help
+          exciview-validate --help

@@ -1,0 +1,13 @@
+.DS_Store
+*.swp
+.ipynb_checkpoints/
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+
+# Removed legacy generated artifacts must not be reintroduced as examples.
+examples/MgO/
+examples/MgO_cube/

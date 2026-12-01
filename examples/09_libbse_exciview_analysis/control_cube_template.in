@@ -1,0 +1,20 @@
+# FHI-aims libBSE_develop export and scalar Bloch orbital cubes.
+# Use matching settings in the separate native GW run.
+xc pbe
+relativistic atomic_zora scalar
+override_illconditioning true
+k_grid 2 2 2
+qpe_calc gw_expt
+frequency_points 16
+# Match these LiF settings in aims_gw/control.in, or omit both in both runs to use FHI-aims defaults.
+default_prodbas_acc 1e-3
+default_max_l_prodbas 3
+anacon_type 0
+periodic_gw_optimize_kgrid_symmetry inverse
+compute_momentummatrix -100 100 0
+output librpa version:1 nodielfunc novxc novexx
+
+# Paste cube_cond_snippet.in here, before the species sections.
+# On small periodic meshes it includes force_complex_eigenvectors .true.
+
+# Append the FHI-aims species defaults for every element in geometry.in.

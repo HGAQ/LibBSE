@@ -1,0 +1,6 @@
+# Rock-salt LiF primitive fcc cell (a = 4.028 Angstrom)
+lattice_vector 0.000000 2.014000 2.014000
+lattice_vector 2.014000 0.000000 2.014000
+lattice_vector 2.014000 2.014000 0.000000
+atom_frac 0.000000 0.000000 0.000000 Li
+atom_frac 0.500000 0.500000 0.500000 F

@@ -1,0 +1,149 @@
+{
+  "average_density": {
+    "cube_pattern": "cube_*_eigenstate_density_{:05d}_spin_1_k_point_{:04d}.cube",
+    "density_unit": "bohr^-3",
+    "expected": {
+      "electron": {
+        "data_sha256": "a80ee29d741bc22afecd1877b3270a5a796aad464569ccdfa3762c82f6c0e4c2",
+        "full_weight": 1.0,
+        "omitted_weight": 0.0,
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "request_count": 2,
+        "retained_weight": 1.0,
+        "shape": [
+          24,
+          24,
+          24
+        ],
+        "spacing": [
+          [
+            0.17541642435259713,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.17541642435259713,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.17541642435259713
+          ]
+        ]
+      },
+      "hole": {
+        "data_sha256": "e49b33066098eaab762293122e92922d2c9f4401591c1c2339767869b9be0cbf",
+        "full_weight": 1.0,
+        "omitted_weight": 0.0,
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "request_count": 2,
+        "retained_weight": 1.0,
+        "shape": [
+          24,
+          24,
+          24
+        ],
+        "spacing": [
+          [
+            0.17541642435259713,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.17541642435259713,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.17541642435259713
+          ]
+        ]
+      }
+    },
+    "retained_mass": 1.0,
+    "snippet": "cube_snippet.in",
+    "state_index": 0
+  },
+  "eigenvector_norms": {
+    "count": 2,
+    "observed_max_abs_error": 0.0,
+    "tolerance": 1e-12
+  },
+  "files": {
+    "aims.out": {
+      "bytes": 698,
+      "sha256": "a1e072d1ba933f14cb5ffd1d6de8255f0c61eb8d3f2d85daf9b8e292199a5a5f"
+    },
+    "bse_eigenvector.csc": {
+      "bytes": 224,
+      "sha256": "e5e4d79cee9f5b1741e183e3fc60e3c3b7be88fef0aa3277288d8ff44113e416"
+    },
+    "control.in": {
+      "bytes": 195,
+      "sha256": "0a048bdabf60fa0776713156eaea545bb73b63f5853a770af9207187230c93ac"
+    },
+    "cube_001_eigenstate_density_00040_spin_1_k_point_0001.cube": {
+      "bytes": 180423,
+      "sha256": "3ff8e4696feae2a346a8da23dff3eb3920669eefec82fc8f67cac7a7fa328c13"
+    },
+    "cube_002_eigenstate_density_00040_spin_1_k_point_0002.cube": {
+      "bytes": 180423,
+      "sha256": "edc2d82d9dab87ae6659d5ced6b13bc5c8a2ce5457087417017118bba93e0545"
+    },
+    "cube_003_eigenstate_density_00041_spin_1_k_point_0001.cube": {
+      "bytes": 180423,
+      "sha256": "c7f2c68083e43f4477515b00fe4aa20147582f92f5e9b004e42c7cae5f3052ac"
+    },
+    "cube_004_eigenstate_density_00041_spin_1_k_point_0002.cube": {
+      "bytes": 180423,
+      "sha256": "ed19a11b85ff2eb6ed2f5cb994e4fa486d08c7312f0280690979ca212c89607b"
+    },
+    "cube_snippet.in": {
+      "bytes": 452,
+      "sha256": "6c5499a3628086a637bb883cd296df0b13424ebf6d4785aec8fe7fc38e44b9ac"
+    },
+    "geometry.in": {
+      "bytes": 522,
+      "sha256": "beb683d5b5ee1fbe2d02aba2c7df3ec0241448dd9cbf56fbe044ec728baad162"
+    }
+  },
+  "metadata": {
+    "aims_commit": "independently-authored",
+    "aims_version": "synthetic-mgo-1",
+    "bse_channel": "singlet",
+    "cell_volume_bohr3": 503.550335268495,
+    "conduction_bands": [
+      41
+    ],
+    "dimension": 2,
+    "k_grid": [
+      2,
+      1,
+      1
+    ],
+    "n_electrons": 80.0,
+    "n_spin": 1,
+    "tda": true,
+    "valence_bands": [
+      40
+    ]
+  },
+  "name": "Synthetic MgO average-density example",
+  "provenance": {
+    "purpose": "Independently authored synthetic MgO workflow example; not FHI-aims output or a physical benchmark",
+    "redistribution": "Authored as part of ExciView and covered by the repository LICENSE"
+  },
+  "schema_version": 1
+}

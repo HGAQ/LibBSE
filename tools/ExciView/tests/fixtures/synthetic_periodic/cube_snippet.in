@@ -1,0 +1,16 @@
+# ExciView average-density cube requests | state 0
+# retained_mass_target=1
+# hole_full_weight=1
+# hole_retained_weight=1
+# hole_omitted_weight=0
+# electron_full_weight=1
+# electron_retained_weight=1
+# electron_omitted_weight=0
+
+# Hole
+output cube eigenstate_density 2
+   cube kpoint 1
+
+# Electron
+output cube eigenstate_density 3
+   cube kpoint 1

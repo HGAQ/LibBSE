@@ -1,0 +1,3 @@
+# Preserve the original bytes of these ExciView subtree files.
+/tools/ExciView/exciview/docs/manual.tex whitespace=-blank-at-eol
+/tools/ExciView/exciview/main.py whitespace=-blank-at-eol

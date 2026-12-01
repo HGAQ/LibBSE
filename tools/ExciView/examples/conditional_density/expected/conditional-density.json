@@ -1,0 +1,54 @@
+{
+  "amplitude_convention": "pv_pc_conj",
+  "arrays": {
+    "file": "conditional-density.npz",
+    "keys": [
+      "atom_numbers",
+      "atom_positions_angstrom",
+      "cell_angstrom",
+      "density",
+      "fixed_orbital_values",
+      "fixed_position_angstrom",
+      "kpoints",
+      "origin_angstrom"
+    ],
+    "sha256": "f72e7b4aad2666f02092a55e1a0b2c715b7f5232f637cb8d6ead7b6dff0e5766"
+  },
+  "bse_approximation": "tda",
+  "cell_average_integral_angstrom_inv3": 0.44107993678102997,
+  "cube_density_unit": "bohr^-3",
+  "descriptors": {
+    "centroid_shift_angstrom": [
+      -0.09078051314977366,
+      -0.026779916066962013,
+      0.017632408220022863
+    ],
+    "inverse_participation_volume_angstrom3": 48.0413128433735,
+    "mean_distance_angstrom": 2.3935303566687036,
+    "rms_radius_angstrom": 2.4610176725645783
+  },
+  "fix_particle": "hole",
+  "input_cube_unit": "angstrom^-3/2",
+  "kind": "periodic_bse_conditional_density",
+  "node_relative_weight": 0.2612063076194702,
+  "normalized_integral": 0.9999999999999999,
+  "npz_density_unit": "angstrom^-3",
+  "parseval_relative_error": 3.6136037961925234e-16,
+  "provenance": {
+    "aims_export/band_out": "03bc6013a0ac4271e320cac6ea9ffeaa18d64867338eecd6e67821240b0f75ba",
+    "aims_export/basis_out": "8f50e8959097abdbd98bebad9a036ac417a371a1a0a07347c6178899a8a6defb",
+    "aims_export/bz_sampling_out": "6d09dbe1f9be986115e5294baaa75f19bfe8d517883775b78ab8cb0acabd3efd",
+    "aims_gw/energy_qp": "bd7209c6b483404b3846587f43ed1f52082917b469e518023dd217df009bd95a",
+    "libbse.d/Excitation_Amplitude_singlet_0.dat": "e2ed5846e142b133bd6ed45ecc862fae1042979f4487a02bf9ee1628a65ff662",
+    "libbse.d/Excitation_Amplitude_singlet_1.dat": "f9019fdcc3f17e9dac260c76101519699eef6dd81ddfd77af3e16feb29351db2",
+    "libbse.d/Excitation_Amplitude_singlet_2.dat": "ff6acc4691f519a19996707c8a573590321591843bec03aeece97ba23ba47575",
+    "libbse.d/Excitation_Amplitude_singlet_3.dat": "e51070b991bcbe5a6c98d6e90a52449ade26bd9d7aab1ab229d7f2482416e6d8",
+    "libbse.d/Excitation_Energy_singlet.dat": "e74cf1c327e7e7882f677f62c8f4fd5f9c7ace117682f81e8d8c8ffefcdbbc34",
+    "libbse.in": "741744517fb96bbf977970ca16867bafb2c32d1b7028b4587e945dc42b3e8006"
+  },
+  "raw_integral_angstrom_inv3": 0.1152128616516022,
+  "schema_version": 1,
+  "source_kind": "libbse",
+  "state": 0,
+  "wavefunction_gauge": "native"
+}

@@ -91,6 +91,7 @@ target_link_libraries(LibBSE PRIVATE libbse_core)
 
 
 option(LIBBSE_BUILD_TESTING "Build LibBSE tests" ON)
+option(LIBBSE_TEST_EXCIVIEW "Run ExciView Python tests via CTest" OFF)
 if(LIBBSE_BUILD_TESTING)
   enable_testing()
 
@@ -180,6 +181,15 @@ if(LIBBSE_BUILD_TESTING)
   add_test(NAME LibBSE_aims_mommat_converter
     COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/regression_test/general_testcase/test_aims_mommat_to_velocity.py)
+
+  add_test(NAME LibBSE_exciview_converter_shim
+    COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/regression_test/general_testcase/test_exciview_converter_shim.py)
+  if(LIBBSE_TEST_EXCIVIEW)
+    add_test(NAME LibBSE_exciview_python
+      COMMAND ${Python3_EXECUTABLE} -m unittest discover -s tests -p "test_*.py" -v
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tools/ExciView")
+  endif()
 
   add_executable(test_molecular_lri_comm
     regression_test/general_testcase/test_molecular_lri_comm.cpp)

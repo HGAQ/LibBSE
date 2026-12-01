@@ -1,0 +1,23 @@
+# LiF 2x2x2 TDA + Full-BSE
+input_dir                  aims_export
+input_format               fhi_aims
+qp_data                    aims_gw/energy_qp
+qp_format                  energy_qp
+screened_format            fhi_aims_w
+screened_dir               aims_gw
+output_dir                 libbse.d
+nocc                       3
+nvirt                      1
+bse_nstates                -1
+bse_solver                 elpa
+bse_spin_types             singlet
+bse_tda                    both
+bse_ri_hartree             1
+bse_use_fine_kgrid         0
+abs_gauge                  velocity
+wavefunction_gauge         native
+out_bse_eigenvectors       true
+spectrum_broadening_ev     0.20
+spectrum_energy_step_ev    0.02
+spectrum_energy_min_ev     0.0
+spectrum_energy_max_ev     25.0

@@ -1,0 +1,12 @@
+# Independently authored synthetic rocksalt MgO geometry for ExciView examples.
+lattice_vector 4.210000 0.000000 0.000000
+lattice_vector 0.000000 4.210000 0.000000
+lattice_vector 0.000000 0.000000 4.210000
+atom_frac 0.000000 0.000000 0.000000 Mg
+atom_frac 0.000000 0.500000 0.500000 Mg
+atom_frac 0.500000 0.000000 0.500000 Mg
+atom_frac 0.500000 0.500000 0.000000 Mg
+atom_frac 0.500000 0.500000 0.500000 O
+atom_frac 0.500000 0.000000 0.000000 O
+atom_frac 0.000000 0.500000 0.000000 O
+atom_frac 0.000000 0.000000 0.500000 O

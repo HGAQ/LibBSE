@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ruiyiQM/ExciView/validation/result-v1.schema.json",
+  "title": "ExciView validation result v1",
+  "type": "object",
+  "required": ["schema_version", "name", "dimension", "max_norm_error"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "name": {"type": "string"},
+    "dimension": {"type": "integer", "minimum": 1},
+    "max_norm_error": {"type": "number", "minimum": 0},
+    "average_density": {
+      "type": "object",
+      "required": ["density_unit", "hole", "electron"],
+      "properties": {
+        "density_unit": {"enum": ["bohr^-3", "angstrom^-3"]},
+        "hole": {"$ref": "#/$defs/density"},
+        "electron": {"$ref": "#/$defs/density"}
+      },
+      "additionalProperties": false
+    },
+    "mulliken": {
+      "type": "object",
+      "required": ["request_count", "hole_retained_weight", "electron_retained_weight", "array_sha256"],
+      "properties": {
+        "request_count": {"type": "integer", "minimum": 1},
+        "hole_retained_weight": {"type": "number", "exclusiveMinimum": 0},
+        "electron_retained_weight": {"type": "number", "exclusiveMinimum": 0},
+        "array_sha256": {
+          "type": "object",
+          "required": ["hole_atoms", "electron_atoms", "hole_orbitals", "electron_orbitals"],
+          "properties": {
+            "hole_atoms": {"$ref": "#/$defs/sha256"},
+            "electron_atoms": {"$ref": "#/$defs/sha256"},
+            "hole_orbitals": {"$ref": "#/$defs/sha256"},
+            "electron_orbitals": {"$ref": "#/$defs/sha256"}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "density": {
+      "type": "object",
+      "required": ["request_count", "retained_weight", "data_sha256"],
+      "properties": {
+        "request_count": {"type": "integer", "minimum": 1},
+        "retained_weight": {"type": "number", "exclusiveMinimum": 0},
+        "data_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

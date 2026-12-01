@@ -9,8 +9,8 @@
 LibBSE 使用 FHI-aims、ABACUS 或 LibRPA 的输出求解周期性 Bethe--Salpeter
 方程。当前计算路径通过 LibRPA 读取数据，使用外部 LibRI 源码构造 BSE
 矩阵元，并用 ELPA 对 Tamm--Dancoff 近似（TDA）和完整 BSE 问题进行对角化。
-光学分析目前仅支持速度规范。不同数据生产程序对应的公式推导和数据映射见
-[`docs/fhi_aims_io_zh.md`](docs/fhi_aims_io_zh.md)。
+光学分析目前仅支持速度规范。输入格式与数据对应关系见
+[LibBSE 使用教程](docs/tutorial.md#bse-inputs)。
 
 ## 编译 LibBSE
 
@@ -65,12 +65,13 @@ LibBSE 从当前工作目录读取 `libbse.in`。`input_dir` 参数指向 LibRPA
 - 同级 `librpa.d` 目录中最低虚频对应的
   `Wc_Mu_*_Nu_*_iR_*_ifreq_0.mtx` 文件，作为静态极限近似。
 
-对于 FHI-aims 直接导出的数据，设置 `input_format=fhi_aims`。先运行
-`tools/aims_mommat_to_velocity.py AIMS_EXPORT_DIR`，把 `mommat.h5` 转为标准
+对于 FHI-aims 直接导出的数据，设置 `input_format=fhi_aims`。运行
+`python3 tools/Formats/aims_mommat_to_velocity.py AIMS_EXPORT_DIR`，使用
+[动量转换脚本](tools/Formats/aims_mommat_to_velocity.py) 将 `mommat.h5` 转为标准
 `velocity_matrix`；脚本会显式修正 Fortran HDF5 的 k 网格轴序。LibBSE 再通过
 非破坏性的兼容视图链接该文件与 `coulomb_cut_*`。所有计算都必须提供速度矩阵。
-准粒子能量必须来自独立 LibRPA 步骤写出的 `energy_qp`；LibBSE 不再读取
-FHI-aims 的 `GW_band*.out`。
+规则网格上的准粒子能量可从独立 LibRPA 步骤或兼容的 FHI-aims 原生 GW
+计算导出的 `energy_qp` 读取。
 
 粗网格 `velocity_matrix` 包含 SCF k 点网格上的 `velocity_mo`。如果 BSE
 网格与其相同，LibBSE 直接使用这些 MO 矩阵元。对于双网格计算，例如 Si 的
@@ -128,6 +129,24 @@ OMP_NUM_THREADS=8 mpirun -n 4 /PATH/build/LibBSE
 
 ABACUS 与 FHI-aims 的完整可运行流程模板见
 [`examples/README.md`](examples/README.md)。
+
+## 使用 ExciView 分析激子
+
+ExciView 读取 LibBSE 本征矢及匹配的 FHI-aims 轨道 cube 文件。条件概率分析
+支持 TDA 和完整 BSE，可在固定空穴位置时计算电子密度，也可在固定电子位置时
+计算空穴密度。[`tools/ExciView/`](tools/ExciView/README.md) 随本仓库一同分发，
+采用 [BSD 3-Clause 许可证](tools/ExciView/LICENSE)。LibBSE 采用
+[GNU LGPLv3 许可证](LICENSE)。
+
+仅安装 NumPy 即可将已完成的 LibBSE 计算转换为 NPZ 文件。能带编号从 1 开始，
+完整 BSE 输出需加 `--bse-mode full`。
+
+```sh
+python3 tools/Formats/libbse_to_exciview.py RUN_DIR --v-start 4 --c-start 7 -o excitons.npz
+```
+
+[激子分析算例](examples/09_libbse_exciview_analysis/README.md) 可直接从克隆的仓库
+运行，并说明如何准备 FHI-aims 输入、导出 LibBSE 本征矢和计算条件概率密度。
 
 ## 完整参数说明
 
