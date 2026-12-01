@@ -21,7 +21,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 LIBBSE_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-export PYTHONPATH="$LIBBSE_ROOT/tools/ExciView:${PYTHONPATH:-}"
+export PYTHONPATH="$LIBBSE_ROOT/tools/ExciView${PYTHONPATH:+:$PYTHONPATH}"
 examples="$LIBBSE_ROOT/tools/ExciView/examples"
 out_dir=${out_dir:-$(mktemp -d "${TMPDIR:-/tmp}/libbse-exciview.XXXXXX")}
 mkdir -p -- "$out_dir"

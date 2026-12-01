@@ -6,6 +6,7 @@ override_illconditioning true
 k_grid 2 2 2
 qpe_calc gw_expt
 frequency_points 16
+# Match these LiF settings in aims_gw/control.in, or omit both in both runs to use FHI-aims defaults.
 default_prodbas_acc 1e-3
 default_max_l_prodbas 3
 anacon_type 0

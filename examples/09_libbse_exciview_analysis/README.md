@@ -54,14 +54,17 @@ band indices consistent across the export, GW, and BSE runs.
    ```
 
 3. **Generate quasiparticle energies and full W.** Run native FHI-aims GW in
-   `aims_gw/` using the same geometry, species defaults, and k mesh. Use
+   `aims_gw/` with the same geometry, species defaults, k mesh, and
+   complex-eigenvector setting as the export. Copy `default_prodbas_acc`
+   and `default_max_l_prodbas` from `aims_export/control.in` to
+   `aims_gw/control.in`. LibBSE rejects auxiliary-basis dimension mismatches
+   between `basis_out` and `periodic_gw_w_q_*_rank_*.dat`. Use
    [the native GW control](../03_fhiaims_fhiaims_libbse_Wmatrix/control_gw.in)
    as a starting point. Replace the Si species and band limits with those for
    your system. Cover the retained bands with `state_lower_limit` and
    `state_upper_limit`. Set `output k_eigenvalue` to the total mesh size
    (8 here), keep `read_write_qpe w`, `output gw_regular_kgrid`, and
-   `periodic_gw_output_w .true.`, and use the same complex-eigenvector
-   setting as the export. This separate run supplies `energy_qp` and
+   `periodic_gw_output_w .true.`. This separate run supplies `energy_qp` and
    `periodic_gw_w_q_*_rank_*.dat` to LibBSE.
 
    ```sh
