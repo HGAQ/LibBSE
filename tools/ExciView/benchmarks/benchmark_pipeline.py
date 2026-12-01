@@ -62,7 +62,7 @@ def run_benchmark(states, nonzeros, reads, kpoints, cube_size):
         exciton.weights = np.full((kpoints, 1, 1), 1.0 / kpoints)
         snippet = directory / "cube_snippet.in"
         with redirect_stdout(sys.stderr):
-            generate_cube_inputs(exciton, 0.0, snippet)
+            generate_cube_inputs(exciton, retained_mass=1.0, filename=snippet)
         atoms = Atoms("H", positions=[[0.0, 0.0, 0.0]], cell=np.eye(3) * 5, pbc=True)
         for kpoint in range(1, kpoints + 1):
             for sequence, band in enumerate((1, 2), start=1):

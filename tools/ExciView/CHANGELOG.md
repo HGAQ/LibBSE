@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1] - 2026-12-01
+
+### Fixed
+
+- Run GitHub Actions CI with Python 3.10–3.12 on Ubuntu 26.04 runners.
+- Use `retained_mass=1.0` in the performance benchmark to include all cubes.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added

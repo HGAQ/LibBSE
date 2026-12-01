@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "exciview"
-version = "0.2.0"
+version = "0.2.1"
 description = "BSE Wavefunction Analysis Tools for FHI-aims"
 readme = "README.md"
 license = { file = "LICENSE" }
