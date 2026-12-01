@@ -94,3 +94,34 @@ jobs:
           GENERAL_OUTCOME: ${{ steps.general.outcome }}
           PHYSICAL_OUTCOME: ${{ steps.physical.outcome }}
         run: python3 regression_test/backend/ci_report.py --build build-ci
+
+  exciview-tests:
+    name: ExciView (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        python: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Check subtree parity
+        run: python3 tools/check_exciview_parity.py
+      - name: Test with NumPy only
+        run: |
+          python3 -m venv "$RUNNER_TEMP/exciview-numpy"
+          source "$RUNNER_TEMP/exciview-numpy/bin/activate"
+          python -m pip install numpy
+          python -c 'from importlib.util import find_spec; assert find_spec("scipy") is find_spec("ase") is None'
+          python regression_test/general_testcase/test_exciview_converter_shim.py
+          bash examples/09_libbse_exciview_analysis/run_examples.sh --numpy-only /tmp/libbse-exciview-numpy
+      - name: Test full ExciView installation
+        run: |
+          python3 -m venv "$RUNNER_TEMP/exciview-full"
+          source "$RUNNER_TEMP/exciview-full/bin/activate"
+          python -m pip install ./tools/ExciView
+          python -m unittest discover -s tools/ExciView/tests -p 'test_*.py' -v
+          bash examples/09_libbse_exciview_analysis/run_examples.sh /tmp/libbse-exciview-full
