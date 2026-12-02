@@ -569,6 +569,23 @@ head 是长波极限的奇异通道，wing 是它与其余通道的耦合。在 
 
 使用速度/动量矩阵与 KS 跃迁能隙构造跃迁偶极矩，再与激子振幅收缩。`length` 等其他值会被拒绝。当前光学分析总会执行，因此所有例子都需要有效的 `velocity_matrix`；不能通过省略本选项跳过速度数据。
 
+#### `velocity_kgrid`、`velocity_file`：速度矩阵所在的 k 网格
+
+**类型：** 字符串。**默认值：** `velocity_kgrid coarse`，`velocity_file` 为空。**取值：** `coarse`、`fine`。
+
+`coarse`：`input_dir/velocity_matrix` 在 SCF k 网格上。细网格 BSE（`bse_use_fine_kgrid 1`）且两套网格不同时，LibBSE 把它从粗网格插值到细网格（AO 基中 k → R → k）。插值只有在 AO 速度矩阵在粗网格超胞内衰减完时才精确，粗网格很小时要小心。
+
+`fine`：速度矩阵直接给在 BSE 细网格上，不再插值，只能与 `bse_use_fine_kgrid 1` 一起使用。`velocity_file` 给出文件（相对路径以 `libbse.in` 所在目录为准），默认 `input_dir/velocity_matrix`。格式与 `velocity_matrix` 相同（文本或 binary v1 单文件），k 点数等于细网格 k 点数，顺序与 `band_kpath_info` 相同。文件不含 k 坐标，LibBSE 只能检查点数，顺序须由使用者保证。启动读入时检查文件头。
+
+此时 SCF 网格的速度矩阵和 KS 本征矢只有在 χ₀ 解析 head/wing 需要时才读取（`librpa_chi0`/`fhi_aims_chi0`、`chi0_headwing true`、且有 singlet 或 triplet）；那时 `input_dir/velocity_matrix` 必须是 SCF 网格的，细网格文件必须用 `velocity_file` 另给。其他情况不需要这两样文件。
+
+**相位必须一致：** 细网格速度矩阵必须用与细网格 KS 本征矢（`band_KS_eigenvector_k_*`）同一套本征矢计算。例如 FHI-aims 在细 `k_grid` 上单独做一次 SCF 得到的 `mommat.h5`，用的是那次 SCF 的本征矢；若细网格 KS 本征矢来自另一次计算（如粗网格 SCF 的 `output band`），各态相位不同，跃迁偶极的干涉项会出错。`wavefunction_gauge native` 不会修正这种差异。
+
+```text
+velocity_kgrid fine
+velocity_file  ../aims_fine_scf/velocity_matrix
+```
+
 #### `wavefunction_gauge`：波函数相位规范
 
 **类型：** 字符串。**默认值：** `auto`。**取值：** `auto`、`native`、`first_k`。

@@ -17,8 +17,9 @@ void resolve_input_format(InputParameters &options);
  *
  * The view aliases the FHI-aims files, maps coulomb_cut_* to the historical
  * LibRPA Coulomb name, and aliases a canonical velocity_matrix created by
- * tools/aims_mommat_to_velocity.py. Velocity is mandatory.
+ * tools/aims_mommat_to_velocity.py; it is mandatory when velocity_required.
  */
-std::filesystem::path prepare_fhi_aims_reader_view(MPI_Comm comm, const InputParameters &options);
+std::filesystem::path prepare_fhi_aims_reader_view(MPI_Comm comm, const InputParameters &options,
+                                                   bool velocity_required);
 
 } // namespace libbse

@@ -2,6 +2,7 @@
 #include "bse_files.h"
 #include "aims_text_parser.h"
 
+#include <../src/utils/constants.h>
 #include <librpa_file_reader.hpp>
 
 #include <RI/global/Global_Func-2.h>
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -417,6 +419,160 @@ QuasiparticleBands read_qp_bands(const InputParameters &options, const librpa_in
         std::cout.precision(precision);
     }
     return qp_bands;
+}
+
+namespace
+{
+// Same header constants as LibRPA's velocity_matrix binary v1 reader.
+constexpr std::int32_t fine_velocity_v1_marker = -12345680;
+constexpr std::int32_t fine_velocity_v1_complex_double = 29;
+
+template <typename T>
+T read_fine_velocity_binary_value(std::ifstream &velocity_input, const std::string &velocity_path)
+{
+    T velocity_header_value{};
+    if (!velocity_input.read(reinterpret_cast<char *>(&velocity_header_value),
+                             sizeof(velocity_header_value)))
+        throw std::runtime_error("truncated fine-grid velocity file: " + velocity_path);
+    return velocity_header_value;
+}
+
+void check_fine_velocity_dimensions(const std::string &velocity_path, int velocity_nk,
+                                    int velocity_nspin, int velocity_nbands,
+                                    int fine_nk, int last_band)
+{
+    if (velocity_nk != fine_nk || velocity_nspin != 1 || velocity_nbands < last_band)
+        throw std::runtime_error(
+            "fine-grid velocity dimensions do not match the BSE grid: file has "
+            + std::to_string(velocity_nk) + " k points, " + std::to_string(velocity_nspin)
+            + " spins, " + std::to_string(velocity_nbands) + " bands; needed "
+            + std::to_string(fine_nk) + " k points, 1 spin, at least "
+            + std::to_string(last_band) + " bands: " + velocity_path);
+}
+
+void read_fine_velocity_binary(const std::string &velocity_path, int fine_nk, int last_band,
+                               FineVelocityWindow &velocity_window)
+{
+    std::ifstream velocity_input(velocity_path, std::ios::binary);
+    std::int32_t velocity_header[7] = {};
+    for (std::int32_t &velocity_header_entry : velocity_header)
+        velocity_header_entry
+            = read_fine_velocity_binary_value<std::int32_t>(velocity_input, velocity_path);
+    // marker, value kind, n_k, n_spin, n_bands, n_aos, n_directions
+    if (velocity_header[0] != fine_velocity_v1_marker
+        || velocity_header[1] != fine_velocity_v1_complex_double || velocity_header[6] != 3)
+        throw std::runtime_error("invalid fine-grid velocity header: " + velocity_path);
+    check_fine_velocity_dimensions(velocity_path, velocity_header[2], velocity_header[3],
+                                   velocity_header[4], fine_nk, last_band);
+    velocity_window.nbands = velocity_header[4];
+
+    // Offset table: one (1-based k index, byte offset) pair per k point.
+    std::vector<std::int64_t> velocity_k_offsets(static_cast<std::size_t>(fine_nk), -1);
+    for (int table_entry = 0; table_entry < fine_nk; ++table_entry)
+    {
+        const std::int32_t velocity_ik
+            = read_fine_velocity_binary_value<std::int32_t>(velocity_input, velocity_path);
+        const std::int64_t velocity_offset
+            = read_fine_velocity_binary_value<std::int64_t>(velocity_input, velocity_path);
+        if (velocity_ik < 1 || velocity_ik > fine_nk || velocity_offset < 0
+            || velocity_k_offsets[velocity_ik - 1] >= 0)
+            throw std::runtime_error("invalid fine-grid velocity k table: " + velocity_path);
+        velocity_k_offsets[velocity_ik - 1] = velocity_offset;
+    }
+
+    const std::size_t velocity_block_size = static_cast<std::size_t>(3)
+        * velocity_window.nbands * velocity_window.nbands;
+    velocity_window.velocity_elements.resize(velocity_block_size * velocity_window.k_count);
+    for (int window_k = 0; window_k < velocity_window.k_count; ++window_k)
+    {
+        velocity_input.seekg(velocity_k_offsets[velocity_window.first_k + window_k]);
+        Complex *velocity_block
+            = velocity_window.velocity_elements.data() + velocity_block_size * window_k;
+        if (!velocity_input.read(reinterpret_cast<char *>(velocity_block),
+                                 static_cast<std::streamsize>(velocity_block_size * sizeof(Complex))))
+            throw std::runtime_error("truncated fine-grid velocity file: " + velocity_path);
+    }
+}
+
+void read_fine_velocity_text(const std::string &velocity_path, int fine_nk, int last_band,
+                             FineVelocityWindow &velocity_window)
+{
+    std::ifstream velocity_input(velocity_path);
+    int velocity_nk = 0;
+    int velocity_nspin = 0;
+    int velocity_nbands = 0;
+    int velocity_nao = 0;
+    if (!(velocity_input >> velocity_nk >> velocity_nspin >> velocity_nbands >> velocity_nao))
+        throw std::runtime_error("invalid fine-grid velocity header: " + velocity_path);
+    check_fine_velocity_dimensions(velocity_path, velocity_nk, velocity_nspin,
+                                   velocity_nbands, fine_nk, last_band);
+    velocity_window.nbands = velocity_nbands;
+    const std::size_t velocity_matrix_size
+        = static_cast<std::size_t>(velocity_nbands) * velocity_nbands;
+    velocity_window.velocity_elements.resize(3 * velocity_matrix_size * velocity_window.k_count);
+
+    // Blocks "direction k spin" in fixed order; stop after the last k point needed.
+    const int window_end = velocity_window.first_k + velocity_window.k_count;
+    for (int ik = 0; ik < window_end; ++ik)
+    {
+        for (int direction = 0; direction < 3; ++direction)
+        {
+            int file_direction = 0;
+            int file_k = 0;
+            int file_spin = 0;
+            if (!(velocity_input >> file_direction >> file_k >> file_spin)
+                || file_direction != direction + 1 || file_k != ik + 1 || file_spin != 1)
+                throw std::runtime_error("unexpected fine-grid velocity block: " + velocity_path);
+            for (std::size_t matrix_element = 0; matrix_element < velocity_matrix_size;
+                 ++matrix_element)
+            {
+                double velocity_real = 0.0;
+                double velocity_imag = 0.0;
+                if (!(velocity_input >> velocity_real >> velocity_imag))
+                    throw std::runtime_error("truncated fine-grid velocity file: " + velocity_path);
+                if (ik < velocity_window.first_k) continue;
+                velocity_window.velocity_elements[
+                    (static_cast<std::size_t>(ik - velocity_window.first_k) * 3 + direction)
+                        * velocity_matrix_size + matrix_element]
+                    = Complex(velocity_real, velocity_imag);
+            }
+        }
+    }
+}
+} // namespace
+
+const Complex &FineVelocityWindow::element(int ik, int direction, int row, int column) const
+{
+    const std::size_t velocity_matrix_index
+        = static_cast<std::size_t>(ik - first_k) * 3 + direction;
+    return velocity_elements[(velocity_matrix_index * nbands + row) * nbands + column];
+}
+
+FineVelocityWindow read_fine_velocity_window(const std::string &velocity_path, int fine_nk,
+                                             int last_band, int first_k, int k_count)
+{
+    if (first_k < 0 || k_count < 0 || first_k + k_count > fine_nk)
+        throw std::invalid_argument("fine-grid velocity k window is outside the BSE grid");
+    FineVelocityWindow velocity_window;
+    velocity_window.first_k = first_k;
+    velocity_window.k_count = k_count;
+
+    // Binary v1 starts with a negative marker; a text file starts with digits.
+    std::ifstream velocity_probe(velocity_path, std::ios::binary);
+    if (!velocity_probe)
+        throw std::runtime_error("cannot open fine-grid velocity file: " + velocity_path);
+    const std::int32_t velocity_marker
+        = read_fine_velocity_binary_value<std::int32_t>(velocity_probe, velocity_path);
+    velocity_probe.close();
+    if (velocity_marker == fine_velocity_v1_marker)
+        read_fine_velocity_binary(velocity_path, fine_nk, last_band, velocity_window);
+    else
+        read_fine_velocity_text(velocity_path, fine_nk, last_band, velocity_window);
+
+    // File unit eV*Angstrom -> Hartree*Bohr, as in LibRPA read_velocity.
+    for (Complex &velocity_element : velocity_window.velocity_elements)
+        velocity_element = librpa_int::ANG2BOHR * velocity_element / librpa_int::HA2EV;
+    return velocity_window;
 }
 
 TensorMap<Complex> convert_lri_coefficients(librpa_int::Dataset &dataset)

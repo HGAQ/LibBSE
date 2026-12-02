@@ -1,6 +1,8 @@
 #include "utils/memory_views.h"
 #include "librpa_api.h"
 #include "io/aims_adapter.h"
+#include "io/bse_files.h"
+#include "io/calculation_reader.h"
 #include <../src/core/epsilon.h>
 #include <../src/utils/constants.h>
 
@@ -27,6 +29,14 @@ void finalize()
 std::shared_ptr<librpa_int::Dataset> read_dataset(
     MPI_Comm comm, const ReaderOptions &options)
 {
+    // SCF-grid velocity and eigenvectors serve coarse-grid optics (direct or
+    // interpolated) and the analytic chi0 head/wing; otherwise they are not read.
+    const libbse::InputParameters &bse_input = libbse::PARAM.inp;
+    const bool velocity_on_fine_grid = bse_input.velocity_kgrid == "fine";
+    const bool headwing_needs_scf_velocity = options.read_ri
+        && bse_input.requires_chi0_headwing();
+    const bool read_scf_optics = !velocity_on_fine_grid || headwing_needs_scf_velocity;
+
     std::string reader_input = options.input_dir;
     if (options.input_format == "fhi_aims")
     {
@@ -34,10 +44,12 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
         adapter_options.input_dir = options.input_dir;
         adapter_options.output_dir = options.output_dir;
         reader_input = libbse::prepare_fhi_aims_reader_view(
-                           comm, adapter_options).string();
+                           comm, adapter_options, read_scf_optics).string();
     }
 
-    librpa::FileReaderOptions reader_options;
+    libbse::CalculationReadOptions calculation_options;
+    calculation_options.read_scf_optics = read_scf_optics;
+    librpa::FileReaderOptions &reader_options = calculation_options.librpa_files;
     reader_options.input_dir = reader_input;
     reader_options.cs_threshold = libbse::PARAM.constants.cs_threshold;
     reader_options.coulomb_threshold = libbse::PARAM.constants.coulomb_threshold;
@@ -49,10 +61,15 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
         && libbse::PARAM.inp.screened_format.find("chi0") != std::string::npos
         && libbse::PARAM.inp.chi0_coulomb_metric == "full";
     reader_options.read_band_data = options.read_band_data;
-    // velocity_matrix is deliberately unconditional in the public LibRPA
-    // reader.  Every LibBSE mode, including IPA and spectrum restart, produces
-    // optical output and therefore follows the same data contract.
-    return librpa::read_dataset_from_files(comm, reader_options);
+    const auto dataset = libbse::read_calculation_files(comm, calculation_options);
+    if (velocity_on_fine_grid)
+    {
+        // Check the header now: the elements are read only after the diagonalization.
+        (void)libbse::read_fine_velocity_window(
+            bse_input.velocity_file, dataset->mf_band.get_n_kpoints(),
+            bse_input.nocc + bse_input.nvirt, 0, 0);
+    }
+    return dataset;
 }
 
 libbse::TensorMap<libbse::Complex> build_bare_coulomb(

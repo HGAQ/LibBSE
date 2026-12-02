@@ -1,6 +1,7 @@
 #include "utils/memory_views.h"
 #include "spectrum.h"
 #include "interface/librpa_api.h"
+#include "io/bse_files.h"
 
 #include <RI/ri/Cell_Nearest.h>
 
@@ -443,8 +444,10 @@ FineVelocityMo prepare_fine_velocity_mo(
     const int pair_dimension = options.nocc * options.nvirt;
     const int dimension = fine_nk * pair_dimension;
     const int selected_bands = options.nocc + options.nvirt;
-    if (dataset->velocity_matrix.size() != 1
-        || static_cast<int>(dataset->velocity_matrix[0].size()) != coarse_nk)
+    const bool velocity_on_fine_grid = options.velocity_kgrid == "fine";
+    if (!velocity_on_fine_grid
+        && (dataset->velocity_matrix.size() != 1
+            || static_cast<int>(dataset->velocity_matrix[0].size()) != coarse_nk))
         throw std::runtime_error("coarse-grid velocity matrix was not loaded");
     if (band_gauge_phases.size()
         != static_cast<std::size_t>(fine_nk) * selected_bands)
@@ -486,6 +489,38 @@ FineVelocityMo prepare_fine_velocity_mo(
         grids_match = std::abs(coarse.x - fine.x) <= PARAM.constants.kpoint_tolerance
                       && std::abs(coarse.y - fine.y) <= PARAM.constants.kpoint_tolerance
                       && std::abs(coarse.z - fine.z) <= PARAM.constants.kpoint_tolerance;
+    }
+    if (velocity_on_fine_grid)
+    {
+        // velocity_file is on the BSE k list (band_kpath_info order): no interpolation.
+        // Only the k points of this rank's pairs are read.
+        const int velocity_first_k = partition.first / pair_dimension;
+        const int velocity_k_count = partition.count == 0 ? 0
+            : (partition.first + partition.count - 1) / pair_dimension - velocity_first_k + 1;
+        const FineVelocityWindow velocity_window = read_fine_velocity_window(
+            options.velocity_file, fine_nk, last_band, velocity_first_k, velocity_k_count);
+        auto velocity_window_memory = libbse::watch_memory(
+            "spectrum.velocity_window", velocity_window.velocity_elements);
+        for (int local_pair = 0; local_pair < partition.count; ++local_pair)
+        {
+            const int pair = partition.first + local_pair;
+            const int ik = pair / pair_dimension;
+            const int pair_in_k = pair % pair_dimension;
+            const int i = pair_in_k / options.nvirt;
+            const int a = pair_in_k % options.nvirt;
+            // Producer gauge -> gauged wavefunctions, as in the same-grid branch below:
+            // <i|v|a> -> p_a conj(p_i) <i|v|a>.
+            const Complex gauge_factor
+                = band_gauge_phases[static_cast<std::size_t>(ik) * selected_bands
+                                    + options.nocc + a]
+                  * std::conj(band_gauge_phases[
+                      static_cast<std::size_t>(ik) * selected_bands + i]);
+            for (int direction = 0; direction < 3; ++direction)
+                fine_velocity.values[velocity_index(direction, local_pair, partition.count)]
+                    = gauge_factor * velocity_window.element(
+                          ik, direction, qp.ncore + options.nocc + a, qp.ncore + i);
+        }
+        return fine_velocity;
     }
     if (grids_match)
     {

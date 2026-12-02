@@ -116,7 +116,8 @@ void resolve_input_format(InputParameters &options)
     }
 }
 
-fs::path prepare_fhi_aims_reader_view(MPI_Comm comm, const InputParameters &options)
+fs::path prepare_fhi_aims_reader_view(MPI_Comm comm, const InputParameters &options,
+                                      bool velocity_required)
 {
     const fs::path source(options.input_dir);
     const fs::path view = fs::path(options.output_dir) / "fhi_aims_reader_view";
@@ -165,7 +166,7 @@ fs::path prepare_fhi_aims_reader_view(MPI_Comm comm, const InputParameters &opti
             }
             // The reader requires velocity_matrix in the canonical storage convention.
             // Convert native aims output with tools/aims_mommat_to_velocity.py first.
-            install_velocity(source, view);
+            if (velocity_required) install_velocity(source, view);
         }
         catch (const std::exception &error)
         {

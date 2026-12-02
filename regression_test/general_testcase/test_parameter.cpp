@@ -111,6 +111,40 @@ void test_coarse_kgrid_mode()
             "coarse-k-grid mode was not accepted");
 }
 
+// velocity_kgrid: coarse is the default; fine keeps the given file path.
+void test_velocity_kgrid_options()
+{
+    libbse::Parameter velocity_default_parameter;
+    velocity_default_parameter.parse("input_dir data\n", "/tmp");
+    require(velocity_default_parameter.inp.velocity_kgrid == "coarse"
+                && velocity_default_parameter.inp.velocity_file.empty(),
+            "velocity_kgrid default changed");
+
+    libbse::Parameter velocity_fine_parameter;
+    velocity_fine_parameter.parse(
+        "input_dir data\nvelocity_kgrid FINE\nvelocity_file ../fine/velocity_matrix\n", "/tmp");
+    require(velocity_fine_parameter.inp.velocity_kgrid == "fine",
+            "velocity_kgrid fine was not parsed case-insensitively");
+    require(velocity_fine_parameter.inp.velocity_file == "/fine/velocity_matrix",
+            "velocity_file was not resolved against libbse.in");
+    require(!velocity_fine_parameter.inp.requires_chi0_headwing(),
+            "a Wc input does not need chi0 head/wing");
+
+    // Without velocity_file the fine velocity is the one in input_dir.
+    libbse::Parameter velocity_input_dir_parameter;
+    velocity_input_dir_parameter.parse("input_dir data\nvelocity_kgrid fine\n", "/tmp");
+    require(velocity_input_dir_parameter.inp.velocity_file == "/tmp/data/velocity_matrix",
+            "default fine velocity file is not input_dir/velocity_matrix");
+
+    // IPA computes no screening, so no head/wing needs the SCF-grid velocity.
+    libbse::Parameter velocity_ipa_parameter;
+    velocity_ipa_parameter.parse(
+        "input_dir data\nscreened_format librpa_chi0\nchi0_coulomb_metric full\n"
+        "chi0_headwing true\nbse_spin_types ipa\nbse_tda tda\nvelocity_kgrid fine\n", "/tmp");
+    require(!velocity_ipa_parameter.inp.requires_chi0_headwing(),
+            "IPA was treated as needing chi0 head/wing");
+}
+
 void test_invalid_or_unsupported_parameters_are_rejected()
 {
     const auto rejected = [](const std::string &contents)
@@ -152,6 +186,13 @@ void test_invalid_or_unsupported_parameters_are_rejected()
     require(rejected("bse_screened_a_hermitian true\nbse_memory_optimized false\n"),
             "Hermitian reconstruction on the legacy path was accepted");
     require(rejected("bse_memory_optimized unknown\n"), "malformed memory flag was not rejected");
+    require(rejected("velocity_kgrid band\n"), "unknown velocity_kgrid was accepted");
+    require(rejected("velocity_kgrid fine\nbse_use_fine_kgrid 0\n"),
+            "fine velocity on a single-grid run was accepted");
+    require(rejected("velocity_file fine/velocity_matrix\n"),
+            "velocity_file without velocity_kgrid fine was accepted");
+    require(rejected("screened_format librpa_chi0\nchi0_coulomb_metric full\nchi0_headwing true\nvelocity_kgrid fine\n"),
+            "chi0 head/wing without an SCF-grid velocity was accepted");
     require(rejected("bse_nstates zero\n"), "malformed integer was not rejected");
     require(rejected("suffix old_output\n"), "obsolete suffix parameter was not rejected");
     require(rejected("read_file_dir old_input\n"),
@@ -185,6 +226,7 @@ int main()
         test_whitespace_separated_parameters();
         test_librpa_style_assignments_and_last_value_wins();
         test_coarse_kgrid_mode();
+        test_velocity_kgrid_options();
         test_invalid_or_unsupported_parameters_are_rejected();
     }
     catch (const std::exception &error)

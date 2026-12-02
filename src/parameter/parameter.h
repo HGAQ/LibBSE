@@ -68,6 +68,13 @@ struct InputParameters
     // contracted for spectra. Existing spectrum-only restarts need these files.
     bool out_bse_eigenvectors = true;
     std::string abs_gauge = "velocity";
+    // k list of the velocity/momentum matrix used for optics: "coarse" = the SCF k
+    // list of input_dir (interpolated to the fine BSE grid when they differ),
+    // "fine" = the BSE fine k list in band_kpath_info order (used directly).
+    std::string velocity_kgrid = "coarse";
+    // Fine-grid velocity file for velocity_kgrid fine; default <input_dir>/velocity_matrix.
+    // Must be given when the chi0 head/wing needs the SCF-grid file in input_dir.
+    std::string velocity_file;
     std::string wavefunction_gauge = "auto";
     double spectrum_broadening_ev = 0.10;
     double spectrum_energy_step_ev = 0.01;
@@ -82,6 +89,7 @@ struct InputParameters
     bool requires_hartree() const noexcept;
     bool requires_screened() const noexcept;
     bool ipa_only() const noexcept;
+    bool requires_chi0_headwing() const noexcept;
 };
 
 struct InteractionCoefficients

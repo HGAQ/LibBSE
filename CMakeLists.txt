@@ -69,6 +69,7 @@ add_library(libbse_core
   src/io/chi0_screening.cpp
   src/io/rpa_chi0.cpp
   src/io/bse_files.cpp
+  src/io/calculation_reader.cpp
   src/io/aims_adapter.cpp
   src/parameter/parameter.cpp
   src/utils/profiler.cpp

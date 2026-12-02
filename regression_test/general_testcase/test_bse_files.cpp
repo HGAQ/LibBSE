@@ -1,10 +1,12 @@
 #include "io/bse_files.h"
 #include "io/aims_adapter.h"
 
+#include <../src/utils/constants.h>
 #include <librpa_file_reader.hpp>
 #include <mpi.h>
 
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -137,6 +139,117 @@ void test_wc_reader_parallel_files(const fs::path &root)
         throw std::runtime_error("malformed Wc entry was not rejected with its file name");
 }
 
+// Distinct value of every velocity element in file units (eV*Angstrom).
+libbse::Complex velocity_test_value(int ik, int direction, int row, int column)
+{
+    return libbse::Complex(1.0 + 1000 * ik + 100 * direction + 10 * row + column,
+                           -0.5 - ik + 0.25 * row - 0.125 * column);
+}
+
+void write_velocity_text(const fs::path &velocity_path, int nk, int nbands)
+{
+    std::ofstream velocity_output(velocity_path);
+    velocity_output << nk << "\n1\n" << nbands << '\n' << nbands << '\n'
+                    << std::setprecision(17);
+    for (int ik = 0; ik < nk; ++ik)
+        for (int direction = 0; direction < 3; ++direction)
+        {
+            velocity_output << direction + 1 << ' ' << ik + 1 << " 1\n";
+            for (int row = 0; row < nbands; ++row)
+                for (int column = 0; column < nbands; ++column)
+                {
+                    const libbse::Complex velocity_test_element
+                        = velocity_test_value(ik, direction, row, column);
+                    velocity_output << velocity_test_element.real() << ' '
+                                    << velocity_test_element.imag() << '\n';
+                }
+        }
+}
+
+// k blocks are written in reverse order, so the offset table must be honoured.
+void write_velocity_binary(const fs::path &velocity_path, int nk, int nbands)
+{
+    std::ofstream velocity_output(velocity_path, std::ios::binary);
+    const std::int32_t velocity_header[7] = {-12345680, 29, nk, 1, nbands, nbands, 3};
+    velocity_output.write(reinterpret_cast<const char *>(velocity_header),
+                          sizeof(velocity_header));
+    const std::int64_t velocity_block_bytes = 3LL * nbands * nbands * sizeof(libbse::Complex);
+    for (int ik = 0; ik < nk; ++ik)
+    {
+        const std::int32_t velocity_ik = ik + 1;
+        const std::int64_t velocity_offset
+            = sizeof(velocity_header) + 12LL * nk + (nk - 1 - ik) * velocity_block_bytes;
+        velocity_output.write(reinterpret_cast<const char *>(&velocity_ik), sizeof(velocity_ik));
+        velocity_output.write(reinterpret_cast<const char *>(&velocity_offset),
+                              sizeof(velocity_offset));
+    }
+    for (int ik = nk - 1; ik >= 0; --ik)
+        for (int direction = 0; direction < 3; ++direction)
+            for (int row = 0; row < nbands; ++row)
+                for (int column = 0; column < nbands; ++column)
+                {
+                    const libbse::Complex velocity_test_element
+                        = velocity_test_value(ik, direction, row, column);
+                    velocity_output.write(
+                        reinterpret_cast<const char *>(&velocity_test_element),
+                        sizeof(velocity_test_element));
+                }
+}
+
+bool velocity_file_rejected(const fs::path &velocity_path, int fine_nk, int last_band)
+{
+    try
+    {
+        libbse::read_fine_velocity_window(velocity_path.string(), fine_nk, last_band, 0, fine_nk);
+    }
+    catch (const std::runtime_error &)
+    {
+        return true;
+    }
+    return false;
+}
+
+void test_fine_velocity_reader(const fs::path &root)
+{
+    const int velocity_nk = 4;
+    const int velocity_nbands = 3;
+    const fs::path velocity_text_path = root / "velocity_text";
+    const fs::path velocity_binary_path = root / "velocity_binary";
+    write_velocity_text(velocity_text_path, velocity_nk, velocity_nbands);
+    write_velocity_binary(velocity_binary_path, velocity_nk, velocity_nbands);
+
+    for (const fs::path &velocity_path : {velocity_text_path, velocity_binary_path})
+    {
+        const libbse::FineVelocityWindow velocity_window = libbse::read_fine_velocity_window(
+            velocity_path.string(), velocity_nk, 2, 1, 2);
+        for (int ik = 1; ik < 3; ++ik)
+            for (int direction = 0; direction < 3; ++direction)
+                for (int row = 0; row < velocity_nbands; ++row)
+                    for (int column = 0; column < velocity_nbands; ++column)
+                    {
+                        const libbse::Complex velocity_expected = librpa_int::ANG2BOHR
+                            * velocity_test_value(ik, direction, row, column)
+                            / librpa_int::HA2EV;
+                        if (velocity_window.element(ik, direction, row, column)
+                            != velocity_expected)
+                            throw std::runtime_error("fine velocity value is incorrect");
+                    }
+        // A coarse-grid file (wrong k count) or too few bands must not be accepted.
+        if (!velocity_file_rejected(velocity_path, velocity_nk + 1, 2)
+            || !velocity_file_rejected(velocity_path, velocity_nk, velocity_nbands + 1))
+            throw std::runtime_error("mismatched fine velocity file was accepted");
+        // An empty rank reads no k point.
+        if (!libbse::read_fine_velocity_window(velocity_path.string(), velocity_nk, 2, 0, 0)
+                 .velocity_elements.empty())
+            throw std::runtime_error("empty fine velocity window is not empty");
+        fs::resize_file(velocity_path, fs::file_size(velocity_path) - 20);
+        if (!velocity_file_rejected(velocity_path, velocity_nk, 2))
+            throw std::runtime_error("truncated fine velocity file was accepted");
+    }
+    if (!velocity_file_rejected(root / "velocity_missing", velocity_nk, 2))
+        throw std::runtime_error("missing fine velocity file was accepted");
+}
+
 void test_coarse_qp_reader(const fs::path &input_dir)
 {
     std::ofstream output(input_dir / "energy_qp");
@@ -202,7 +315,7 @@ void test_aims_reader_view(const fs::path &input_dir, const fs::path &output_dir
         || options.wavefunction_gauge != "native")
         throw std::runtime_error("FHI-aims input auto-detection failed");
     const fs::path view = libbse::prepare_fhi_aims_reader_view(
-        MPI_COMM_WORLD, options);
+        MPI_COMM_WORLD, options, true);
     if (!fs::is_symlink(view / "coulomb_unshrinked_cut_0.txt")
         || !fs::is_symlink(view / "velocity_matrix")
         || fs::file_size(view / "velocity_matrix") == 0)
@@ -225,7 +338,7 @@ void test_aims_reader_rejects_missing_velocity(
     bool rejected = false;
     try
     {
-        (void)libbse::prepare_fhi_aims_reader_view(MPI_COMM_WORLD, options);
+        (void)libbse::prepare_fhi_aims_reader_view(MPI_COMM_WORLD, options, true);
     }
     catch (const std::runtime_error &)
     {
@@ -234,6 +347,8 @@ void test_aims_reader_rejects_missing_velocity(
     if (!rejected)
         throw std::runtime_error(
             "FHI-aims input without velocity data was not rejected");
+    // A run that uses no SCF-grid velocity must not require the file.
+    (void)libbse::prepare_fhi_aims_reader_view(MPI_COMM_WORLD, options, false);
 }
 
 } // namespace
@@ -254,6 +369,7 @@ int main(int argc, char **argv)
 
         test_coarse_qp_reader(input_dir);
         test_wc_reader_parallel_files(root);
+        test_fine_velocity_reader(root);
         test_aims_reader_view(input_dir, root / "adapter_output");
         test_aims_reader_rejects_missing_velocity(
             root / "missing_velocity_input",

@@ -160,6 +160,12 @@ bool InputParameters::ipa_only() const noexcept
     return bse_spin_types.size() == 1 && bse_spin_types.front() == "ipa";
 }
 
+bool InputParameters::requires_chi0_headwing() const noexcept
+{
+    return requires_screened() && chi0_headwing
+           && screened_format.find("chi0") != std::string::npos;
+}
+
 InteractionCoefficients interaction_coefficients(const std::string &spin_type)
 {
     if (spin_type == "singlet") return {2.0, -1.0};
@@ -237,6 +243,8 @@ void Parameter::parse(const std::string &contents, const fs::path &base_director
     if (auto value = take("out_bse_eigenvectors"); !value.empty())
         inp.out_bse_eigenvectors = parse_boolean("out_bse_eigenvectors", value);
     if (auto value = take("abs_gauge"); !value.empty()) inp.abs_gauge = lower(value);
+    if (auto value = take("velocity_kgrid"); !value.empty()) inp.velocity_kgrid = lower(value);
+    if (auto value = take("velocity_file"); !value.empty()) inp.velocity_file = value;
     if (auto value = take("wavefunction_gauge"); !value.empty())
         inp.wavefunction_gauge = lower(value);
     if (auto value = take("spectrum_broadening_ev"); !value.empty())
@@ -295,6 +303,8 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
         spin_type = lower(trim(spin_type));
     inp.bse_tda = lower(trim(inp.bse_tda));
     inp.abs_gauge = lower(trim(inp.abs_gauge));
+    inp.velocity_kgrid = lower(trim(inp.velocity_kgrid));
+    inp.velocity_file = trim(inp.velocity_file);
     inp.wavefunction_gauge = lower(trim(inp.wavefunction_gauge));
     if (inp.input_dir.empty())
         throw std::invalid_argument("input_dir is required in libbse.in");
@@ -341,6 +351,16 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
         throw std::invalid_argument("out_bse_ab is not implemented in LibBSE");
     if (inp.abs_gauge != "velocity")
         throw std::invalid_argument("LibBSE supports only abs_gauge velocity");
+    if (inp.velocity_kgrid != "coarse" && inp.velocity_kgrid != "fine")
+        throw std::invalid_argument("velocity_kgrid must be coarse or fine");
+    if (inp.velocity_kgrid == "fine" && inp.bse_use_fine_kgrid != 1)
+        throw std::invalid_argument(
+            "velocity_kgrid fine requires bse_use_fine_kgrid 1 (with a single grid the SCF velocity is already on the BSE grid)");
+    if (inp.velocity_kgrid == "coarse" && !inp.velocity_file.empty())
+        throw std::invalid_argument("velocity_file is only used with velocity_kgrid fine");
+    if (inp.velocity_kgrid == "fine" && inp.velocity_file.empty() && inp.requires_chi0_headwing())
+        throw std::invalid_argument(
+            "chi0_headwing needs the SCF-grid velocity_matrix in input_dir; give the fine-grid one with velocity_file");
     if (inp.wavefunction_gauge != "auto"
         && inp.wavefunction_gauge != "native"
         && inp.wavefunction_gauge != "first_k")
@@ -361,6 +381,15 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
     fs::path input_path(inp.input_dir);
     if (input_path.is_relative()) input_path = base_directory / input_path;
     inp.input_dir = fs::absolute(input_path).lexically_normal().string();
+
+    if (inp.velocity_kgrid == "fine")
+    {
+        fs::path velocity_path(inp.velocity_file.empty()
+                                   ? fs::path(inp.input_dir) / "velocity_matrix"
+                                   : fs::path(inp.velocity_file));
+        if (velocity_path.is_relative()) velocity_path = base_directory / velocity_path;
+        inp.velocity_file = fs::absolute(velocity_path).lexically_normal().string();
+    }
 
     fs::path output_path(inp.output_dir);
     if (output_path.is_relative()) output_path = base_directory / output_path;
@@ -410,6 +439,8 @@ void Parameter::print(std::ostream &output) const
            << "  bse_q_approx_mode: " << inp.bse_q_approx_mode << '\n'
            << "  out_bse_eigenvectors: " << inp.out_bse_eigenvectors << '\n'
            << "  abs_gauge: " << inp.abs_gauge << '\n'
+           << "  velocity_kgrid: " << inp.velocity_kgrid << '\n'
+           << "  velocity_file: " << (inp.velocity_file.empty() ? "unused" : inp.velocity_file) << '\n'
            << "  wavefunction_gauge: " << inp.wavefunction_gauge << '\n'
            << "  spectrum_broadening_ev: "
            << inp.spectrum_broadening_ev << '\n'
