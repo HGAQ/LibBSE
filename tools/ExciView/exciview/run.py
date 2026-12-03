@@ -6,9 +6,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
 
+import numpy as np
+
+from ._constants import BOHR_TO_ANGSTROM
 from .data import KPoint
 from .io.aims_parser import parse_bse_transition_dipoles
-from .io.elsi import read_elsi_state
+from .io.elsi import read_elsi_dimension
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,7 @@ class RunMetadata:
     cell_volume_bohr3: float
     eigenvector_file: Path
     transition_dipole_file: Optional[Path]
+    excitation_energies_eV: Tuple[float, ...] = ()
 
     @property
     def nk(self):
@@ -46,6 +50,12 @@ class RunMetadata:
     @property
     def dimension(self):
         return self.nk * self.nv * self.nc
+
+    @property
+    def source_files(self):
+        files = tuple(self.directory / name for name in ("control.in", "geometry.in", "aims.out"))
+        files += (self.eigenvector_file,)
+        return files if self.transition_dipole_file is None else (*files, self.transition_dipole_file)
 
     @property
     def kpoint_records(self):
@@ -81,7 +91,7 @@ class RunMetadata:
             raise ValueError("control.in does not request periodic BSE.")
         if control.get("output_bse_eigenvectors") != ["true"]:
             raise ValueError("control.in does not request BSE eigenvectors.")
-        if "include_spin_orbit" in control:
+        if control.get("include_spin_orbit", ["false"]) not in ([".false."], ["false"]):
             raise ValueError("SOC BSE runs are not supported.")
 
         try:
@@ -114,6 +124,8 @@ class RunMetadata:
             raise ValueError("control.in and aims.out k_grid differ.")
         if (output["state_lower"], output["state_upper"]) != (state_lower, state_upper):
             raise ValueError("control.in and aims.out active spaces differ.")
+        if output["bse_channels"] and output["bse_channels"] != {bse_channel}:
+            raise ValueError("control.in and aims.out BSE channels differ.")
         if (
             not math.isfinite(output["n_electrons"])
             or output["n_electrons"] <= 0
@@ -121,6 +133,8 @@ class RunMetadata:
             or output["cell_volume"] <= 0
         ):
             raise ValueError("Electron count and cell volume must be finite and positive.")
+        if not math.isclose(_geometry_volume_bohr3(geometry_file), output["cell_volume"], rel_tol=1e-4):
+            raise ValueError("geometry.in and aims.out cell volumes differ.")
         if output["n_spin"] != 1:
             raise ValueError("Only spin-unpolarized periodic BSE runs are supported.")
         if not output["tda"]:
@@ -156,16 +170,22 @@ class RunMetadata:
         dimension = nk * len(valence_bands) * len(conduction_bands)
         if output["bse_dimension"] != dimension:
             raise ValueError("BSE dimension does not match k-point and active-space metadata.")
-        if read_elsi_state(eigenvector_file, 0).shape[0] != dimension:
+        if read_elsi_dimension(eigenvector_file) != dimension:
             raise ValueError("ELSI eigenvector dimension does not match aims.out.")
 
+        logged = output["tda_energies"]
+        if len(logged) > dimension or not np.all(np.isfinite(logged)):
+            raise ValueError("Invalid aims.out TDA eigenvalues.")
         transition_dipole_file = directory / "BSE_transition_dipole.dat"
         if transition_dipole_file.is_file():
             energies, _ = parse_bse_transition_dipoles(transition_dipole_file)
             if energies.size != dimension:
                 raise ValueError("Transition-dipole state count does not match BSE dimension.")
+            if not np.allclose(logged, energies[:len(logged)], atol=1e-6, rtol=0):
+                raise ValueError("aims.out TDA eigenvalues disagree with BSE_transition_dipole.dat.")
         else:
             transition_dipole_file = None
+            energies = logged
 
         commit = output.get("aims_commit")
         if commit == "GITDIR-NOTFOUND":
@@ -186,7 +206,21 @@ class RunMetadata:
             cell_volume_bohr3=output["cell_volume"],
             eigenvector_file=eigenvector_file,
             transition_dipole_file=transition_dipole_file,
+            excitation_energies_eV=tuple(energies),
         )
+
+
+def _geometry_volume_bohr3(path):
+    vectors = []
+    for line in path.read_text().splitlines():
+        fields = line.partition("#")[0].split()
+        if fields[:1] == ["lattice_vector"]:
+            if len(fields) != 4:
+                raise ValueError("Each geometry.in lattice vector requires three coordinates.")
+            vectors.append([float(value.replace("D", "E").replace("d", "e")) for value in fields[1:]])
+    if len(vectors) != 3 or not np.isfinite(vectors).all():
+        raise ValueError("Periodic BSE requires three finite lattice vectors in geometry.in.")
+    return abs(float(np.linalg.det(vectors))) / BOHR_TO_ANGSTROM**3
 
 
 def _read_control(path):
@@ -207,7 +241,7 @@ def _read_control(path):
 
 
 def _read_aims_output(path):
-    output = {"k_points": {}, "completed": False, "tda": False}
+    output = {"k_points": {}, "completed": False, "tda": False, "bse_channels": set(), "tda_energies": []}
     patterns = {
         "aims_version": re.compile(r"FHI-aims version\s*:\s*(\S+)"),
         "aims_commit": re.compile(r"Commit number\s*:\s*(\S+)"),
@@ -223,11 +257,30 @@ def _read_aims_output(path):
     k_point_pattern = re.compile(
         r"^\s*K-point:\s*(\d+)\s+at\s+([-+0-9.Ee]+)\s+([-+0-9.Ee]+)\s+([-+0-9.Ee]+)"
     )
+    channel_pattern = re.compile(r"calculating BSE (singlet|triplet) states", re.I)
+    reading_tda = False
     for line in path.read_text(errors="replace").splitlines():
         if "Have a nice day." in line:
             output["completed"] = True
         if "bse result TDA" in line:
             output["tda"] = True
+            output["tda_energies"] = []
+            reading_tda = True
+            continue
+        if reading_tda:
+            token = line.strip()
+            if not token or token == "ELSI_STDEVP":
+                continue
+            try:
+                energy = float(token.replace("D", "E").replace("d", "e"))
+            except ValueError:
+                reading_tda = False
+            else:
+                output["tda_energies"].append(energy)
+                continue
+        channel = channel_pattern.search(line)
+        if channel:
+            output["bse_channels"].add(channel[1].lower())
         match = k_grid_pattern.search(line)
         if match:
             output["k_grid"] = tuple(int(value) for value in match.groups())

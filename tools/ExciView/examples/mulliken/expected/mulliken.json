@@ -7,6 +7,7 @@
       40
     ]
   },
+  "approximation": "diagonal_band_approximation",
   "arrays": {
     "file": "mulliken.npz",
     "keys": [
@@ -18,6 +19,7 @@
     ],
     "sha256": "0a3a6d058a45864949cef33cf5d24e692a3fbf2a084368968c1e9ab4da72c316"
   },
+  "incoherent_marginal": true,
   "kind": "periodic_bse_mulliken",
   "kpoint_files": [
     {

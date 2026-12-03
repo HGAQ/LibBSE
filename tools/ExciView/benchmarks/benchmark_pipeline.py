@@ -8,6 +8,7 @@ import struct
 import sys
 import tempfile
 import time
+import tracemalloc
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from importlib.metadata import version
@@ -18,9 +19,11 @@ from ase import Atoms
 from ase.io.cube import write_cube
 
 from exciview import __version__
+from exciview.analysis.conditional import OrbitalCubeStore, compute_conditional_density, conditional_descriptors
 from exciview.analysis.volumetric import generate_cube_inputs, sum_average_density
 from exciview.data import Exciton
 from exciview.io.elsi import read_elsi_state, read_elsi_state_norms
+from exciview.io.libbse import _read_rank_amplitudes
 
 
 def write_sparse_elsi(path, states, nonzeros):
@@ -34,6 +37,81 @@ def write_sparse_elsi(path, states, nonzeros):
         file.write(pointers.tobytes())
         file.write(rows.tobytes())
         file.write(values.tobytes())
+
+
+class _BenchmarkOrbitals(OrbitalCubeStore):
+    def __init__(self):
+        self.shape = (32, 32, 32)
+        self.cell = np.diag([3.0, 4.0, 5.0])
+        self.origin = np.zeros(3)
+        self.periodic = True
+        self.cube_unit = "angstrom^-3/2"
+        self.voxel_volume = 60.0 / np.prod(self.shape)
+        self.geometry_atoms = np.array([9]), np.zeros((1, 3))
+
+    def select_grid(self, k_bands):
+        pass
+
+    def read_orbital(self, k, band):
+        phase = np.exp(0.07j * k * band)
+        return np.full(self.shape, phase / np.sqrt(60)), 1.0
+
+
+def benchmark_conditional():
+    mesh, nk = (4, 4, 4), 64
+    store = _BenchmarkOrbitals()
+    rng = np.random.default_rng(331)
+    states = []
+    for state_id in range(3):
+        state = Exciton(state_id, nk, 1, 1, mesh)
+        state.v_start, state.c_start = 1, 2
+        state.amplitude_convention = "pv_pc_conj"
+        state.wavefunction_gauge = "native"
+        weights = np.exp(2j * np.pi * rng.random((nk, 1, 1))) / np.sqrt(nk)
+        state.coefficients = weights
+        states.append(state)
+    full_bytes = 8 * nk * int(np.prod(store.shape))
+    results = {}
+    for name, selected, crop in (("single", states[:1], None), ("multi", states, None),
+                                 ("crop", states[:1], (1, 1, 1))):
+        options = {} if crop is None else dict(crop_npz=True, crop_cells=crop)
+        tracemalloc.start()
+        try:
+            start = time.perf_counter()
+            result = compute_conditional_density(selected, store, position=(0.37, 0.42, 0.51), **options)
+            elapsed = time.perf_counter() - start
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        arrays = result["arrays"]
+        results[f"bvk_{name}"] = dict(seconds=elapsed, peak_bytes=peak, peak_density_ratio=peak / full_bytes,
+                                      density_bytes=arrays["density"].nbytes,
+                                      parseval_relative_error=result["document"]["parseval_relative_error"])
+        if name == "single":
+            start = time.perf_counter()
+            conditional_descriptors(arrays["density"], arrays["origin_angstrom"], arrays["cell_angstrom"],
+                                    arrays["fixed_position_angstrom"])
+            seconds = time.perf_counter() - start
+            results["conditional_descriptors"] = dict(seconds=seconds,
+                                                       voxels_per_second=arrays["density"].size / seconds)
+        del result, arrays
+    return results
+
+
+def benchmark_rank_amplitudes(directory):
+    dimension, nstates = 16_384, 32
+    path = directory / "rank.dat"
+    row = " ".join(["(8.00000000e-03,-6.00000000e-03)"] * dimension) + "\n"
+    with path.open("w") as stream:
+        for _ in range(nstates):
+            stream.write(row)
+    start = time.perf_counter()
+    amplitudes = _read_rank_amplitudes((path,), dimension, nstates, None)
+    seconds = time.perf_counter() - start
+    if not np.all(amplitudes == complex(0.008, -0.006)):
+        raise RuntimeError("Synthetic LibBSE complex amplitudes changed.")
+    return dict(seconds=seconds, amplitudes_per_second=amplitudes.size / seconds,
+                mib_per_second=path.stat().st_size / 1024**2 / seconds)
 
 
 def run_benchmark(states, nonzeros, reads, kpoints, cube_size):
@@ -98,12 +176,17 @@ def run_benchmark(states, nonzeros, reads, kpoints, cube_size):
                 "random_reads": len(indices),
                 "cube_count": 2 * kpoints,
                 "cube_shape": [cube_size] * 3,
+                "bvk_kmesh": [4, 4, 4],
+                "bvk_primitive_shape": [32, 32, 32],
+                "bvk_multi_states": 3,
             },
             "results": {
                 "elsi_file_bytes": elsi.stat().st_size,
                 "random_state_read_seconds": random_read_seconds,
                 "all_state_norm_scan_seconds": norm_scan_seconds,
                 "cube_streaming_sum_seconds": cube_sum_seconds,
+                **benchmark_conditional(),
+                "libbse_rank_reader": benchmark_rank_amplitudes(directory),
             },
         }
 

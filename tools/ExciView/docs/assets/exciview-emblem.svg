@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="ExciView exciton emblem">
+<defs>
+<radialGradient id="f" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#60a5fa" stop-opacity=".16"/><stop offset="60%" stop-color="#1f4e79" stop-opacity=".10"/><stop offset="100%" stop-color="#1f4e79" stop-opacity="0"/></radialGradient>
+<radialGradient id="h" cx="38%" cy="35%" r="65%"><stop offset="0%" stop-color="#fdba74"/><stop offset="55%" stop-color="#d97706"/><stop offset="100%" stop-color="#c2410c"/></radialGradient>
+</defs>
+<circle cx="32" cy="32" r="28" fill="url(#f)"/>
+<g fill="none">
+<circle cx="32" cy="32" r="26.5" stroke="#60a5fa" stroke-opacity=".45" stroke-width="1.4" stroke-dasharray="3.5 3.5"/>
+<circle cx="32" cy="32" r="18.8" stroke="#3b82f6" stroke-opacity=".72" stroke-width="1.5"/>
+<ellipse cx="32" cy="32" rx="25" ry="12" transform="rotate(-45 32 32)" stroke="#1f4e79" stroke-width="1.85"/>
+<ellipse cx="32" cy="32" rx="25" ry="12" transform="rotate(45 32 32)" stroke="#60a5fa" stroke-width="1.75"/>
+<circle cx="32" cy="32" r="8.6" stroke="#c2410c" stroke-opacity=".48" stroke-width="1.25"/>
+</g>
+<circle cx="14.3" cy="14.3" r="2.4" fill="#3b82f6"/>
+<circle cx="49.7" cy="49.7" r="2.4" fill="#3b82f6"/>
+<circle cx="49.7" cy="14.3" r="3" fill="#60a5fa" stroke="#1f4e79" stroke-width="1.25"/>
+<circle cx="14.3" cy="49.7" r="2.3" fill="#1f4e79"/>
+<circle cx="32" cy="32" r="5.5" fill="url(#h)" stroke="#c2410c" stroke-width="1.05"/>
+<circle cx="32" cy="32" r="1.9" fill="#fff7ed"/>
+</svg>

@@ -2,8 +2,8 @@
 
 import numpy as np
 
+from .._constants import HARTREE_TO_EV
 
-_HARTREE_EV = 27.2113845
 _CHUNK_SIZE = 256
 
 
@@ -51,7 +51,7 @@ def gaussian_absorption_spectrum(
         energies_eV, dipoles, energy_grid_eV, width_eV, n_kpoints,
         cell_volume_bohr3, axis,
     )
-    ev_to_hartree = 1.0 / _HARTREE_EV
+    ev_to_hartree = 1.0 / HARTREE_TO_EV
     result = np.zeros_like(energy_grid_eV)
     for start in range(0, energies_eV.size, _CHUNK_SIZE):
         energies = energies_eV[start:start + _CHUNK_SIZE]
@@ -76,28 +76,20 @@ def lorentzian_absorption_spectrum(
     cell_volume_bohr3,
     axis=0,
 ):
-    """Return Lorentz-broadened epsilon_2 for the documented FHI-aims workflow."""
+    """Return epsilon_2 with causal, odd-symmetric Lorentz broadening."""
     energies_eV, strengths, energy_grid_eV = _spectrum_inputs(
         energies_eV, dipoles, energy_grid_eV, width_eV, n_kpoints,
         cell_volume_bohr3, axis,
     )
-    ev_to_hartree = 1.0 / _HARTREE_EV
-    width_hartree = width_eV * ev_to_hartree
-    tau = 1j * width_eV
-    grid = energy_grid_eV[:, None]
+    width_hartree = width_eV / HARTREE_TO_EV
+    grid = energy_grid_eV[:, None] / HARTREE_TO_EV
     result = np.zeros_like(energy_grid_eV)
     for start in range(0, energies_eV.size, _CHUNK_SIZE):
-        energies = energies_eV[start:start + _CHUNK_SIZE]
-        weights = strengths[start:start + _CHUNK_SIZE]
-        response = (
-            weights[None, :] / (energies[None, :] * ev_to_hartree + width_hartree)
-            * (1.0 / (grid - energies[None, :] + tau)
-               + 1.0 / (grid + energies[None, :] + tau))
-        )
-        result += np.real(1j * response / (grid + tau)).sum(axis=1)
-    prefactor = (
-        2.0 / (width_hartree * np.pi)
-        * 4.0 * np.pi / (n_kpoints * cell_volume_bohr3)
-        / ev_to_hartree
-    )
-    return prefactor * result
+        energies = energies_eV[start:start + _CHUNK_SIZE] / HARTREE_TO_EV
+        weights = strengths[start:start + _CHUNK_SIZE] / energies**2
+        resonant = (grid - energies)**2 + width_hartree**2
+        antiresonant = (grid + energies)**2 + width_hartree**2
+        # Combine the Lorentz terms without subtracting nearly equal tails.
+        kernel = (4.0 * width_hartree * grid * energies / resonant) / antiresonant
+        result += kernel @ weights
+    return (4.0 * np.pi / (n_kpoints * cell_volume_bohr3)) * result

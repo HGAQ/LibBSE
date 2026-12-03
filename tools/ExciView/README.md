@@ -1,178 +1,102 @@
-# ExciView
+# <img src="docs/assets/exciview-emblem.svg" width="26" valign="middle" alt="" /> ExciView
 
-**BSE/Excited State Analysis Tools for FHI-aims**
+[![CI status](https://img.shields.io/github/actions/workflow/status/ruiyiQM/ExciView/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/ruiyiQM/ExciView/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/ruiyiQM/ExciView?style=flat-square&color=1f4e79&label=release)](https://github.com/ruiyiQM/ExciView/releases)
+[![Python >=3.9](https://img.shields.io/badge/python-%E2%89%A53.9-52525b?style=flat-square)](pyproject.toml)
+[![BSD-3-Clause license](https://img.shields.io/badge/license-BSD--3--Clause-52525b?style=flat-square)](LICENSE)
 
-**Implemented by:** Ruiyi Zhou (ETH Zurich) ruiyi.zhou@phys.chem.ethz.ch
+[Workflow](#workflow) &middot; [Capabilities](#capabilities) &middot; [Quick Start](#quick-start) &middot; [Examples](#examples) &middot; [Documentation](#documentation)
 
-ExciView analyzes Bethe–Salpeter equation (BSE) excitations from FHI-aims and LibBSE. It connects reciprocal-space exciton amplitudes with atomic projections, optical spectra, and average or conditional electron and hole densities.
+Bethe–Salpeter equation (BSE) exciton wavefunction analysis for **FHI-aims** and **LibBSE** — from broadened optical spectra and reciprocal-space weights to coherent real-space conditional densities. Use ExciView standalone or via the release-pinned subtree integrated in [HGAQ/LibBSE](https://github.com/HGAQ/LibBSE/tree/main/examples/09_libbse_exciview_analysis).
 
-## 🚀 Key Features
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://ruiyiqm.github.io/ExciView/assets/v2/lif-conditional-hero-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="https://ruiyiqm.github.io/ExciView/assets/v2/lif-conditional-hero-light.png" />
+  <img src="https://ruiyiqm.github.io/ExciView/assets/v2/lif-conditional-hero-light.png" alt="Coherent conditional electron density of rock-salt LiF on the (001) plane" width="540" />
+</picture>
 
-*   **Efficient Binary I/O:** Reads specific eigenvectors directly from large ELSI binary files without loading the full matrix into memory.
-*   **Reciprocal Space Analysis:** Analyzes momentum distribution ($k$-weights) and identifies dominant orbital transitions (e.g., HOMO/LUMO character) across the Brillouin zone.
-*   **Optical Spectrum:** Parses `BSE_transition_dipole.dat` and produces Gaussian- or Lorentz-broadened $\epsilon_2$ spectra following the documented FHI-aims workflow.
-*   **Real-Space Projection (Mulliken):** Performs decomposition analysis for particle (electron) and hole densities in systems with Periodic Boundary Conditions, including per-atom orbital angular momentum ($s, p, d, f$) breakdown.
-*   **Average Volumetric Density:** Generates `.cube` files from retained-weight-normalized incoherent sums, after validating every requested band/k-point mapping and cube grid.
-*   **Conditional Probability Density:** Reconstructs the coherent electron or hole density with the other particle fixed. Supports TDA and LibBSE Full-BSE amplitudes.
-*   **Retained-Mass Selection:** Selects the fewest dominant contributions reaching an explicit probability-mass target and reports retained/omitted mass.
-*   **Reproducible Results:** Writes schema-versioned JSON+NPZ state, Mulliken, and density bundles; spectra remain portable CSV.
+<sub>Coherent conditional electron density of rock-salt LiF on the (001) plane (FHI-aims G₀W₀ + LibBSE; <a href="examples/conditional_density/">dataset</a> &middot; <a href="docs/assets/generate_hero.py">script</a>).</sub>
 
-## Installation
+## Workflow
 
-ExciView supports Python 3.9--3.12:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workflow-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/workflow-light.svg" />
+  <img src="docs/assets/workflow-light.svg" alt="ExciView workflow from FHI-aims and HGAQ/LibBSE to spectra, weights, average densities, and conditional density" width="100%" />
+</picture>
+
+## Capabilities
+
+- **Absorption spectra** — Broadened ε₂ CSV spectra from FHI-aims ELSI TDA transition dipoles (`exciview-spectrum`).
+- **Reciprocal-space weights & reports** — k-point and band marginals, dominant transitions, and JSON/NPZ state bundles from ELSI or LibBSE TDA (`exciview-report`, menu 5).
+- **Mulliken projections** — Retained-mass-normalized atomic and orbital populations from FHI-aims outputs (menus 1–2).
+- **Average densities** — Incoherent hole and electron `.cube` volumes from matched `eigenstate_density` grids (menus 3–4).
+- **Conditional density & LibBSE import** — Coherent fixed-hole or fixed-electron 3D FFT `.npz` / `.cube` densities and validated MPI rank import for TDA and Full-BSE `(X, Y)` amplitudes (`exciview-conditional`, `exciview-import-libbse`, menus 6–7).
+
+Menus **1–5** accept TDA inputs only; conditional density supports both TDA and Full-BSE `(X, Y)` amplitudes using native-gauge scalar orbital cubes ([data contract](docs/data-contract.md)).
+
+## Quick Start
+
+Install ExciView (Python ≥ 3.9), run the offline rock-salt LiF Full-BSE conditional density example, and verify the test suite:
 
 ```sh
 python -m pip install .
-exciview --version
+
+exciview-conditional run \
+  --source examples/conditional_density/input \
+  --orbitals examples/conditional_density/input/aims_export \
+  --states 0 1 2 --fix hole --atom 2 --offset 0.25 0 0 \
+  --spin singlet --bse-mode full --v-start 4 --c-start 7 \
+  --output-prefix /tmp/lif-conditional --write-cube --crop-cells 2 2 2
+
+python -m unittest discover -s tests
 ```
 
-## Support matrix
+<details>
+<summary>Alternative installs &amp; native FHI-aims walkthrough</summary>
 
-| Input or analysis | Status |
-| --- | --- |
-| Periodic, spin-unpolarized, TDA BSE on a full unshifted regular k-grid | Supported and fail-closed |
-| ELSI CSC random state access (real or complex, little or big endian) | Supported |
-| Reciprocal/band statistics and Mulliken projection | Supported |
-| Gaussian/Lorentzian optical spectra from `BSE_transition_dipole.dat` | Supported |
-| Incoherent average electron/hole `eigenstate_density` cubes | Supported |
-| Coherent conditional density from scalar orbital cubes and native-gauge amplitudes | Periodic TDA, LibBSE Full-BSE, and molecular Γ-only |
-| Shifted or irreducible grids, SOC, spin polarization | Rejected |
-| Molecular LR-TDDFT and GW analysis | Unsupported |
-
-## Input contract
-
-See the [data contract](docs/data-contract.md) and [complete periodic workflow and troubleshooting guide](docs/periodic-bse-workflow.md).
-
-For periodic BSE, request `output bse_eigenvectors` in FHI-aims and keep `control.in`, `geometry.in`, `aims.out`, and the resulting `bse_eigenvector.csc` together. Run `exciview` and enter that directory; ExciView derives the full k-grid, active valence/conduction bands, cell volume, and BSE dimension and cross-checks them against the ELSI file. State indices are zero-based. The current metadata reader deliberately rejects shifted/irreducible grids, SOC, spin polarization, non-TDA runs, malformed CSC data, and non-unit exciton vectors.
-
-```python
-from exciview.run import RunMetadata
-from exciview.io import parse_bse_transition_dipoles
-from exciview.analysis.spectrum import lorentzian_absorption_spectrum
-
-run = RunMetadata.from_directory("path/to/aims/run")
-energies, dipoles = parse_bse_transition_dipoles(run.transition_dipole_file)
-epsilon2_x = lorentzian_absorption_spectrum(
-    energies, dipoles, energy_grid_eV, width_eV=0.18,
-    n_kpoints=run.nk, cell_volume_bohr3=run.cell_volume_bohr3,
-)
-```
-
-## Exciton result bundle
-
-Export one validated state, including coefficients, weights, k-point/band marginals, dominant transitions, raw complex transition dipoles and `|S|²`:
+- **Editable or GitHub install:** `python -m pip install -e .` or `python -m pip install git+https://github.com/ruiyiQM/ExciView.git`
+- **Dependencies:** `python -m pip install .` installs the NumPy-only core. `python -m pip install ".[full]"` adds ASE for average-density cubes and SciPy for the sparse ELSI API.
+- **Inside HGAQ/LibBSE:** `bash examples/09_libbse_exciview_analysis/run_examples.sh` (pass `--numpy-only` for LiF conditional density only)
+- **Native FHI-aims ELSI walkthrough** (`tests/fixtures/synthetic_periodic` — in interactive `exciview`, select state `0` and menu `5`, which is read-only and requires no orbital cubes, then `0` to exit):
 
 ```sh
-exciview-report RUN_DIRECTORY 0 state-0 --retained-mass 0.99
+aims=tests/fixtures/synthetic_periodic
+out=$(mktemp -d)
+exciview "$aims"
+exciview-report "$aims" 0 "$out/state-0" --retained-mass 0.99
+exciview-spectrum "$aims" "$out/spectrum.csv" --broadening lorentzian --width 0.20 --energy-min 0 --energy-max 10 --step 0.01 --axis x
 ```
 
-This writes `state-0.npz` and atomically publishes `state-0.json` as the hash-linked commit record; existing results are protected unless `--force` is supplied. The available FHI-aims primary sources do not define enough units and normalization information to derive a unique dimensionless oscillator strength, so ExciView records it as unavailable rather than guessing.
+</details>
 
-## Spectrum CSV export
+## Examples
 
-Generate a reproducible spectrum directly from a validated run directory:
+- **[Conditional density](examples/conditional_density/README.md)** — Real ETH Euler rock-salt LiF (`python examples/conditional_density/run.py /tmp/exciview-lif`).
+- **[Mulliken projections](examples/mulliken/README.md)** — Synthetic MgO (`python examples/mulliken/run.py /tmp/exciview-mgo-mulliken`).
+- **[Average density](examples/average_density/README.md)** — Synthetic MgO (`python examples/average_density/run.py /tmp/exciview-mgo-density`).
 
-```sh
-exciview-spectrum RUN_DIRECTORY spectrum.csv \
-  --broadening lorentzian --width 0.20 \
-  --energy-min 0 --energy-max 10 --step 0.01 --axis x
+## Documentation
+
+- [Periodic BSE workflow & orbital export](docs/periodic-bse-workflow.md)
+- [Data contract, units & schemas](docs/data-contract.md)
+- [Examples index](examples/README.md) &middot; [Release history](CHANGELOG.md)
+- [Test suite](tests/) &middot; [Si validation manifest](validation/si-777-1v1c-average-density.json)
+
+## License & Acknowledgments
+
+Thanks to **Songrui Liu** ([HGAQ/LibBSE](https://github.com/HGAQ/LibBSE)) for the LibBSE eigenvector format and early conditional-density prototype. Distributed under the [BSD 3-Clause License](LICENSE).
+
+<details>
+<summary>BibTeX citation</summary>
+
+```bibtex
+@software{zhou_exciview,
+  author  = {Zhou, Ruiyi},
+  title   = {ExciView: Bethe--Salpeter Equation Exciton Wavefunction Analysis},
+  version = {<release-tag>},
+  url     = {https://github.com/ruiyiQM/ExciView}
+}
 ```
 
-`--broadening`, `--width`, the energy limits, and `--axis` are explicit scientific inputs. The axis may be `x`, `y`, `z`, or `average`. The CSV header records these choices together with the detected k-point count, cell volume, FHI-aims version/commit, and transition-dipole SHA-256. Existing files are protected unless `--force` is supplied.
-
-## Examples and golden validation
-
-Three examples run offline and include expected outputs.
-
-```sh
-python examples/mulliken/run.py /tmp/exciview-mgo-mulliken
-python examples/average_density/run.py /tmp/exciview-mgo-density
-python examples/conditional_density/run.py /tmp/exciview-lif
-```
-
-The synthetic MgO average-density example contains spatially varying 24³
-hole and electron cubes. The rock-salt LiF example uses Ruiyi Zhou's
-2 × 2 × 2 ETH Euler calculation with FHI-aims `libBSE_develop`, native
-$G_0W_0$, and upstream HGAQ/LibBSE. It shows the lowest bound LiF singlet
-(9.859 eV in TDA, 9.855 eV in full BSE) with the hole fixed 0.25 Å along
-+x from fluorine, beyond the node at its nucleus. Both example READMEs
-document isovalues. [Average density](examples/average_density/) · [Conditional density](examples/conditional_density/)
-
-The tiny machine-only format fixture lives under `tests/fixtures`:
-
-```sh
-exciview-validate tests/fixtures/synthetic_periodic \
-  tests/fixtures/synthetic_periodic/manifest.json --json
-```
-
-Real Si artifacts remain on Euler and are pinned by `validation/si-777-1v1c-average-density.json`. That manifest checks metadata, file hashes, every ELSI state norm, all 16 cubes, and all eight Mulliken files, then regenerates the average-density and atomic/orbital population hashes. JSON output follows `validation/result-v1.schema.json`.
-
-## 📋 Workflow
-
-The `exciview` command exposes four analysis workflows.
-
-### 1. Atomic Population Pipeline (Mulliken)
-*   **Phase 1 (Screening):** Selects the fewest $k$-points reaching the requested retained probability mass and generates `mulliken_snippet.in`.
-*   **Phase 2 (Analysis):** Strictly maps every requested `band_mulliken` output back to the BSE weights, computes retained-mass-normalized atom/orbital populations, and writes a JSON+NPZ result bundle.
-
-### 2. Average Density Pipeline (Volumetric)
-*   **Phase 3 (Cube Generation):** Identifies significant hole/electron (k-point, band) pairs, records full, retained, and omitted probability mass, and generates a `cube_snippet.in` requesting `eigenstate_density`.
-*   **Phase 4 (Summation):** Requires exactly one finite, nonnegative, nonzero `.cube` per snippet request, verifies active-space mapping and identical shape, origin, voxel vectors, cell/PBC, and atoms, then writes retained-weight-normalized `avg_hole_state_X.cube` and `avg_elec_state_X.cube`. Missing, duplicate, or inconsistent artifacts fail before either output is written.
-
-### 3. Brillouin Zone & Band Analysis
-*   **Phase 5 (Statistics):** Performs a pure statistical analysis of the BSE eigenvector to report the dominant $k$-points and the dominant band transitions (e.g., HOMO-1 $\to$ LUMO) responsible for the excitation.
-
-### 4. Conditional density
-
-Menus 6 and 7 prepare scalar orbital cube requests and compute a conditional
-density. The `exciview-conditional` CLI provides the same workflow through
-`prepare`, `validate`, and `run`.
-
-```sh
-exciview-conditional run --source RUN_DIRECTORY_OR_NPZ --orbitals CUBE_DIRECTORY \
-  --state 0 --fix hole --atom 2 --offset 0.28 0 0 \
-  --output-prefix state-0-conditional --write-cube --crop-cells 1 1 1
-```
-
-Use `--position X Y Z` to fix a Cartesian position in Å. The JSON reports the
-normalization, nodal weight, Parseval error, and exciton size descriptors. The
-NPZ density is in Å⁻³, and the optional Gaussian cube defaults to bohr⁻³.
-The coherent contraction uses LibBSE `pv_pc_conj` directly and conjugates native
-FHI-aims ELSI `pv_conj_pc` X coefficients. [Conditional workflow](docs/periodic-bse-workflow.md#7-compute-a-conditional-density)
-
-## 🛠 Roadmap / To-Do
-
-- [x] **Volumetric Plotting:** Generate `.cube` files for average hole/electron density visualization.
-- [x] **Conditional Density:** Coherent fixed-hole and fixed-electron probability, including LibBSE Full-BSE.
-- [ ] **Molecular Analysis:** Extend support to LR-TDDFT and full-frequency GW.
-
-## Release checks
-
-GitHub Actions runs unit/integration tests, byte-compilation, wheel builds, and installed CLI smoke tests on Python 3.9--3.12. A local equivalent is:
-
-```sh
-python -m unittest discover -s tests -p 'test_*.py'
-python -m compileall -q exciview
-python -m pip wheel . --no-deps --wheel-dir dist
-```
-
-Large scientific artifacts are deliberately excluded from Git; their manifests contain exact FHI-aims provenance, parameters, byte sizes, and SHA-256 hashes. The synthetic release benchmark exercises random-state reads from a 100,000-state sparse ELSI file, a full norm scan, and streaming accumulation of 16 cubes:
-
-```sh
-PYTHONPATH=. python benchmarks/benchmark_pipeline.py
-```
-
-The checked release measurement is `validation/performance-2026-09-18.json`; timings are descriptive rather than brittle CI pass/fail limits.
-
-## License
-
-ExciView and its independently authored synthetic fixture are distributed under the [BSD 3-Clause License](LICENSE), an OSI-approved license suitable for JOSS and aligned with ELSI's license. FHI-aims itself, species defaults, and generated FHI-aims artifacts remain governed by their own terms and are not relicensed or redistributed here.
-
-## 📦 Requirements
-*   Python 3.9--3.12
-*   NumPy
-*   SciPy
-*   **ASE (Atomic Simulation Environment)** for average-density cube operations
-
-## ✉️ Contact
-For questions or issues, please contact **Ruiyi Zhou** (ruiyi.zhou@phys.chem.ethz.ch) at ETH Zurich.
+</details>

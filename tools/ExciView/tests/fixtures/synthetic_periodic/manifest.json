@@ -23,7 +23,7 @@
     ],
     "bse_channel": "singlet",
     "tda": true,
-    "cell_volume_bohr3": 10.0,
+    "cell_volume_bohr3": 6.748334481051477,
     "dimension": 2
   },
   "files": {
@@ -32,8 +32,8 @@
       "sha256": "11195273d657dbfbe0c0bd97c79704e8f76134a90bc131317202c9a85d20cd78"
     },
     "aims.out": {
-      "bytes": 679,
-      "sha256": "d99a34cf1ff650460d0b45e3583c4b2e319440f607b57446d1f9e8f5f5633a50"
+      "bytes": 692,
+      "sha256": "4c7e59aa36c778c33153b0c0247a7d4af04a590504ff459e6de82c97d7ca44a0"
     },
     "bandmlk1001.out": {
       "bytes": 426,
