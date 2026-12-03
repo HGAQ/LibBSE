@@ -9,7 +9,9 @@ import numpy as np
 from exciview.analysis.reciprocal import _state_weights, select_probability_mass
 from exciview.io.aims_parser import parse_control_for_cubes
 from exciview.io.cube_tools import ASE_AVAILABLE, read_cube_grid, write_cube
-from exciview.results import _publish_files, sha256_file, write_result_bundle
+from exciview.results import (
+    _publish_files, ensure_outputs_do_not_overlap_inputs, sha256_file, write_result_bundle,
+)
 
 
 def _marginal_weights(exciton):
@@ -48,6 +50,7 @@ def generate_cube_inputs(exciton, retained_mass=0.99, filename="cube_snippet.in"
     hole_omitted = hole_report["omitted_mass"]
     electron_omitted = electron_report["omitted_mass"]
 
+    ensure_outputs_do_not_overlap_inputs([filename], exciton.input_paths)
     with open(filename, "w") as f:
         f.write(f"# ExciView average-density cube requests | state {exciton.id}\n")
         f.write(f"# retained_mass_target={retained_mass:.15g}\n")
@@ -118,15 +121,15 @@ def sum_average_density(
         raise ValueError(
             "density_unit must be explicitly set to bohr^-3 or angstrom^-3 for a bundle."
         )
-    if bundle_prefix is not None and not force:
-        prefix = Path(bundle_prefix).expanduser().resolve()
-        if prefix.with_suffix(".json").exists() or prefix.with_suffix(".npz").exists():
-            raise ValueError(f"Result bundle already exists for prefix: {prefix}")
-    output_directory = Path(output_directory).expanduser().resolve()
+    output_directory = Path(output_directory).expanduser().absolute()
     output_paths = {
         "hole": output_directory / f"avg_hole_state_{exciton.id}.cube",
         "electron": output_directory / f"avg_elec_state_{exciton.id}.cube",
     }
+    outputs = list(output_paths.values())
+    if bundle_prefix is not None:
+        prefix = Path(bundle_prefix).expanduser()
+        outputs.extend((prefix.with_suffix(".json"), prefix.with_suffix(".npz")))
     if not force:
         existing = [str(path) for path in output_paths.values() if path.exists()]
         if existing:
@@ -190,6 +193,7 @@ def sum_average_density(
         else:
             electron_sum += selected_electron[key] * cube[0]
 
+    ensure_outputs_do_not_overlap_inputs(outputs, [control_file, *used_files, *exciton.input_paths])
     _, ref_atoms, ref_origin, ref_spacing = reference
     averages = {}
     report = {
@@ -241,6 +245,8 @@ def sum_average_density(
             document = {
                 "schema_version": 1,
                 "kind": "periodic_bse_average_density",
+                "approximation": "diagonal_band_approximation",
+                "incoherent_marginal": True,
                 "state_index": exciton.id,
                 "density_unit": density_unit,
                 "grid": {

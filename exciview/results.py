@@ -4,9 +4,26 @@ import hashlib
 import json
 import os
 import tempfile
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import numpy as np
+
+
+def optional_package_version(name):
+    """Return the installed distribution version without importing the package."""
+    try:
+        return version(name)
+    except PackageNotFoundError:
+        return "not installed"
+
+
+def ensure_outputs_do_not_overlap_inputs(outputs, inputs):
+    """Reject output paths that resolve to any input, including symlink aliases."""
+    input_paths = {Path(path).expanduser().resolve() for path in inputs}
+    for output in outputs:
+        if Path(output).expanduser().resolve() in input_paths:
+            raise ValueError(f"Output overlaps an input file: {output}")
 
 
 def sha256_file(path):
@@ -77,7 +94,7 @@ def _publish_files(staged_files, force=False):
 
 def write_result_bundle(prefix, document, arrays, force=False, staged_files=()):
     """Atomically publish staged outputs and a hash-linked JSON+NPZ bundle."""
-    prefix = Path(prefix).expanduser().resolve()
+    prefix = Path(prefix).expanduser().absolute()
     json_path = prefix.with_suffix(".json")
     npz_path = prefix.with_suffix(".npz")
     if not force and (_path_exists(json_path) or _path_exists(npz_path)):

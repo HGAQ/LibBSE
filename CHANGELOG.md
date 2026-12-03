@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.3.1]
+
+### Fixed
+
+- Allow floating-point roundoff across architectures in the MgO and LiF
+  example JSON regression tests. Keep exact checks for metadata and checksums.
+- Pin Python 3.9 CI to Ubuntu 24.04.
+
+## [0.3.0]
+
+### Changed
+
+- Use NumPy for native ELSI state loading and all core CLIs. Install the
+  `ase` or `scipy` extras for average-density cube tools or the sparse ELSI API.
+- Report reciprocal-space weights from native FHI-aims runs, LibBSE TDA
+  directories, and LibBSE TDA archives. Flag near-degenerate companions.
+  Label Mulliken and average-density bundles as diagonal-band approximations.
+- Sum conditional intensities over selected degenerate states. The LiF
+  example uses its three-state T1u subspace. Full-BSE bundles identify the
+  transition-density intensity and record raw amplitude units.
+- Use sliced FFTs to reduce peak BvK grid memory, stream selected NPZ states,
+  and support state-subset imports and single-state cropped NPZ output.
+
+### Fixed
+
+- Use the causal, odd-symmetric Lorentzian absorption kernel. The positive
+  energy spectral weight stays finite as the width goes to zero and agrees
+  with the Gaussian kernel in that limit. Recompute spectra made with the
+  earlier Lorentzian formula.
+- Align the LibBSE reader with producer defaults, occupied-band and regular
+  grid metadata, rank-file dimensions, and Full-BSE symplectic normalization.
+- Restore the target Bloch phase after interpolation, compute Euclidean
+  minimum images in skewed cells, and preserve atom counts at crop boundaries.
+- Validate orbital norms, cube geometry, and scalar KS exports. Refuse to
+  overwrite inputs even when replacing output files, and publish output
+  bundles atomically.
+
 ## [0.2.1] - 2026-12-01
 
 ### Fixed

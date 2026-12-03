@@ -2,11 +2,13 @@ import os
 import tempfile
 import unittest
 from contextlib import contextmanager
+from importlib.util import find_spec
 from pathlib import Path
 
 import numpy as np
-from ase import Atoms
-from ase.io.cube import write_cube
+if find_spec("ase") is not None:
+    from ase import Atoms
+    from ase.io.cube import write_cube
 
 from exciview.analysis.volumetric import generate_cube_inputs, sum_average_density
 from exciview.data import Exciton
@@ -56,6 +58,7 @@ def write_requested_cubes(directory):
         )
 
 
+@unittest.skipUnless(find_spec("ase"), "ASE is required for average density")
 class AverageDensityTests(unittest.TestCase):
     def test_maps_requests_conserves_weights_and_writes_expected_averages(self):
         with tempfile.TemporaryDirectory() as directory:

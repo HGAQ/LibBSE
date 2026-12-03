@@ -1,11 +1,8 @@
 """Command-line CSV export for periodic BSE optical spectra."""
 
 import argparse
-import hashlib
-import os
 import sys
 import tempfile
-from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +13,12 @@ from .analysis.spectrum import (
     lorentzian_absorption_spectrum,
 )
 from .io import parse_bse_transition_dipoles
+from .results import (
+    _publish_files,
+    ensure_outputs_do_not_overlap_inputs,
+    optional_package_version,
+    sha256_file,
+)
 from .run import RunMetadata
 
 
@@ -24,14 +27,6 @@ _BROADENING = {
     "lorentzian": lorentzian_absorption_spectrum,
 }
 _AXIS = {"x": 0, "y": 1, "z": 2, "average": None}
-
-
-def _sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as file:
-        for chunk in iter(lambda: file.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def write_spectrum_csv(
@@ -46,9 +41,7 @@ def write_spectrum_csv(
     force=False,
 ):
     """Calculate a periodic BSE spectrum and write a self-describing CSV file."""
-    output_file = Path(output_file).expanduser().resolve()
-    if output_file.exists() and not force:
-        raise ValueError(f"Output file already exists: {output_file}. Use --force to replace it.")
+    output_file = Path(output_file).expanduser().absolute()
     if broadening not in _BROADENING:
         raise ValueError("broadening must be gaussian or lorentzian.")
     if axis not in _AXIS:
@@ -62,6 +55,7 @@ def write_spectrum_csv(
     run = RunMetadata.from_directory(run_directory)
     if run.transition_dipole_file is None:
         raise FileNotFoundError(Path(run.directory) / "BSE_transition_dipole.dat")
+    ensure_outputs_do_not_overlap_inputs([output_file], run.source_files)
     energies_eV, dipoles = parse_bse_transition_dipoles(run.transition_dipole_file)
     point_count = int(np.floor((energy_max_eV - energy_min_eV) / step_eV + 1e-12)) + 1
     energy_grid_eV = energy_min_eV + step_eV * np.arange(point_count)
@@ -74,20 +68,19 @@ def write_spectrum_csv(
         cell_volume_bohr3=run.cell_volume_bohr3,
         axis=_AXIS[axis],
     )
-    transition_hash = _sha256(run.transition_dipole_file)
+    transition_hash = sha256_file(run.transition_dipole_file)
 
-    with tempfile.NamedTemporaryFile(
-        "w", dir=output_file.parent, prefix=f".{output_file.name}.", delete=False
-    ) as file:
-        temporary = Path(file.name)
-        try:
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output_file.parent) as directory:
+        temporary = Path(directory) / "spectrum.csv"
+        with temporary.open("w") as file:
             file.write("# ExciView periodic BSE optical spectrum\n")
             file.write("# schema_version=1\n")
             file.write(f"# exciview_version={__version__}\n")
             file.write(f"# python_version={sys.version.split()[0]}\n")
             file.write(f"# numpy_version={np.__version__}\n")
-            file.write(f"# scipy_version={version('scipy')}\n")
-            file.write(f"# ase_version={version('ase')}\n")
+            file.write(f"# scipy_version={optional_package_version('scipy')}\n")
+            file.write(f"# ase_version={optional_package_version('ase')}\n")
             file.write(f"# broadening={broadening}\n")
             file.write(f"# width_eV={width_eV:.15g}\n")
             file.write(f"# energy_min_eV={energy_min_eV:.15g}\n")
@@ -103,10 +96,7 @@ def write_spectrum_csv(
             np.savetxt(
                 file, np.column_stack((energy_grid_eV, epsilon2)), delimiter=",", fmt="%.15g"
             )
-        except Exception:
-            temporary.unlink(missing_ok=True)
-            raise
-    os.replace(temporary, output_file)
+        _publish_files([(temporary, output_file)], force=force)
 
     peak_index = int(np.argmax(epsilon2))
     return {

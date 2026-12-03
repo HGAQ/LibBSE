@@ -11,7 +11,7 @@ K-point: 2 at 0.500000 0.000000 0.000000 (in units of recip. lattice)
 Periodic BSE calculation starts...
 n_high_state= 3
 n_low_state= 2
-The volume of the cell is : 10.0
+The volume of the cell is : 6.748334481051477
 solve BSE matrix, dimension: 2
 bse result TDA, lowest 20
 Have a nice day.

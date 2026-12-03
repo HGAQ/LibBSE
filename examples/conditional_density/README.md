@@ -29,11 +29,14 @@ exciview-conditional validate examples/conditional_density/input \
 ```
 
 The runner validates the producer and writes `conditional-density.json`,
-`conditional-density.npz`, and `conditional-density.cube` for TDA
-singlet state 0. At the F nucleus (`--atom 2`) the valence orbital weight
-is negligible and the nodal guard rejects the calculation. The runner
-uses `--offset 0.25 0 0` in Å to place the hole on an F 2p lobe. The RMS
-hole–electron distance is about 2.46 Å.
+`conditional-density.npz`, and `conditional-density.cube` for the lowest
+triply degenerate TDA singlet subspace (`--states 0 1 2`, with T₁ᵤ symmetry).
+It sums the three raw intensities before normalizing. At the F nucleus
+(`--atom 2`) the valence orbital weight is negligible, so the runner uses
+`--offset 0.25 0 0` in Å to fix the hole on an F 2p lobe. The subspace density
+is symmetric under exchange of Cartesian y and z, with an RMS hole–electron
+distance of about 2.018 Å. Selecting `--state 0` gives a basis-dependent
+single-state density and an RMS distance of about 2.462 Å at the same position.
 
 The 8³ primitive grid gives a 16³ Born–von Karman (BvK) grid. The JSON and
 NPZ describe the normalized density on the full BvK grid in Å⁻³. The

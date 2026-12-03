@@ -25,7 +25,7 @@ if __name__ == "__main__":
           f"phase error {validation['max_phase_relative_error']:.3g}.")
     raise SystemExit(main([
         "run", "--source", str(inputs), "--orbitals", str(orbitals),
-        "--state", "0", "--fix", "hole", "--atom", "2", "--offset", "0.25", "0", "0",
+        "--states", "0", "1", "2", "--fix", "hole", "--atom", "2", "--offset", "0.25", "0", "0",
         "--spin", "singlet", "--bse-mode", "tda", "--v-start", "4", "--c-start", "7",
         "--output-prefix", str(prefix), "--write-cube", "--crop-cells", "2", "2", "2",
     ]))

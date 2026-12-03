@@ -3,47 +3,80 @@
 import argparse
 import json
 import sys
-from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
 
 from . import __version__
+from ._constants import RYDBERG_TO_EV
+from .analysis.conditional import load_conditional_state, resolve_degenerate_states
 from .analysis.reciprocal import exciton_statistics
 from .data import ExcitonState
 from .io import parse_bse_transition_dipoles
-from .results import sha256_file, write_result_bundle
+from .results import (
+    ensure_outputs_do_not_overlap_inputs, optional_package_version, sha256_file, write_result_bundle,
+)
 from .run import RunMetadata
 
 
-def write_exciton_report(run_directory, state_index, output_prefix, retained_mass, force=False):
-    """Validate one run/state and write its JSON + NPZ reciprocal-space bundle."""
-    run = RunMetadata.from_directory(run_directory)
-    if not 0 <= state_index < run.dimension:
-        raise ValueError(f"State index must be in [0, {run.dimension}).")
-    state = ExcitonState.from_run(run, state_index)
+def write_exciton_report(run_directory, state_index, output_prefix, retained_mass, force=False,
+                         *, spin=None, v_start=None, c_start=None):
+    """Write a single-state reciprocal-space bundle from native or LibBSE TDA data."""
+    source = Path(run_directory).expanduser()
+    if source.is_file() or (source / "libbse.in").is_file():
+        state = load_conditional_state(source, state_index, spin=spin, v_start=v_start, c_start=c_start)
+    else:
+        run = RunMetadata.from_directory(source, allow_kpoint_reordering=True)
+        if any(value is not None for value in (spin, v_start, c_start)):
+            raise ValueError("--spin, --v-start and --c-start apply to LibBSE inputs.")
+        state = ExcitonState.from_run(run, state_index)
+    state.require_tda()
+    prefix = Path(output_prefix).expanduser()
+    ensure_outputs_do_not_overlap_inputs(
+        [prefix.with_suffix(".json"), prefix.with_suffix(".npz")], state.input_paths,
+    )
+    run = state.run_metadata
+    native = isinstance(run, RunMetadata)
+    valence = list(range(state.v_start, state.v_start + state.nv))
+    conduction = list(range(state.c_start, state.c_start + state.nc))
     statistics = exciton_statistics(state, retained_mass)
     arrays = {
         "coefficients_real": state.coefficients.real,
         "coefficients_imag": state.coefficients.imag,
         "weights": state.weights,
-        "kpoint_coordinates": np.asarray(run.k_points),
-        "kpoint_integration_weights": np.asarray(run.k_weights),
+        "kpoint_coordinates": np.asarray([point.fractional_coordinates for point in state.k_points]),
+        "kpoint_integration_weights": np.asarray([point.weight for point in state.k_points]),
         "k_weights": statistics["k_weights"],
         "hole_band_weights": statistics["hole_band_weights"],
         "electron_band_weights": statistics["electron_band_weights"],
         "transition_weights": statistics["transition_weights"],
-        "valence_bands": np.asarray(run.valence_bands),
-        "conduction_bands": np.asarray(run.conduction_bands),
+        "valence_bands": np.asarray(valence),
+        "conduction_bands": np.asarray(conduction),
     }
-    state_record = {"index": state_index}
-    input_files = {
-        "bse_eigenvector.csc": sha256_file(run.eigenvector_file),
-        "control.in": sha256_file(Path(run.directory) / "control.in"),
-        "geometry.in": sha256_file(Path(run.directory) / "geometry.in"),
-        "aims.out": sha256_file(Path(run.directory) / "aims.out"),
+    state_record = {"index": state.id}
+    run_record = {
+        **run.to_run_summary(),
+        "n_kpoints": run.nk,
+        "valence_bands": valence,
+        "conduction_bands": conduction,
+        "input_sha256": state.provenance if not native and run.source_files else {
+            path.name: sha256_file(path) for path in state.input_paths
+        },
     }
-    if run.transition_dipole_file is not None:
+    if native:
+        run_record["cell_volume_bohr3"] = run.cell_volume_bohr3
+        if run.transition_dipole_file is None and run.excitation_energies_eV:
+            arrays["excitation_energies_eV"] = np.asarray(run.excitation_energies_eV)
+            arrays["excitation_state_indices"] = np.arange(len(run.excitation_energies_eV))
+            if state.id < len(run.excitation_energies_eV):
+                state_record["excitation_energy_eV"] = run.excitation_energies_eV[state.id]
+    else:
+        arrays["excitation_energies_eV"] = run.energies_ry * RYDBERG_TO_EV
+        arrays["excitation_state_indices"] = np.asarray(
+            range(run.nstates) if run.state_ids is None else run.state_ids
+        )
+        state_record["excitation_energy_eV"] = state.energy_ry * RYDBERG_TO_EV
+    if native and run.transition_dipole_file is not None:
         energies, dipoles = parse_bse_transition_dipoles(run.transition_dipole_file)
         if energies.shape != (run.dimension,) or dipoles.shape != (run.dimension, 3):
             raise ValueError("Transition-dipole arrays do not match the BSE dimension.")
@@ -54,17 +87,16 @@ def write_exciton_report(run_directory, state_index, output_prefix, retained_mas
             "transition_dipoles_imag": dipoles.imag,
             "transition_dipole_S_squared": dipole_magnitude_squared,
         })
-        selected_dipole = dipoles[state_index]
+        selected_dipole = dipoles[state.id]
         state_record.update({
-            "excitation_energy_eV": float(energies[state_index]),
+            "excitation_energy_eV": float(energies[state.id]),
             "transition_dipole_S": [
                 {"real": float(value.real), "imag": float(value.imag),
                  "magnitude": float(abs(value))}
                 for value in selected_dipole
             ],
-            "transition_dipole_S_squared": dipole_magnitude_squared[state_index].tolist(),
+            "transition_dipole_S_squared": dipole_magnitude_squared[state.id].tolist(),
         })
-        input_files[run.transition_dipole_file.name] = sha256_file(run.transition_dipole_file)
 
     document = {
         "schema_version": 1,
@@ -73,22 +105,12 @@ def write_exciton_report(run_directory, state_index, output_prefix, retained_mas
             "exciview": __version__,
             "python": sys.version.split()[0],
             "numpy": np.__version__,
-            "scipy": version("scipy"),
-            "ase": version("ase"),
+            "scipy": optional_package_version("scipy"),
+            "ase": optional_package_version("ase"),
         },
-        "run": {
-            "fhi_aims_version": run.aims_version,
-            "fhi_aims_commit": run.aims_commit,
-            "k_grid": list(run.k_grid),
-            "n_kpoints": run.nk,
-            "valence_bands": list(run.valence_bands),
-            "conduction_bands": list(run.conduction_bands),
-            "bse_channel": run.bse_channel,
-            "tda": run.tda,
-            "cell_volume_bohr3": run.cell_volume_bohr3,
-            "input_sha256": input_files,
-        },
+        "run": run_record,
         "state": state_record,
+        "subspace_aggregation": False,
         "selection": statistics["selection"],
         "dominant_transitions": statistics["selected_transitions"],
         "oscillator_strength": {
@@ -96,18 +118,29 @@ def write_exciton_report(run_directory, state_index, output_prefix, retained_mas
             "reason": (
                 "Primary FHI-aims periodic-BSE sources do not define the physical "
                 "units/normalization needed to derive a dimensionless oscillator strength "
-                "from BSE_transition_dipole.dat. Raw |S|^2 is exported instead."
-            ),
+                "from BSE_transition_dipole.dat. The report exports raw |S|^2 when available."
+            ) if native else "The LibBSE report exports energies and coefficient weights.",
         },
     }
-    return write_result_bundle(output_prefix, document, arrays, force=force)
+    companions = [index for index in resolve_degenerate_states(state) if index != state.id]
+    if companions:
+        document.update(
+            near_degenerate_states=companions,
+            degeneracy_warning=True,
+            degeneracy_note="This report covers the selected state only. Use exciview-conditional "
+                            "--states for a combined conditional intensity.",
+        )
+    return write_result_bundle(prefix, document, arrays, force=force)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run_directory")
+    parser.add_argument("run_directory", help="Native FHI-aims directory, LibBSE TDA directory or NPZ")
     parser.add_argument("state_index", type=int)
     parser.add_argument("output_prefix")
+    parser.add_argument("--spin", choices=("singlet", "triplet"))
+    parser.add_argument("--v-start", type=int)
+    parser.add_argument("--c-start", type=int)
     parser.add_argument(
         "--retained-mass", type=float, required=True,
         help="Minimum coefficient probability mass to retain (0 < value <= 1)",
@@ -121,6 +154,9 @@ def main(argv=None):
             args.output_prefix,
             args.retained_mass,
             force=args.force,
+            spin=args.spin,
+            v_start=args.v_start,
+            c_start=args.c_start,
         )
     except (FileNotFoundError, OSError, TypeError, ValueError, json.JSONDecodeError) as error:
         print(f"FAIL: {error}", file=sys.stderr)

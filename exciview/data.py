@@ -1,11 +1,12 @@
 """Validated data structures for periodic BSE exciton states."""
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Tuple
 
 import numpy as np
 
-from .io.elsi import read_elsi_state
+from .io.elsi import read_elsi_state_dense
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,7 @@ class ExcitonState:
         self.norm_atol = 1e-10
         self.norm_rtol = 1e-8
         self.provenance = {}
+        self.input_paths = ()
         self.energy_ry = None
         self.weights = None
         self.v_start = 0
@@ -106,6 +108,7 @@ class ExcitonState:
         state.c_start = metadata.conduction_bands[0]
         state.run_metadata = metadata
         state.load_from_aims(metadata.eigenvector_file)
+        state.input_paths = metadata.source_files
         return state
 
     @classmethod
@@ -130,7 +133,9 @@ class ExcitonState:
         """Load one state from a current or legacy LibBSE amplitude archive."""
         from .io.libbse import _read_npz
 
-        return cls._from_libbse_data(state_idx, *_read_npz(filename, state_idx))
+        state = cls._from_libbse_data(state_idx, *_read_npz(filename, state_idx))
+        state.input_paths = (Path(filename).expanduser().resolve(),)
+        return state
 
     @classmethod
     def _from_libbse_data(cls, state_idx, metadata, x, y, convention, provenance):
@@ -149,7 +154,8 @@ class ExcitonState:
         state.norm_atol = ASCII_NORM_ATOL
         state.norm_rtol = 0.0
         state.provenance = provenance
-        state.energy_ry = float(metadata.energies_ry[state_idx])
+        state.input_paths = metadata.source_files
+        state.energy_ry = float(metadata.energies_ry[metadata.state_row(state_idx)])
         state.coefficients = x
         state.coefficients_y = y
         state.weights = np.abs(x) ** 2 if y is None else None
@@ -157,7 +163,7 @@ class ExcitonState:
 
     def load_from_aims(self, filename):
         """Load one ELSI CSC column and validate its dimensions and unit norm."""
-        dense_vec = read_elsi_state(filename, self.id).toarray().ravel()
+        dense_vec = read_elsi_state_dense(filename, self.id)
         expected = self.nk * self.nv * self.nc
         if dense_vec.size != expected:
             raise ValueError(f"Dimension mismatch: expected {expected}, got {dense_vec.size}.")
@@ -175,6 +181,7 @@ class ExcitonState:
         self.norm_atol = 1e-10
         self.norm_rtol = 1e-8
         self.weights = weights
+        self.input_paths = (Path(filename).expanduser().resolve(),)
         return self
 
     def canonical_x_coefficients(self):
@@ -187,11 +194,11 @@ class ExcitonState:
 
     def canonical_y_coefficients(self):
         """Return the canonical Full-BSE Y, or None for TDA."""
-        if self.coefficients_y is not None and self.amplitude_convention not in (
-            "pv_pc_conj", "pv_conj_pc"
-        ):
-            raise ValueError("Unknown exciton amplitude convention.")
-        return self.coefficients_y
+        if self.amplitude_convention == "pv_pc_conj":
+            return self.coefficients_y
+        if self.amplitude_convention == "pv_conj_pc":
+            return None if self.coefficients_y is None else np.conj(self.coefficients_y)
+        raise ValueError("Unknown exciton amplitude convention.")
 
     def require_tda(self):
         """Reject Full-BSE states in analyses based on TDA weights."""

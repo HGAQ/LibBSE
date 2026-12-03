@@ -1,6 +1,6 @@
 # Periodic FHI-aims BSE workflow
 
-The native FHI-aims workflow uses spin-unpolarized TDA BSE on a full, unshifted regular k-grid. For conditional density, ExciView also accepts LibBSE TDA and Full-BSE runs.
+The native FHI-aims workflow uses spin-unpolarized TDA BSE on a full, unshifted regular k-grid. Reports also support LibBSE TDA directories and NPZ archives. Conditional density also supports LibBSE Full-BSE amplitudes.
 
 ## 1. Prepare one complete run directory
 
@@ -37,7 +37,19 @@ The CSV header records schema and software versions, all spectrum parameters, FH
 exciview-report RUN_DIRECTORY STATE_INDEX state-result --retained-mass 0.99
 ```
 
-This reads one ELSI CSC column and writes `state-result.json` plus `state-result.npz` containing complex coefficients, weights, k-point/band marginals, dominant transitions, energies, raw transition dipoles, `|S|²`, software versions and input hashes. The primary-source contract is insufficient to derive a unique dimensionless oscillator strength, so the JSON records it as unavailable.
+The report writes `state-result.json` and `state-result.npz` with complex
+coefficients, k-point and band marginals, dominant transitions, energies,
+software versions, and input hashes. Native FHI-aims reports read one ELSI
+CSC column with NumPy and include raw dipoles and `|S|²` when available.
+The JSON records dimensionless oscillator strength as unavailable.
+
+To report a LibBSE TDA state, pass a directory containing `libbse.in` or a
+LibBSE NPZ in place of the FHI-aims directory. Use `--spin`, `--v-start`,
+or `--c-start` to specify the channel and one-based active-band starts
+when needed. Reports keep the producer's k-point order. The JSON flags
+near-degenerate companions while keeping all observables scoped to the
+selected state. Use `exciview-conditional run --states` for a combined
+subspace conditional intensity.
 
 The interactive option 5 prints a text view derived from the same structured statistics.
 
@@ -72,7 +84,10 @@ Before either output is written, ExciView requires exactly one finite, nonnegati
 - `avg_hole_state_X.cube` and `avg_elec_state_X.cube`;
 - `average_density_state_X.json` and `average_density_state_X.npz`, including explicit units and density integrals.
 
-Each density is divided by its retained probability mass. It is an incoherent average of `|psi|^2`, not a conditional exciton density.
+Each density is divided by its retained probability mass. The Mulliken and
+average-density bundles identify their incoherent marginals with
+`approximation="diagonal_band_approximation"` and `incoherent_marginal=true`.
+Average-density cube I/O requires ASE.
 
 ## 7. Compute a conditional density
 
@@ -89,8 +104,14 @@ Insert `cube_cond_snippet.in` before the `species` defaults section of the
 matching FHI-aims `control.in`. The snippet uses the primitive lattice to set
 voxel vectors and includes `force_complex_eigenvectors .true.` for small
 periodic meshes. Pass `--charge` for a charged closed-shell system. The
-optional `--origin` sets the first voxel in Å. By default the snippet also
-requests independent `eigenstate_density` and translated orbital cubes for validation.
+optional `--origin` sets the first voxel in Å. For voxel counts `N` and
+voxel vectors `d₁, d₂, d₃`, the snippet sets Cartesian component `j` of
+`cube origin` to `first[j] + (N[j] - 1) * (d₁[j] + d₂[j] + d₃[j]) / 2`.
+This is the componentwise offset in FHI-aims
+`src/output_cube_files_p2.f90`, including for non-orthogonal anisotropic grids.
+The default verification requests sample the first k-point step along each
+active axis using one-based z-fastest k-point indices. Check those indices
+against the producer's k-point list when it uses a different order.
 
 Use `output librpa version:1` for LibBSE inputs from the supported FHI-aims
 producer. In LibBSE set `wavefunction_gauge native` and
@@ -101,7 +122,7 @@ when FHI-aims was run with `cube_content_unit bohr`.
 ```sh
 exciview-conditional validate RUN_DIRECTORY --orbitals ORBITAL_DIRECTORY --json
 exciview-conditional run --source RUN_DIRECTORY --orbitals ORBITAL_DIRECTORY \
-  --state 0 --fix hole --atom 2 --offset 0.28 0 0 \
+  --states 0 1 2 --fix hole --atom 2 --offset 0.28 0 0 \
   --output-prefix conditional --write-cube --crop-cells 1 1 1
 ```
 
@@ -109,10 +130,15 @@ The validator compares the orbital density and translated Bloch phases.
 LibBSE/LibRPA validation also records SHA-256 hashes of the KS eigenvector
 files. Use `--fix electron` for conditional hole density or
 `--position X Y Z` for a fixed Cartesian position in Å. Use
-`--bse-mode full` for a LibBSE Full-BSE directory. For a portable LibBSE NPZ,
+`--bse-mode full` for a LibBSE Full-BSE directory. Its JSON observable is
+`conditional_transition_density_intensity`. With `--save-wavefunction`, the
+raw amplitude has units Å⁻³. Division by `sqrt(raw_integral_angstrom_inv3)`
+gives a normalized conditional amplitude in Å⁻³ᐟ². For a portable LibBSE NPZ,
 `--source-root` points to the relocated root of the hashed input paths.
 The JSON and NPZ describe the full BvK density. `--write-cube` defaults
-to bohr⁻³ and `--crop-cells` shows only the requested region.
+to bohr⁻³ and `--crop-cells` shows only the requested region. For a single
+state, `--crop-only` also stores that region in the NPZ while preserving
+full-BvK normalization and descriptors.
 
 ## 8. Record a reproducible golden artifact
 

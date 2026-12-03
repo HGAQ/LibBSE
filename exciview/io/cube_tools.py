@@ -7,6 +7,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+from .._constants import BOHR_TO_ANGSTROM
+
 try:
     from ase.io.cube import read_cube as ase_read
     from ase.io.cube import write_cube
@@ -60,8 +63,6 @@ def safe_read_cube(filename):
 read_cube_data = safe_read_cube
 
 
-# ASE uses CODATA 2014 by default.
-BOHR_TO_ANGSTROM = 0.5291772105638411
 _FORTRAN_EXPONENT = re.compile(r"(?<!\S)([+-]?(?:\d+\.\d*|\.\d+))([+-]\d{3})(?!\S)")
 
 
@@ -118,7 +119,9 @@ def read_cube_grid_fast(path) -> tuple[np.ndarray, CubeHeader]:
         body = stream.read()
     # The sentinel makes fromstring's partial parse on older NumPy fail closed.
     expected = math.prod(shape) + 1
-    body = body.replace("D", "E").replace("d", "e") + "\nnan"
+    if "D" in body or "d" in body:
+        body = body.replace("D", "E").replace("d", "e")
+    body += "\nnan"
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
         try:
@@ -139,14 +142,44 @@ def read_cube_grid_fast(path) -> tuple[np.ndarray, CubeHeader]:
     return values[:-1].reshape(shape), header
 
 
+def _wrap_primitive_fraction(fraction, period):
+    nearest = np.rint(fraction)
+    wrapped = np.where(np.isclose(fraction, nearest, atol=1e-8, rtol=0), nearest, fraction) % period
+    # Floating-point modulo can round up to the excluded upper boundary.
+    upper = np.nextafter(np.asarray(period, dtype=wrapped.dtype), wrapped.dtype.type(0))
+    return np.minimum(wrapped, upper, out=wrapped)
+
+
 def replicated_cube_atoms(origin, cell, shape, atom_numbers, atom_positions):
     """Place primitive atoms in the half-open periodic box starting at origin."""
-    fraction = (atom_positions - origin) @ np.linalg.inv(cell)
-    fraction = np.where(np.isclose(fraction, np.rint(fraction), atol=1e-8, rtol=0),
-                        np.rint(fraction), fraction) % 1
+    fraction = _wrap_primitive_fraction((atom_positions - origin) @ np.linalg.inv(cell), 1)
     translations = np.indices(tuple(shape)).reshape(3, -1).T
     positions = origin + (fraction + translations[:, None, :]) @ cell
     return np.tile(atom_numbers, len(translations)), positions.reshape(-1, 3)
+
+
+def _crop_window(origin, prim_cell, kmesh, crop_cells, fixed_position):
+    mesh, crop = np.asarray(kmesh), np.asarray(crop_cells)
+    if (crop.shape != (3,) or crop.dtype.kind not in "iu" or np.any(crop < 1)
+            or mesh.shape != (3,) or mesh.dtype.kind not in "iu" or np.any(mesh < 1)):
+        raise ValueError("Expected three positive crop cell counts on a valid BvK grid.")
+    if np.any(crop > mesh):
+        raise ValueError("Crop cell counts cannot exceed the BvK k mesh.")
+    fixed = np.asarray(fixed_position, dtype=float)
+    if fixed.shape != (3,) or not np.isfinite(fixed).all():
+        raise ValueError("Cropping requires a finite Cartesian fixed position.")
+    # Choose aligned cells whose box center is nearest to the fixed position.
+    fraction = (fixed - origin) @ np.linalg.inv(prim_cell)
+    start = np.floor(fraction - (crop - 1) / 2).astype(int)
+    start = np.where(crop == mesh, 0, start)
+    return start, origin + start @ prim_cell
+
+
+def _crop_atoms(origin, prim_cell, mesh, crop, numbers, positions):
+    mesh, crop = np.asarray(mesh), np.asarray(crop)
+    coordinates = _wrap_primitive_fraction((positions - origin) @ np.linalg.inv(prim_cell), mesh)
+    inside = np.all(coordinates < crop, axis=1)
+    return numbers[inside], origin + coordinates[inside] @ prim_cell
 
 
 def write_bvk_cube(path, density, origin, voxel_vectors, atom_numbers, atom_positions, *,
@@ -171,32 +204,17 @@ def write_bvk_cube(path, density, origin, voxel_vectors, atom_numbers, atom_posi
     if crop_cells is not None:
         crop, mesh = np.asarray(crop_cells), np.asarray(kmesh)
         shape = np.array(density.shape)
-        if (crop.shape != (3,) or crop.dtype.kind not in "iu" or np.any(crop < 1)
-                or mesh.shape != (3,) or mesh.dtype.kind not in "iu" or np.any(mesh < 1)
+        if (mesh.shape != (3,) or mesh.dtype.kind not in "iu" or np.any(mesh < 1)
                 or np.any(shape % mesh) or (not periodic and np.any(mesh != 1))):
             raise ValueError("Expected three positive crop cell counts on a valid BvK grid.")
-        fixed = np.asarray(fixed_position, dtype=float)
-        if fixed.shape != (3,) or not np.isfinite(fixed).all():
-            raise ValueError("Cropping requires a finite Cartesian fixed position.")
-        crop = np.minimum(crop, mesh)
         primitive_shape = shape // mesh
         cell = primitive_shape[:, None] * spacing
-        # Choose aligned cells whose box center is nearest to the fixed position.
-        fraction = (fixed - origin) @ np.linalg.inv(cell)
-        start = np.floor(fraction - (crop - 1) / 2).astype(int)
-        start = np.where(crop == mesh, 0, start)
-        crop_origin = origin + start @ cell
+        start, crop_origin = _crop_window(origin, cell, mesh, crop, fixed_position)
         indices = [(start[i] * n + np.arange(crop[i] * n)) % shape[i]
                    for i, n in enumerate(primitive_shape)]
         density = density[np.ix_(*indices)]
         if periodic:
-            full_cell = mesh[:, None] * cell
-            numbers, positions = replicated_cube_atoms(
-                crop_origin, full_cell, (1, 1, 1), numbers, positions
-            )
-            coordinates = (positions - crop_origin) @ np.linalg.inv(cell)
-            inside = np.all(coordinates < crop - 1e-8, axis=1)
-            numbers, positions = numbers[inside], positions[inside]
+            numbers, positions = _crop_atoms(crop_origin, cell, mesh, crop, numbers, positions)
         origin = crop_origin
     if cube_output_unit == "bohr^-3":
         density = density * BOHR_TO_ANGSTROM**3
@@ -211,8 +229,14 @@ def write_bvk_cube(path, density, origin, voxel_vectors, atom_numbers, atom_posi
             stream.write(geometry_row(count, vector) + "\n")
         for number, position in zip(numbers, positions):
             stream.write(geometry_row(f"{number} 0.0", position) + "\n")
-        flat = density.ravel()
-        stop = len(flat) // 6 * 6
-        np.savetxt(stream, flat[:stop].reshape(-1, 6), fmt="%.16e")
-        if stop < len(flat):
-            np.savetxt(stream, flat[None, stop:], fmt="%.16e")
+        nz = density.shape[-1]
+        rows = density.reshape(-1, nz)
+        line_format = " ".join(["%.16e"] * 6) + "\n"
+        lines, extra = divmod(nz, 6)
+        row_format = line_format * lines
+        if extra:
+            row_format += " ".join(["%.16e"] * extra) + "\n"
+        batch_rows = max(1, 4096 // nz)
+        for start in range(0, len(rows), batch_rows):
+            batch = rows[start:start + batch_rows]
+            stream.write((row_format * len(batch)) % tuple(batch.ravel()))
