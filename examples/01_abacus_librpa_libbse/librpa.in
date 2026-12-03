@@ -1,3 +1,7 @@
+# ABACUS file names and velocity_matrix. Without it LibRPA looks for the FHI-aims
+# mommat_ks_kpt_* files, prints "Failed to open file" and continues with a wrong
+# head/wing, which shifts the QP energies by up to ~2 eV. Must be the first entry.
+input_preset = abacus-legacy
 task = g0w0
 input_dir = OUT.librpa
 # ABACUS writes the diagonal KS-basis Vxc values to OUT.<suffix>, not

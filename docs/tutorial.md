@@ -687,6 +687,7 @@ sbatch --export=ALL run.sh
 SCF 完成后，`OUT.scf/vxc_out.dat` 保存 KS 基中的交换关联势矩阵元，`OUT.librpa` 保存 KS 能量、波函数、RI 系数、Coulomb 矩阵及 `velocity_matrix`。接下来的 LibRPA 读取这些文件。打开 `librpa.in`，注意以下几项：
 
 ```text
+input_preset = abacus-legacy
 task = g0w0
 input_dir = OUT.librpa
 fn_vxc_scf = ../OUT.scf/vxc_out.dat
@@ -698,7 +699,7 @@ output_wc_rf = t
 ifreq_output_wc_end = 1
 ```
 
-`task = g0w0` 指定一次 GW 计算。这里 `fn_vxc_scf` 相对于 LibRPA 的 `input_dir` 解析，因此需要先从 `OUT.librpa` 返回上一级，再进入 `OUT.scf`。准粒子区间采用从 0 开始、右端不包含的编号，`0` 到 `8` 对应前 8 条能带，覆盖后面 BSE 要用的 4 条占据带和 4 条空带。`output_energy_qp` 将准粒子能量写入工作目录的 `energy_qp`；`output_wc_rf` 和 `ifreq_output_wc_end` 将所需的最低频率 Wc 块写入 `librpa.d/Wc_Mu_*_ifreq_0.mtx`。这两类输出分别提供 BSE 的单粒子能量差和屏蔽相互作用。
+`input_preset = abacus-legacy` 让 LibRPA 按 ABACUS 的文件名读取，包括速度矩阵 `velocity_matrix`，必须写在第一行，后面显式给出的文件名会覆盖它的默认值。漏掉它时，LibRPA 会去找 FHI-aims 的 `mommat_ks_kpt_*`，只打印 "Failed to open file" 就继续计算，head/wing 和准粒子能量随之出错（Si 3×3×3 的 QP 能量偏差可达约 2 eV）。`run.sh` 因此在 LibRPA 之后检查日志中有 "Read ABACUS velocity file"。`task = g0w0` 指定一次 GW 计算。这里 `fn_vxc_scf` 相对于 LibRPA 的 `input_dir` 解析，因此需要先从 `OUT.librpa` 返回上一级，再进入 `OUT.scf`。准粒子区间采用从 0 开始、右端不包含的编号，`0` 到 `8` 对应前 8 条能带，覆盖后面 BSE 要用的 4 条占据带和 4 条空带。`output_energy_qp` 将准粒子能量写入工作目录的 `energy_qp`；`output_wc_rf` 和 `ifreq_output_wc_end` 将所需的最低频率 Wc 块写入 `librpa.d/Wc_Mu_*_ifreq_0.mtx`。这两类输出分别提供 BSE 的单粒子能量差和屏蔽相互作用。
 
 本例保留 `use_shrink_abfs = t`，使用 ABACUS 导出的辅助基压缩变换。当前构建的压缩 Wc 多进程导出有停滞记录，因此 `run.sh` 仅在 LibRPA 阶段采用一个 MPI 进程，并将分配的 CPU 用作 OpenMP 线程；ABACUS 和 LibBSE 仍使用 `NPROCS` 个进程。后面的例子 06 会介绍另一种在统一小辅助基中生成 χ₀ 的方法。
 

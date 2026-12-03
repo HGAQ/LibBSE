@@ -46,6 +46,9 @@ echo "Running LibRPA G0W0"
 # The compressed-Wc MPI path in this build requires a single LibRPA rank.
 OMP_NUM_THREADS=$((NPROCS * OMP_NUM_THREADS)) OPENBLAS_NUM_THREADS=1 BLIS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
 "$MPIEXEC" -np 1 --bind-to none "$LIBRPA_EXE" > librpa.out 2> librpa.err
+# LibRPA reports a missing velocity file without stopping; treat it as an error.
+grep -q "Read ABACUS velocity file" librpa.out || fail "LibRPA did not read velocity_matrix; check input_preset in librpa.in"
+if grep -q "Failed to open" librpa.err; then fail "LibRPA could not open an input file; see librpa.err"; fi
 need_file energy_qp
 need_glob "librpa.d/Wc_Mu_*_ifreq_0.mtx"
 echo "Running LibBSE"

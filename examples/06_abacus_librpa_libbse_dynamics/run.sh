@@ -47,6 +47,9 @@ need_file OUT.librpa/velocity_matrix
 "$PYTHON" prepare_chi0_input.py OUT.librpa OUT.librpa_chi0
 echo "Running LibRPA G0W0"
 "$MPIEXEC" -np "$NPROCS" "$LIBRPA_EXE" > librpa.out 2> librpa.err
+# LibRPA reports a missing velocity file without stopping; treat it as an error.
+grep -q "Read ABACUS velocity file" librpa.out || fail "LibRPA did not read velocity_matrix; check input_preset in librpa.in"
+if grep -q "Failed to open" librpa.err; then fail "LibRPA could not open an input file; see librpa.err"; fi
 need_file energy_qp
 need_file librpa.d/chi0_static/chi0_rf.info
 need_glob "librpa.d/chi0_static/Chi0_Mu_*_ifreq_0.mtx"
