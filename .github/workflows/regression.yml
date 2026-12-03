@@ -97,10 +97,14 @@ jobs:
 
   exciview-tests:
     name: ExciView (Python ${{ matrix.python }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       matrix:
+        os: [ubuntu-latest]
         python: ["3.10", "3.12"]
+        include:
+          - python: "3.9"
+            os: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -111,6 +115,8 @@ jobs:
       - name: Check subtree parity
         run: python3 tools/check_exciview_parity.py
       - name: Test with NumPy only
+        env:
+          LIBBSE_USE_VENDORED_EXCIVIEW: "1"
         run: |
           python3 -m venv "$RUNNER_TEMP/exciview-numpy"
           source "$RUNNER_TEMP/exciview-numpy/bin/activate"
@@ -122,6 +128,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/exciview-full"
           source "$RUNNER_TEMP/exciview-full/bin/activate"
-          python -m pip install ./tools/ExciView
+          python -m pip install './tools/ExciView[full]' h5py
           python -m unittest discover -s tools/ExciView/tests -p 'test_*.py' -v
+          python regression_test/general_testcase/test_aims_mommat_to_velocity.py
           bash examples/09_libbse_exciview_analysis/run_examples.sh /tmp/libbse-exciview-full

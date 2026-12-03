@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Convert FHI-aims mommat.h5 to LibRPA velocity_matrix binary v1."""
+"""Convert FHI-aims SCF-grid mommat.h5 to LibRPA velocity_matrix binary v1."""
 
 from __future__ import annotations
 
 import argparse
+from itertools import islice
+from math import prod
 import os
 from pathlib import Path
+import re
 import struct
 import sys
 import tempfile
@@ -24,19 +27,24 @@ VELOCITY_V1_COMPLEX_DOUBLE = 29
 HARTREE_TO_EV = 27.211386245988
 BOHR_TO_ANGSTROM = 0.529177210544
 ATOMIC_TO_EV_ANGSTROM = HARTREE_TO_EV * BOHR_TO_ANGSTROM
+OCCUPATION_TOLERANCE = 0.1  # Match LibBSE's mean-field band selection.
+K_POINT_TOLERANCE = 1.0e-5
 
 
 def _exact_integer(value: float, description: str) -> int:
+    if not np.isfinite(value):
+        raise ValueError(f"invalid integer in {description}: {value}")
     nearest = round(float(value))
-    if not np.isfinite(value) or abs(float(value) - nearest) > 1.0e-8:
+    if abs(float(value) - nearest) > 1.0e-8:
         raise ValueError(f"invalid integer in {description}: {value}")
     return nearest
 
 
 def _read_band_dimensions(input_dir: Path) -> tuple[int, int, int, int]:
     try:
-        words = (input_dir / "band_out").read_text(encoding="utf-8").split()
-        dimensions = tuple(int(word) for word in words[:4])
+        with (input_dir / "band_out").open(encoding="utf-8") as stream:
+            words = (word for line in stream for word in line.split())
+            dimensions = tuple(map(int, islice(words, 4)))
     except (OSError, ValueError) as error:
         raise ValueError("cannot read dimensions from FHI-aims band_out") from error
     if len(dimensions) != 4 or any(value <= 0 for value in dimensions):
@@ -46,129 +54,310 @@ def _read_band_dimensions(input_dir: Path) -> tuple[int, int, int, int]:
     return dimensions
 
 
-def _read_momentum(
-    input_dir: Path, dimensions: tuple[int, int, int, int]
-) -> tuple[np.ndarray, int, int]:
-    nk, _nspin, nbands, _nao = dimensions
-    hdf5_file = input_dir / "mommat.h5"
-    with h5py.File(hdf5_file, "r") as handle:
-        window = np.asarray(handle["Energy_window"]).reshape(-1)
-        if window.size != 2:
-            raise ValueError("unsupported FHI-aims Energy_window layout")
-        state_min = _exact_integer(window[0], "Energy_window")
-        state_max = _exact_integer(window[1], "Energy_window")
-        if state_min < 1 or state_max < state_min or state_max > nbands:
-            raise ValueError("mommat.h5 band window is outside band_out")
+def _read_energy_window(handle: h5py.File, nbands: int) -> tuple[int, int]:
+    window = handle["Energy_window"]
+    if window.size != 2:
+        raise ValueError("unsupported FHI-aims Energy_window layout")
+    state_min, state_max = (
+        _exact_integer(value, "Energy_window") for value in np.asarray(window).reshape(-1)
+    )
+    if not 1 <= state_min <= state_max <= nbands:
+        raise ValueError("mommat.h5 band window is outside band_out")
+    return state_min, state_max
 
-        k_points = np.asarray(handle["k_points"], dtype=np.float64)
-        momentum = np.asarray(handle["Momentummatrix"], dtype=np.float64)
 
-    nwindow = state_max - state_min + 1
-    npairs = nwindow * (nwindow + 1) // 2
+def _read_bz_coordinates(path: Path, nk: int) -> np.ndarray:
+    coordinates = np.empty((nk, 3))
+    with path.open(encoding="utf-8") as stream:
+        mesh = tuple(map(int, stream.readline().split()))
+        counts = stream.readline().split()
+        if len(mesh) != 3 or min(mesh) < 1 or prod(mesh) != nk or not counts or int(counts[0]) != nk:
+            raise ValueError("bz_sampling_out grid is inconsistent with band_out")
+        for ik in range(nk):
+            words = stream.readline().split()
+            if len(words) < 5 or int(words[0]) != ik + 1:
+                raise ValueError(f"invalid k-point record {ik + 1} in bz_sampling_out")
+            coordinates[ik] = [float(word) for word in words[2:5]]
+    if not np.isfinite(coordinates).all():
+        raise ValueError("bz_sampling_out contains non-finite k-point coordinates")
+    return coordinates
+
+
+def _read_k_cell_map(handle: h5py.File, path: Path, nk: int, npairs: int) -> np.ndarray:
+    k_points = handle["k_points"]
     if k_points.ndim != 4 or k_points.shape[-1] != 4:
         raise ValueError("unsupported FHI-aims k_points layout")
-    if momentum.shape != (*k_points.shape[:3], npairs, 6):
-        raise ValueError("unsupported FHI-aims Momentummatrix layout")
-    if int(np.prod(k_points.shape[:3])) != nk:
+    k_shape = k_points.shape[:3]
+    if prod(k_shape) != nk:
         raise ValueError("mommat.h5 k grid is inconsistent with band_out")
+    if handle["Momentummatrix"].shape != (*k_shape, npairs, 6):
+        raise ValueError("unsupported FHI-aims Momentummatrix layout")
 
-    # FHI-aims writes the grid with the Fortran HDF5 interface.  h5py exposes
-    # those axes as (kz, ky, kx); reverse them before C-order flattening so the
-    # resulting order is (kx, ky, kz), with kz varying fastest.  This is the
-    # same reordering used by the validated h5_ref_.py analysis script.
-    k_points = k_points.transpose(2, 1, 0, 3)
-    momentum = momentum.transpose(2, 1, 0, 3, 4)
-
-    raw_indices = np.rint(k_points[..., 0]).astype(np.int64).reshape(-1)
-    if not np.allclose(k_points[..., 0].reshape(-1), raw_indices, atol=1.0e-8):
+    cells = np.asarray(k_points, dtype=np.float64).reshape(nk, 4)
+    raw_indices = cells[:, 0]
+    indices = np.rint(raw_indices)
+    if not np.isfinite(cells).all():
+        raise ValueError("mommat.h5 contains non-finite k-point data")
+    if np.any(np.abs(raw_indices - indices) > 1.0e-8):
         raise ValueError("mommat.h5 contains a non-integral k-point index")
-    if np.array_equal(np.sort(raw_indices), np.arange(nk)):
-        indices = raw_indices
-    elif np.array_equal(np.sort(raw_indices), np.arange(1, nk + 1)):
-        indices = raw_indices - 1
-    else:
+    order = np.argsort(indices)
+    if not (np.array_equal(indices[order], np.arange(nk))
+            or np.array_equal(indices[order], np.arange(1, nk + 1))):
         raise ValueError("mommat.h5 contains an invalid k-point index range")
 
-    ordered = np.empty((nk, npairs, 6), dtype=np.float64)
-    for cell, ik in enumerate(indices):
-        ordered[int(ik)] = momentum.reshape(nk, npairs, 6)[cell]
-    return ordered, state_min, state_max
+    difference = cells[order, 1:4] - _read_bz_coordinates(path, nk)
+    distance = np.linalg.norm(difference - np.rint(difference), axis=1)
+    mismatches = np.flatnonzero(~(distance < K_POINT_TOLERANCE))
+    if mismatches.size:
+        raise ValueError(f"mommat.h5 k-point {mismatches[0] + 1} does not match bz_sampling_out")
+
+    # The Fortran HDF5 interface exposes the grid axes as (kz, ky, kx).
+    return np.column_stack(np.unravel_index(order, k_shape))
 
 
-def _velocity_blocks(
-    packed_momentum: np.ndarray,
+def _read_libbse_parameters(path: Path) -> dict[str, str]:
+    parameters = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = re.split(r"[#!]", line, maxsplit=1)[0].strip()
+        match = re.fullmatch(r"(\w+)(?:(?:\s*=\s*|\s+)(.*))?", line)
+        if match:
+            parameters[match[1].lower()] = match[2] or ""
+    return parameters
+
+
+def _scf_velocity_requirements(parameters: dict[str, str]) -> tuple[str, str | None]:
+    # Match LibBSE's defaults and accepted parameter values.
+    fine_kgrid = parameters.get("bse_use_fine_kgrid", "1")
+    if not re.fullmatch(r"[+-]?[0-9]+", fine_kgrid) or int(fine_kgrid) not in (0, 1):
+        raise ValueError("bse_use_fine_kgrid must be 0 or 1")
+    if parameters.get("abs_gauge", "velocity").lower() != "velocity":
+        raise ValueError("LibBSE supports only abs_gauge velocity")
+
+    velocity_kgrid = parameters.get("velocity_kgrid", "coarse").lower()
+    if velocity_kgrid not in ("coarse", "fine"):
+        raise ValueError("velocity_kgrid must be coarse or fine")
+    if velocity_kgrid == "fine" and int(fine_kgrid) != 1:
+        raise ValueError("velocity_kgrid fine requires bse_use_fine_kgrid 1")
+    velocity_file = parameters.get("velocity_file")
+    if velocity_kgrid == "coarse" and velocity_file:
+        raise ValueError("velocity_file is only used with velocity_kgrid fine")
+
+    screened_format = parameters.get("screened_format", "librpa_wc").lower()
+    headwing = parameters.get("chi0_headwing", "true").lower()
+    if headwing in ("1", "true", "t", ".true.", "yes"):
+        headwing_enabled = True
+    elif headwing in ("0", "false", "f", ".false.", "no"):
+        headwing_enabled = False
+    else:
+        raise ValueError(f"invalid boolean for chi0_headwing: {headwing}")
+
+    spin_types = parameters.get("bse_spin_types", "singlet triplet").lower().replace(",", " ").split()
+    requires_screened = "singlet" in spin_types or "triplet" in spin_types
+    requires_chi0_headwing = requires_screened and headwing_enabled and "chi0" in screened_format
+    if velocity_kgrid == "fine" and requires_chi0_headwing and not velocity_file:
+        raise ValueError("chi0_headwing needs the SCF-grid velocity_matrix in input_dir; "
+                         "give the fine-grid one with velocity_file")
+    # Spectrum-only restarts skip screening and the RI reader.
+    if requires_chi0_headwing and parameters.get("bse_solver", "elpa").lower() != "spectrum":
+        return velocity_kgrid, "chi0_headwing screening"
+    if velocity_kgrid == "coarse" and int(fine_kgrid) == 1:
+        return velocity_kgrid, "fine-k velocity interpolation (bse_use_fine_kgrid=1)"
+    return velocity_kgrid, None
+
+
+def _read_active_window(
+    band_file: Path, dimensions: tuple[int, int, int, int], parameters: dict[str, str]
+) -> tuple[int, int]:
+    nk, _nspin, nbands, _nao = dimensions
+    # These are the defaults in LibBSE's InputParameters.
+    nocc, nvirt = (int(parameters.get(key, "4")) for key in ("nocc", "nvirt"))
+    if nocc <= 0 or nvirt <= 0:
+        raise ValueError("nocc and nvirt must be positive")
+
+    occupied_bands = set()
+    k_indices = set()
+    weight_scale = 1.0 / nk
+    weight_tolerance = OCCUPATION_TOLERANCE / nk
+    with band_file.open(encoding="utf-8") as stream:
+        words = (word for line in stream for word in line.split())
+        if len(list(islice(words, 5))) != 5:
+            raise ValueError("incomplete band_out header")
+        for _ in range(nk):
+            header = tuple(map(int, islice(words, 2)))
+            if len(header) != 2 or header[1] != 1 or not 1 <= header[0] <= nk or header[0] in k_indices:
+                raise ValueError("invalid k-point or spin index in band_out")
+            k_indices.add(header[0])
+            highest_occupied = 0
+            for band in range(1, nbands + 1):
+                row = list(islice(words, 4))
+                if len(row) != 4 or int(row[0]) != band:
+                    raise ValueError("invalid band index in band_out")
+                occupation = float(row[1])
+                if not np.isfinite(occupation):
+                    raise ValueError("non-finite occupation in band_out")
+                if occupation * weight_scale > weight_tolerance:
+                    highest_occupied = band
+            occupied_bands.add(highest_occupied)
+    if len(occupied_bands) != 1:
+        raise ValueError("highest occupied band differs across k points in band_out")
+    highest_occupied = occupied_bands.pop()
+    if highest_occupied < nocc or highest_occupied + nvirt > nbands:
+        raise ValueError("nocc and nvirt select bands outside band_out")
+    return highest_occupied - nocc + 1, highest_occupied + nvirt
+
+
+def _check_window(
+    input_dir: Path,
+    output_file: Path,
     dimensions: tuple[int, int, int, int],
     state_min: int,
     state_max: int,
-) -> np.ndarray:
-    nk, nspin, nbands, _nao = dimensions
-    blocks = np.zeros((nk, nspin, 3, nbands, nbands), dtype="<c16")
-    rows, columns = np.triu_indices(state_max - state_min + 1)
-    rows = rows + state_min - 1
-    columns = columns + state_min - 1
+    band_window: tuple[int, int] | None,
+    libbse_in: Path | None,
+    allow_partial_window: bool,
+) -> None:
+    if band_window is not None and libbse_in is not None:
+        raise ValueError("--band-window and --libbse-in are mutually exclusive")
+    nbands = dimensions[2]
+    partial = state_min > 1 or state_max < nbands
+    candidates = (libbse_in,) if libbse_in is not None else (
+        input_dir / "libbse.in", input_dir.parent / "libbse.in"
+    )
+    scf_velocity_unused = False
+    for path in candidates:
+        if libbse_in is None and not path.is_file():
+            continue
+        parameters = _read_libbse_parameters(path)
+        export_dir = parameters.get("input_dir", parameters.get("aims_output_dir"))
+        if not export_dir or (path.absolute().parent / export_dir).resolve() != input_dir:
+            if libbse_in is not None:
+                raise ValueError(f"{path} does not identify the FHI-aims export directory {input_dir}")
+            continue
 
-    # The packed band triangle itself follows the FHI-aims n_state outer,
-    # m_state inner loops (the row-major upper-triangle formula in h5_ref_.py).
-    # The Fortran-order correction above applies to the three k-grid axes.
-    for ik in range(nk):
-        gradients = (
-            packed_momentum[ik, :, 0::2]
-            + 1j * packed_momentum[ik, :, 1::2]
-        )
-        velocity = -1j * gradients
-        for alpha in range(3):
-            values = velocity[:, alpha]
-            blocks[ik, 0, alpha, columns, rows] = values
-            blocks[ik, 0, alpha, rows, columns] = np.conjugate(values)
-            diagonal = rows == columns
-            blocks[ik, 0, alpha, rows[diagonal], columns[diagonal]] = (
-                values[diagonal].real
-            )
-    blocks *= ATOMIC_TO_EV_ANGSTROM
-    return blocks
+        velocity_kgrid, consumer = _scf_velocity_requirements(parameters)
+        if velocity_kgrid == "fine":
+            velocity_file = parameters.get("velocity_file")
+            fine_path = (path.absolute().parent / velocity_file if velocity_file
+                         else input_dir / "velocity_matrix")
+            if output_file.resolve() == fine_path.resolve() or (
+                output_file.exists() and fine_path.exists() and output_file.samefile(fine_path)
+            ):
+                raise ValueError(f"{path}: {fine_path} is the fine-grid velocity_file. "
+                                 "Use a separate path for SCF-grid output.")
+            scf_velocity_unused = consumer is None
+        if consumer:
+            if partial and not allow_partial_window:
+                raise ValueError(f"{path}: {consumer} requires the full Energy_window "
+                                 f"[1, {nbands}]. Use --allow-partial-window to override.")
+        elif not scf_velocity_unused and band_window is None and (
+            libbse_in is not None or (partial and not allow_partial_window)
+        ):
+            try:
+                band_window = _read_active_window(input_dir / "band_out", dimensions, parameters)
+            except ValueError as error:
+                raise ValueError(f"cannot infer active band window from {path}: {error}") from error
+        break
+
+    if band_window is None:
+        if not partial:
+            return
+        if allow_partial_window:
+            print(f"Warning: partial Energy_window [{state_min}, {state_max}]. "
+                  "Bands outside the window will be zero-filled.", file=sys.stderr)
+            return
+        if scf_velocity_unused:
+            raise ValueError("this LibBSE input does not use SCF-grid velocity. "
+                             "For a standalone partial file, supply --band-window V_START C_END "
+                             "or --allow-partial-window.")
+        raise ValueError(f"partial Energy_window [{state_min}, {state_max}] would zero-fill "
+                         "unsampled bands. Supply --band-window V_START C_END, a matching "
+                         "--libbse-in PATH, or --allow-partial-window.")
+    first, last = band_window
+    if not state_min <= first <= last <= state_max:
+        raise ValueError(f"active band window [{first}, {last}] is not contained in "
+                         f"Energy_window [{state_min}, {state_max}]")
 
 
-def convert(input_dir: Path, output_file: Path) -> None:
+def convert(
+    input_dir: Path, output_file: Path, *, band_window: tuple[int, int] | None = None,
+    libbse_in: Path | None = None, allow_partial_window: bool = False
+) -> None:
     input_dir = input_dir.resolve()
     output_file = output_file.absolute()
     if output_file.is_symlink():
         raise ValueError(f"refusing to replace symbolic link: {output_file}")
 
+    hdf5_file = input_dir / "mommat.h5"
+    bz_file = input_dir / "bz_sampling_out"
+    inputs = [hdf5_file, bz_file, input_dir / "band_out", input_dir / "libbse.in",
+              input_dir.parent / "libbse.in"]
+    if libbse_in is not None:
+        inputs.append(libbse_in)
+    output_path = output_file.resolve()
+    for path in inputs:
+        if output_path == path.resolve() or (
+            output_file.exists() and path.exists() and output_file.samefile(path)
+        ):
+            raise ValueError(f"refusing to overwrite input file: {path}")
+
     dimensions = _read_band_dimensions(input_dir)
-    packed, state_min, state_max = _read_momentum(input_dir, dimensions)
-    blocks = _velocity_blocks(packed, dimensions, state_min, state_max)
     nk, nspin, nbands, nao = dimensions
 
     header_bytes = 7 * 4
     table_bytes = nk * (4 + 8)
     block_bytes = nspin * 3 * nbands * nbands * 16
-    output_file.parent.mkdir(parents=True, exist_ok=True)
     temporary_name: str | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb", prefix=output_file.name + ".", suffix=".tmp",
-            dir=output_file.parent, delete=False
-        ) as output:
-            temporary_name = output.name
-            output.write(struct.pack(
-                "<7i", VELOCITY_V1_MARKER, VELOCITY_V1_COMPLEX_DOUBLE,
-                nk, nspin, nbands, nao, 3
-            ))
-            payload_start = header_bytes + table_bytes
-            for ik in range(nk):
-                output.write(struct.pack("<iq", ik + 1, payload_start + ik * block_bytes))
-            for block in blocks:
-                output.write(np.ascontiguousarray(block, dtype="<c16").tobytes(order="C"))
-            output.flush()
-            os.fsync(output.fileno())
+        with h5py.File(hdf5_file, "r") as handle:
+            state_min, state_max = _read_energy_window(handle, nbands)
+            _check_window(input_dir, output_file, dimensions, state_min, state_max, band_window,
+                          libbse_in, allow_partial_window)
+            nwindow = state_max - state_min + 1
+            k_cell_map = _read_k_cell_map(handle, bz_file, nk, nwindow * (nwindow + 1) // 2)
+            momenta = handle["Momentummatrix"]
+
+            # FHI-aims packs the band pairs in row-major upper-triangle order.
+            rows, columns = np.triu_indices(nwindow)
+            diagonal = rows == columns
+            rows += state_min - 1
+            columns += state_min - 1
+            bands = np.arange(state_min - 1, state_max)
+            block = np.zeros((nspin, 3, nbands, nbands), dtype="<c16")
+
+            output_file.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="wb", prefix=output_file.name + ".", suffix=".tmp",
+                dir=output_file.parent, delete=False
+            ) as output:
+                temporary_name = output.name
+                output.write(struct.pack(
+                    "<7i", VELOCITY_V1_MARKER, VELOCITY_V1_COMPLEX_DOUBLE,
+                    nk, nspin, nbands, nao, 3
+                ))
+                payload_start = header_bytes + table_bytes
+                for ik in range(nk):
+                    output.write(struct.pack("<iq", ik + 1, payload_start + ik * block_bytes))
+                for ik in range(nk):
+                    kz, ky, kx = k_cell_map[ik]
+                    raw_k = np.asarray(momenta[kz, ky, kx, :, :], dtype=np.float64)
+                    if not np.isfinite(raw_k).all():
+                        raise ValueError(f"non-finite Momentummatrix data at k-point {ik + 1}")
+                    for alpha in range(3):
+                        gradient = raw_k[:, 2 * alpha] + 1j * raw_k[:, 2 * alpha + 1]
+                        values = -1j * gradient
+                        block[0, alpha, columns, rows] = values
+                        block[0, alpha, rows, columns] = np.conjugate(values)
+                        block[0, alpha, bands, bands] = values[diagonal].real
+                    # Every sampled element was replaced. The other bands stay zero.
+                    block *= ATOMIC_TO_EV_ANGSTROM
+                    output.write(memoryview(block).cast("B"))
+                    del raw_k
+                output.flush()
+                os.fsync(output.fileno())
         os.replace(temporary_name, output_file)
-    except Exception:
+    finally:
         if temporary_name is not None:
-            try:
-                os.unlink(temporary_name)
-            except FileNotFoundError:
-                pass
-        raise
+            Path(temporary_name).unlink(missing_ok=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -178,10 +367,17 @@ def main(argv: list[str] | None = None) -> int:
         "output_file", type=Path, nargs="?",
         help="output path (default: INPUT_DIR/velocity_matrix)"
     )
+    parser.add_argument("--band-window", type=int, nargs=2, metavar=("V_START", "C_END"),
+                        help="required inclusive band window (1-based)")
+    parser.add_argument("--libbse-in", type=Path, metavar="PATH",
+                        help="check SCF velocity requirements from a matching LibBSE input")
+    parser.add_argument("--allow-partial-window", action="store_true",
+                        help="allow zero-filled unsampled bands without a proven active window")
     arguments = parser.parse_args(argv)
     output = arguments.output_file or arguments.input_dir / "velocity_matrix"
     try:
-        convert(arguments.input_dir, output)
+        convert(arguments.input_dir, output, band_window=arguments.band_window,
+                libbse_in=arguments.libbse_in, allow_partial_window=arguments.allow_partial_window)
     except (OSError, KeyError, ValueError) as error:
         print(f"aims_mommat_to_velocity.py: {error}", file=sys.stderr)
         return 1

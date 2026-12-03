@@ -12,9 +12,12 @@ Run from the LibBSE root with NumPy, SciPy, and ASE available to Python:
 bash examples/09_libbse_exciview_analysis/run_examples.sh /tmp/libbse-exciview-full
 ```
 
-Use `--numpy-only` to run the LiF example with just NumPy. The runner loads
-ExciView from the checkout and compares each output with its reference. Omit
-the output directory to keep the results in a new temporary directory.
+Use `--numpy-only` to run the LiF example with just NumPy. It averages the
+lowest three degenerate excitons (states 0, 1, and 2) and gives an RMS
+electron–hole distance of about 2.018 Å for the chosen hole position. The
+runner loads ExciView from the checkout and compares each output with its
+reference. Omit the output directory to keep the results in a new temporary
+directory.
 
 ## FHI-aims → LibBSE → conditional density
 
@@ -50,8 +53,22 @@ band indices consistent across the export, GW, and BSE runs.
 
    ```sh
    (cd aims_export && mpirun -n 1 "$AIMS_EXE" > aims.out)
-   python3 "$LIBBSE_ROOT/tools/Formats/aims_mommat_to_velocity.py" aims_export
+   python3 "$LIBBSE_ROOT/tools/Formats/aims_mommat_to_velocity.py" aims_export --band-window 4 7
    ```
+
+   If `mommat.h5` contains a partial band window, set `--band-window` to the
+   occupied-through-virtual interval needed by the BSE calculation. With an
+   existing `libbse.in`, use `--libbse-in PATH` to derive the interval from
+   `nocc`, `nvirt`, and the occupations in `band_out`. The converter also
+   looks for a `libbse.in` that points to the export directory in either the
+   export directory or its parent.
+
+   Coarse-to-fine interpolation and analytic χ₀ head/wing screening require
+   the full SCF band window. With `velocity_kgrid fine`, supply velocity data
+   in `band_kpath_info` order for the fine-grid spectrum. Run this converter
+   on the coarse export only if analytic χ₀ head/wing screening needs the
+   SCF-grid `velocity_matrix`. In that case, set `velocity_file` to the
+   separate fine-grid file.
 
 3. **Generate quasiparticle energies and full W.** Run native FHI-aims GW in
    `aims_gw/` with the same geometry, species defaults, k mesh, and
@@ -86,14 +103,15 @@ band indices consistent across the export, GW, and BSE runs.
 
 5. **Validate and compute the conditional probability density.** The validator
    compares exported orbital densities and translated Bloch phases. The run
-   below fixes the hole on an F 2p lobe and plots the lowest singlet's electron
-   density. Adjust `--atom` and `--offset` for your system, or supply
+   below fixes the hole on an F 2p lobe and averages the electron density of
+   the three lowest degenerate singlets. Adjust `--states`, `--atom`, and
+   `--offset` for your system, or supply
    `--position X Y Z` in Å.
 
    ```sh
    exciview-conditional validate . --orbitals aims_export --producer libbse --json
    exciview-conditional run --source . --orbitals aims_export \
-     --state 0 --spin singlet --bse-mode tda --v-start 4 --c-start 7 \
+     --states 0 1 2 --spin singlet --bse-mode tda --v-start 4 --c-start 7 \
      --fix hole --atom 2 --offset 0.25 0 0 --output-prefix conditional-tda \
      --write-cube --crop-cells 2 2 2
    ```

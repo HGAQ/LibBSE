@@ -48,6 +48,10 @@ from exciview.results import sha256_file
 
 
 def compare(actual, expected, field):
+    if type(actual) is not type(expected):
+        raise AssertionError(
+            f"{field}: expected {type(expected).__name__}, got {type(actual).__name__}"
+        )
     if isinstance(expected, dict):
         np.testing.assert_equal(sorted(actual), sorted(expected), err_msg=field)
         for key, value in expected.items():

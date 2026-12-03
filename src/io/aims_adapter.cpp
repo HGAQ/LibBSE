@@ -88,7 +88,7 @@ void install_velocity(const fs::path &source, const fs::path &view)
     if (!fs::is_regular_file(source_velocity))
     {
         throw std::runtime_error("FHI-aims input has no canonical velocity_matrix; run "
-                                 "tools/aims_mommat_to_velocity.py AIMS_EXPORT_DIR first");
+                                 "tools/Formats/aims_mommat_to_velocity.py AIMS_EXPORT_DIR first");
     }
     create_source_link(source_velocity, view_velocity);
 }
@@ -165,7 +165,7 @@ fs::path prepare_fhi_aims_reader_view(MPI_Comm comm, const InputParameters &opti
                 }
             }
             // The reader requires velocity_matrix in the canonical storage convention.
-            // Convert native aims output with tools/aims_mommat_to_velocity.py first.
+            // Convert native aims output with tools/Formats/aims_mommat_to_velocity.py first.
             if (velocity_required) install_velocity(source, view);
         }
         catch (const std::exception &error)

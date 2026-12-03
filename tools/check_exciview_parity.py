@@ -16,7 +16,7 @@ MANIFEST = VENDOR / ".exciview-upstream.json"
 EXAMPLE = ROOT / "examples" / "09_libbse_exciview_analysis"
 REPOSITORY = "https://github.com/ruiyiQM/ExciView"
 MAX_FILE_BYTES = 512_000
-MAX_TREE_BYTES = 2_621_440
+MAX_TREE_BYTES = 4_194_304
 MAX_EXAMPLE_BYTES = 50 * 1024
 
 
