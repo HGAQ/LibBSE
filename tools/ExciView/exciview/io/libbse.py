@@ -5,21 +5,27 @@ import json
 import math
 import os
 import re
+import struct
 import tempfile
+import warnings
+import zlib
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 from typing import Optional, Tuple
+from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 
+from .._constants import LIBBSE_OCCUPATION_TOLERANCE, RYDBERG_TO_EV
 from ..data import KPoint
-from ..results import sha256_file
+from ..results import _publish_files, ensure_outputs_do_not_overlap_inputs, sha256_file
+from .aims_parser import _mulliken_kpoint, _parse_mulliken_block_lines
 
 
 ASCII_NORM_ATOL = 2e-6
 _CHANNELS = ("singlet", "triplet", "rpa", "ipa")
-_AMPLITUDE = re.compile(r"\(([^(),]+),([^(),]+)\)")
+_AMPLITUDE_TRANSLATION = str.maketrans("(),", "   ")
 _BASIS_INTEGER = re.compile(rb"\s*([+-]?[0-9]+)")
 
 
@@ -43,6 +49,7 @@ class LibBSERunMetadata:
     source_files: Tuple[Path, ...] = ()
     amplitude_files_x: Tuple[Path, ...] = ()
     amplitude_files_y: Tuple[Path, ...] = ()
+    state_ids: Optional[Tuple[int, ...]] = None
 
     def __post_init__(self):
         integers = (self.v_start, self.c_start, self.nv, self.nc)
@@ -60,6 +67,10 @@ class LibBSERunMetadata:
                 or self.energies_ry.dtype.kind not in "fiu"
                 or not np.isfinite(self.energies_ry).all()):
             raise ValueError("Invalid LibBSE excitation energy list.")
+        if self.state_ids is not None and (len(self.state_ids) != self.nstates
+                or len(set(self.state_ids)) != self.nstates
+                or any(not 0 <= index < self.dimension for index in self.state_ids)):
+            raise ValueError("Invalid LibBSE archive state IDs.")
         if self.bse_approximation not in ("tda", "full"):
             raise ValueError("LibBSE BSE approximation must be 'tda' or 'full'.")
         if self.bse_channel not in (*_CHANNELS, "unknown"):
@@ -78,6 +89,9 @@ class LibBSERunMetadata:
     @property
     def nstates(self):
         return self.energies_ry.size
+
+    def state_row(self, state_idx):
+        return _state_row(state_idx, self.nstates, self.state_ids)
 
     @property
     def kpoint_records(self):
@@ -108,8 +122,22 @@ class LibBSERunMetadata:
             data_dir = run / params["input_dir"]
         except (KeyError, ValueError) as error:
             raise ValueError("Missing or invalid nocc, nvirt, or input_dir in libbse.in.") from error
-        if int(params.get("bse_use_fine_kgrid", "0")) != 0:
+        if int(params.get("bse_use_fine_kgrid", "1")) != 0:
             raise ValueError("LibBSE import requires the regular SCF grid (bse_use_fine_kgrid 0).")
+        if params.get("bse_tda", "both").lower() not in (bse_mode, "both"):
+            raise ValueError(f"Requested BSE mode {bse_mode!r} is excluded by bse_tda in libbse.in.")
+        if spin not in _parse_string_list(params.get("bse_spin_types", "singlet triplet")):
+            raise ValueError(f"Requested spin {spin!r} is excluded by bse_spin_types in libbse.in.")
+        if not _parse_bool("out_bse_eigenvectors", params.get("out_bse_eigenvectors", "true")):
+            raise ValueError("LibBSE import requires out_bse_eigenvectors in libbse.in.")
+
+        bz = data_dir / "bz_sampling_out"
+        mesh, points = _read_k_grid(bz)
+        dimension = len(points) * nv * nc
+        nstates = int(params.get("bse_nstates", "-1"))
+        if nstates != -1 and not 1 <= nstates <= dimension:
+            raise ValueError(f"bse_nstates must be -1 or between 1 and {dimension}.")
+        expected_nstates = dimension if nstates == -1 else nstates
 
         sources = [control]
         basis = data_dir / "basis_out"
@@ -127,27 +155,24 @@ class LibBSERunMetadata:
         if gauge == "auto":
             gauge = "native" if input_format == "fhi_aims" else "first_k"
 
-        qp_format = params.get("qp_format", "auto").lower()
-        qp_path = run / params["qp_data"] if "qp_data" in params else data_dir
-        if qp_format == "energy_qp" or (
-            qp_format == "auto" and ("qp_data" in params or (qp_path / "energy_qp").is_file())
-        ):
-            qp_file = qp_path / "energy_qp" if qp_path.is_dir() else qp_path
-            _check_occupied_bands(qp_file, c_start)
+        qp_file = _energy_qp_path(run, data_dir, params)
+        if qp_file is not None:
+            _parse_energy_qp(qp_file, k_points=points, v_start=v_start, c_start=c_start, nc=nc)
             sources.append(qp_file)
 
-        bz = data_dir / "bz_sampling_out"
-        mesh, points = _read_k_grid(bz)
         out_dir = run / params.get("output_dir", "libbse.d")
         energy_label = f"full_{spin}" if bse_mode == "full" else spin
         energy_file = out_dir / f"Excitation_Energy_{energy_label}.dat"
         energies = np.loadtxt(energy_file).reshape(-1)
+        if energies.size != expected_nstates:
+            raise ValueError(f"Expected {expected_nstates} excitation energies from bse_nstates, "
+                             f"found {energies.size} in {energy_file}.")
         sources.extend((bz, energy_file))
         optical_file = out_dir / f"oscillator_strength_{spin}_{bse_mode}.dat"
         if optical_file.is_file():
             optical = np.loadtxt(optical_file, ndmin=2)
             if (optical.shape[0] != energies.size or optical.shape[1] < 2
-                    or not np.allclose(optical[:, 1], energies * (27.211386245988 / 2),
+                    or not np.allclose(optical[:, 1], energies * RYDBERG_TO_EV,
                                        atol=1e-5, rtol=0)):
                 raise ValueError("Excitation energy units/order disagree with the eV optical table.")
             sources.append(optical_file)
@@ -163,44 +188,205 @@ class LibBSERunMetadata:
 
 def _read_parameters(path):
     params = {}
-    for line in path.read_text().splitlines():
-        words = line.split("#", 1)[0].split("!", 1)[0].replace("=", " ").split()
-        if len(words) >= 2:
-            params[words[0].lower()] = words[1]
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        line = line.split("#", 1)[0].split("!", 1)[0].strip()
+        if not line or line.lower() == "input_parameters":
+            continue
+        key = re.match(r"[^=\s]*", line)[0]
+        value = line[len(key):].lstrip().removeprefix("=").lstrip()
+        if not key or not value:
+            raise ValueError(f"Invalid libbse.in assignment at line {number}.")
+        params[key.lower()] = value
     return params
+
+
+def _parse_string_list(value):
+    return value.lower().replace(",", " ").split()
+
+
+def _parse_bool(key, value):
+    normalized = value.strip().lower()
+    if normalized in ("1", "true", "t", ".true.", "yes"):
+        return True
+    if normalized in ("0", "false", "f", ".false.", "no"):
+        return False
+    raise ValueError(f"Invalid boolean for {key} in libbse.in: {value!r}.")
+
+
+def _read_basis_header(path):
+    with path.open("rb") as stream:
+        header = b" ".join(islice((word for line in stream for word in line.split()), 4))
+    values = []
+    offset = 0
+    for _ in range(3):
+        match = _BASIS_INTEGER.match(header, offset)
+        if match is None or not -(2**31) <= int(match[1]) < 2**31:
+            raise ValueError(f"Invalid basis_out header: {path}")
+        values.append(int(match[1]))
+        offset = match.end()
+    return values, next(iter(header[offset:].split()), None)
 
 
 def basis_identifies_aims(input_dir):
     """Check for the LibBSE basis_out header of three integers and an aims tag."""
     try:
-        with (Path(input_dir) / "basis_out").open("rb") as stream:
-            header = b" ".join(islice((word for line in stream for word in line.split()), 4))
-    except OSError:
+        _, tag = _read_basis_header(Path(input_dir) / "basis_out")
+    except (OSError, ValueError):
         return False
-    offset = 0
-    for _ in range(3):
-        match = _BASIS_INTEGER.match(header, offset)
-        if match is None:
-            return False
-        try:
-            if not -(2**31) <= int(match[1]) < 2**31:
-                return False
-        except ValueError:
-            return False
-        offset = match.end()
-    return header[offset:].split()[:1] == [b"aims"]
+    return tag == b"aims"
 
 
-def _check_occupied_bands(path, c_start):
-    blocks = path.read_text().split("K_point")[1:]
+def _binary_ks_indices(path, nk, nband, nbasis):
+    header = struct.Struct("<6i")
+    record = struct.Struct("<iq")
+    with path.open("rb") as stream:
+        data = stream.read(header.size)
+        if len(data) != header.size:
+            raise ValueError(f"Truncated binary KS eigenvector header: {path}")
+        marker, kind, count, nspin, nstates, basis = header.unpack(data)
+        if (marker, kind, nspin, nstates, basis) != (-12345679, 28, 1, nband, nbasis):
+            raise ValueError(f"Invalid binary KS eigenvector header or dimensions: {path}")
+        payload = nstates * basis * 16
+        start = header.size + count * record.size
+        if not 0 <= count <= nk or os.fstat(stream.fileno()).st_size != start + count * payload:
+            raise ValueError(f"Invalid binary KS eigenvector byte size or k-point count: {path}")
+        for block in range(count):
+            index, offset = record.unpack(stream.read(record.size))
+            if offset != start + block * payload:
+                raise ValueError(f"Invalid binary KS eigenvector offset: {path}")
+            yield index
+
+
+def _text_ks_indices(path, nband, nbasis):
+    with path.open() as stream:
+        for header in stream:
+            if not header.strip():
+                continue
+            if not header.strip().isdecimal():
+                raise ValueError(f"Invalid text KS eigenvector k-point header: {path}")
+            index = int(header)
+            for _ in range(nband * nbasis):
+                words = stream.readline().split()
+                if len(words) != 2 or not all(math.isfinite(float(re.sub(
+                    r"(?<=\d)([+-]\d{3})$", r"E\1", word.lower().replace("d", "e")
+                ))) for word in words):
+                    raise ValueError(f"Invalid text KS eigenvector payload: {path}")
+            yield index
+
+
+def _validate_ks_eigenvectors(directory, nk, nband, nbasis):
+    binary = sorted(path for path in directory.glob("KS_eigenvector_*.dat") if path.is_file())
+    ascii_files = sorted(path for path in directory.glob("KS_eigenvector_*.txt") if path.is_file())
+    if binary and ascii_files:
+        raise ValueError("Cannot mix LibRPA KS_eigenvector_*.dat and KS_eigenvector_*.txt files.")
+    files = binary or ascii_files
+    if not files:
+        raise ValueError("No LibRPA KS_eigenvector_*.dat or KS_eigenvector_*.txt files to validate.")
+    seen = set()
+    for path in files:
+        indices = (_binary_ks_indices(path, nk, nband, nbasis) if binary
+                   else _text_ks_indices(path, nband, nbasis))
+        for index in indices:
+            if not 1 <= index <= nk or index in seen:
+                raise ValueError(f"Invalid or duplicate KS eigenvector k-point {index}: {path}")
+            seen.add(index)
+    if len(seen) != nk:
+        raise ValueError(f"Incomplete KS eigenvector k-point coverage ({len(seen)} of {nk}).")
+    return files
+
+
+def _energy_qp_path(run, data_dir, params):
+    qp_format = params.get("qp_format", "auto").lower()
+    path = run / params["qp_data"] if "qp_data" in params else data_dir
+    if path.is_dir():
+        path /= "energy_qp"
+    if qp_format == "energy_qp" or (qp_format == "auto" and ("qp_data" in params or path.is_file())):
+        return path
+    return None
+
+
+def _occupied_band_count(occupations, source):
+    occupations = np.asarray(occupations, dtype=float)
+    if not np.isfinite(occupations).all() or np.any(occupations < 0):
+        raise ValueError(f"Invalid occupations in {source}.")
+    maximum = occupations.max()
+    tolerance = LIBBSE_OCCUPATION_TOLERANCE
+    if (not any(full - tolerance < maximum < full + tolerance for full in (1.0, 2.0))
+            or np.any((occupations > 0.05) & (occupations < maximum - 0.05))):
+        raise ValueError(f"Fractional occupations in {source}; expected an insulating band window.")
+    occupied = occupations >= tolerance
+    count = int(np.count_nonzero(occupied))
+    if not occupied[:count].all():
+        raise ValueError(f"Occupied bands follow a virtual band in {source}.")
+    return count
+
+
+def _parse_energy_qp(path, *, k_points=None, v_start=None, c_start=None, nc=None):
+    """Validate energy_qp coverage and return its uniform one-based conduction edge."""
+    blocks = re.split(r"^[ \t]*K_point\b", path.read_text(), flags=re.M)[1:]
     if not blocks:
         raise ValueError("Missing K_point blocks in energy_qp.")
+    if k_points is not None and len(blocks) != len(k_points):
+        raise ValueError("K_point block count in energy_qp differs from bz_sampling_out.")
+
+    seen = set()
+    edges = set()
     for block in blocks:
-        rows = [line.split() for line in block.splitlines()[1:]]
-        occupied = [int(row[0]) for row in rows
-                    if len(row) == 4 and row[0].isdigit() and float(row[1]) > 1e-6]
-        if not occupied or max(occupied) + 1 != c_start:
+        header, _, body = block.partition("\n")
+        label, colon, coordinates = header.partition(":")
+        if not label.strip().isdecimal() or int(label) < 1:
+            raise ValueError("Invalid K_point header in energy_qp.")
+        index = int(label) - 1
+        if colon:
+            point = np.array([float(value) for value in coordinates.split()])
+            if point.shape != (3,) or not np.isfinite(point).all():
+                raise ValueError("Invalid k-point coordinates in energy_qp.")
+            if k_points is not None:
+                delta = k_points - point
+                hits = np.flatnonzero(np.max(np.abs(delta - np.rint(delta)), axis=1) <= 5.1e-5)
+                if hits.size != 1:
+                    raise ValueError("energy_qp k-point coordinates do not uniquely match bz_sampling_out.")
+                index = int(hits[0])
+        if index in seen or (k_points is not None and index >= len(k_points)):
+            raise ValueError("Invalid or duplicate k-point coverage in energy_qp.")
+        seen.add(index)
+
+        rows = [line.split() for line in body.splitlines() if line.strip().strip("-")]
+        if not rows or any(len(row) != 4 for row in rows):
+            raise ValueError("Expected four columns per band in energy_qp.")
+        band_ids = [int(row[0]) for row in rows]
+        first_band, last_band = band_ids[0], band_ids[-1]
+        if first_band < 1 or band_ids != list(range(first_band, first_band + len(rows))):
+            raise ValueError("Expected consecutive one-based band IDs in energy_qp.")
+        values = np.array([row[1:] for row in rows], dtype=float)
+        if not np.isfinite(values[:, 1:]).all():
+            raise ValueError("Non-finite band energies in energy_qp.")
+        count = _occupied_band_count(values[:, 0], "energy_qp")
+        edge = first_band + count
+        edges.add(edge)
+        if c_start is not None and edge != c_start:
             raise ValueError("Band window does not match occupied bands in energy_qp.")
+        if ((v_start is not None and first_band > v_start)
+                or (nc is not None and last_band < edge + nc - 1)):
+            raise ValueError("energy_qp does not cover the full active band window.")
+    if len(edges) != 1:
+        raise ValueError("energy_qp has no uniform occupied/virtual band edge.")
+    return edges.pop()
+
+
+def _regular_kpoint_indices(kpoints, mesh, *, atol=1e-5):
+    points = np.asarray(kpoints, dtype=float)
+    nk = math.prod(mesh)
+    if points.shape != (nk, 3) or not np.isfinite(points).all():
+        raise ValueError("Expected a complete regular k mesh.")
+    if not np.isfinite(atol) or atol < 0:
+        raise ValueError("k-point tolerance must be finite and nonnegative.")
+    wrapped = points % 1
+    rounded = np.rint(wrapped * mesh)
+    indices = rounded.astype(int) % mesh
+    if np.any(abs(wrapped - rounded / mesh) > atol) or len(np.unique(indices, axis=0)) != nk:
+        raise ValueError("Expected a complete, unique, unshifted Gamma-centered k mesh.")
+    return indices
 
 
 def _read_k_grid(path):
@@ -210,7 +396,7 @@ def _read_k_grid(path):
         if not count_line:
             raise ValueError("Missing k-point count in bz_sampling_out.")
         nk = int(count_line[0])
-        if nk <= 0 or math.prod(mesh) != nk:
+        if len(mesh) != 3 or min(mesh) < 1 or math.prod(mesh) != nk:
             raise ValueError("Expected a complete regular k grid.")
         records = np.loadtxt(islice(stream, nk), ndmin=2)
     if (records.shape[0] != nk or records.shape[1] < 5
@@ -219,7 +405,9 @@ def _read_k_grid(path):
         raise ValueError("Invalid k-point coverage/order in bz_sampling_out.")
     if not np.allclose(records[:, 1], 1 / nk, atol=1e-10, rtol=0):
         raise ValueError("Expected uniform k-point weights in bz_sampling_out.")
-    return mesh, records[:, 2:5]
+    points = records[:, 2:5]
+    _regular_kpoint_indices(points, mesh)
+    return mesh, points
 
 
 def _rank_files(directory, label):
@@ -233,7 +421,9 @@ def _rank_files(directory, label):
 def _read_rank_amplitudes(files, dimension, nstates, state_idx):
     if not files:
         raise ValueError("No LibBSE amplitude files are associated with this metadata.")
-    amplitudes = np.empty((nstates if state_idx is None else 1, dimension), dtype=complex)
+    selected = state_idx if isinstance(state_idx, tuple) else (state_idx,)
+    rows = None if state_idx is None else {index: row for row, index in enumerate(selected)}
+    amplitudes = np.empty((nstates if rows is None else len(rows), dimension), dtype=complex)
     offset = 0
     for rank, path in enumerate(files):
         count = dimension // len(files) + (rank < dimension % len(files))
@@ -242,15 +432,28 @@ def _read_rank_amplitudes(files, dimension, nstates, state_idx):
                 line = stream.readline()
                 if not line:
                     raise ValueError(f"{path}: missing state {index}.")
-                if state_idx is not None and index != state_idx:
-                    continue
-                tokens = _AMPLITUDE.findall(line)
-                if len(tokens) != count or _AMPLITUDE.sub("", line).strip():
+                if bool(line.strip()) != (count > 0):
                     raise ValueError(f"{path}: state {index}: expected {count} complex amplitudes.")
-                row = index if state_idx is None else 0
-                amplitudes[row, offset:offset + count] = [
-                    complex(float(real), float(imag)) for real, imag in tokens
-                ]
+                row = index if rows is None else rows.get(index)
+                if not count or row is None:
+                    continue
+                tokens = line.split()
+                if len(tokens) != count or any(
+                    len(t) < 5 or t[0] != "(" or t[-1] != ")"
+                    or t.count("(") != 1 or t.count(")") != 1 or t.count(",") != 1
+                    for t in tokens
+                ):
+                    raise ValueError(f"{path}: state {index}: expected {count} complex amplitudes.")
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", DeprecationWarning)
+                        values = np.fromstring(line.translate(_AMPLITUDE_TRANSLATION) + " nan", sep=" ")
+                except ValueError as error:
+                    raise ValueError(f"{path}: state {index}: invalid complex amplitudes.") from error
+                if (values.size != 2 * count + 1 or not np.isnan(values[-1])
+                        or not np.isfinite(values[:-1]).all()):
+                    raise ValueError(f"{path}: state {index}: invalid complex amplitudes.")
+                amplitudes[row, offset:offset + count] = values[:-1:2] + 1j * values[1:-1:2]
             if any(line.strip() for line in stream):
                 raise ValueError(f"{path}: unexpected extra states.")
         offset += count
@@ -273,8 +476,13 @@ def _norm_errors(x, y=None):
             return errors
         y_norm = squared_norm(y)
         scale = x_norm + y_norm
-        errors = np.abs(x_norm - y_norm - 1)
-    if np.any(~np.isfinite(scale) | (errors > np.maximum(ASCII_NORM_ATOL, 1e-6 * scale))):
+        symplectic_norm = x_norm - y_norm
+        errors = np.abs(symplectic_norm - 1)
+    if np.any(scale > 10.0):
+        warnings.warn("Large Full-BSE X/Y norms can lose precision through symplectic cancellation.",
+                      RuntimeWarning, stacklevel=2)
+    tolerance = np.clip(1e-6 * scale, ASCII_NORM_ATOL, 1e-2)
+    if np.any(~np.isfinite(scale) | (symplectic_norm <= 0) | (errors > tolerance)):
         raise ValueError("LibBSE Full-BSE symplectic norm differs from one.")
     return errors
 
@@ -285,9 +493,31 @@ def _check_state_index(state_idx, nstates):
         raise ValueError(f"State index must be an integer in [0, {nstates}).")
 
 
+def _state_row(state_idx, nstates, state_ids):
+    if state_ids is None:
+        _check_state_index(state_idx, nstates)
+        return state_idx
+    if (isinstance(state_idx, bool) or not isinstance(state_idx, (int, np.integer))
+            or state_idx not in state_ids):
+        raise ValueError(f"State index {state_idx} is absent from this archive subset.")
+    return state_ids.index(state_idx)
+
+
 def read_libbse_amplitudes(metadata, *, state_idx=None):
     """Return (X, Y) shaped (states, nk, nv, nc), with Y absent for TDA."""
-    if state_idx is not None:
+    x, y, _ = _load_libbse_amplitudes(metadata, state_idx)
+    return x, y
+
+
+def _load_libbse_amplitudes(metadata, state_idx):
+    if isinstance(state_idx, tuple):
+        if not state_idx:
+            raise ValueError("Select at least one LibBSE state.")
+        for index in state_idx:
+            _check_state_index(index, metadata.nstates)
+        if len(set(state_idx)) != len(state_idx):
+            raise ValueError("Duplicate LibBSE state indices.")
+    elif state_idx is not None:
         _check_state_index(state_idx, metadata.nstates)
     x = _read_rank_amplitudes(metadata.amplitude_files_x, metadata.dimension,
                               metadata.nstates, state_idx)
@@ -295,23 +525,19 @@ def read_libbse_amplitudes(metadata, *, state_idx=None):
     if metadata.bse_approximation == "full":
         y = _read_rank_amplitudes(metadata.amplitude_files_y, metadata.dimension,
                                   metadata.nstates, state_idx)
-    _norm_errors(x, y)
+    errors = _norm_errors(x, y)
     shape = (-1, metadata.nk, metadata.nv, metadata.nc)
-    return x.reshape(shape), None if y is None else y.reshape(shape)
+    return x.reshape(shape), None if y is None else y.reshape(shape), errors
 
 
-def _find_mulliken_files(run, data_dir, requested):
-    options = (Path(requested).expanduser().resolve(),) if requested is not None else (
-        run, data_dir, *(run.parent / name for name in
-                         ("DFT_muliken", "DFT_mulliken", "aims_mulliken_333")),
-    )
-    for directory in options:
-        files = sorted(directory.glob("bandmlk*.out"))
-        if files:
-            return files
-    if requested is not None:
-        raise ValueError(f"No bandmlk*.out files in {options[0]}.")
-    return []
+def _find_mulliken_files(requested):
+    if requested is None:
+        return []
+    directory = Path(requested).expanduser().resolve()
+    files = sorted(directory.glob("bandmlk*.out"))
+    if not files:
+        raise ValueError(f"No bandmlk*.out files in {directory}.")
+    return files
 
 
 def _read_mulliken(files, kpoints, bands):
@@ -321,28 +547,16 @@ def _read_mulliken(files, kpoints, bands):
         blocks = re.split(r"(?=^\s*k point number:)", path.read_text(), flags=re.M)
         for block in filter(str.strip, blocks):
             lines = block.strip().splitlines()
-            header = re.fullmatch(r"k point number:\s*\d+:\s*\(([^)]+)\)\s*", lines[0])
-            if header is None:
-                raise ValueError(f"Invalid Mulliken k-point header in {path}.")
-            coord = np.array([_mulliken_float(value) for value in header[1].split()])
-            if coord.shape != (3,) or not np.isfinite(coord).all():
-                raise ValueError(f"Invalid Mulliken coordinates in {path}.")
+            coord = np.asarray(_mulliken_kpoint(lines[0], path))
             delta = kpoints - coord
             hits = np.flatnonzero(np.max(np.abs(delta - np.rint(delta)), axis=1) < 1e-6)
             if hits.size != 1:
                 raise ValueError(f"Mulliken k point {coord} does not uniquely match BSE grid: {path}")
-            populations = {}
-            for line in lines[1:]:
-                words = line.split()
-                if not words or not words[0].isdigit() or int(words[0]) not in bands:
-                    continue
-                if len(words) < 6:
-                    raise ValueError(f"Incomplete Mulliken row in {path}: {line}")
-                key = (int(words[0]), int(words[3]))
-                values = np.array([_mulliken_float(value) for value in words[4:]])
-                if key[1] < 1 or key in populations or not np.isfinite(values).all():
-                    raise ValueError(f"Invalid/duplicate Mulliken row in {path}: {line}")
-                populations[key] = values
+            block_data = _parse_mulliken_block_lines(lines[1:], path)
+            populations = {
+                (band, atom): np.r_[row["total"], row["orbitals"]]
+                for band in bands for atom, row in block_data.get(band, {}).items()
+            }
             index = int(hits[0])
             if index in records:
                 previous = records[index]
@@ -371,10 +585,6 @@ def _read_mulliken(files, kpoints, bands):
             "mulliken_atom_ids": np.array(atoms)}
 
 
-def _mulliken_float(value):
-    return float(value.replace("D", "E").replace("d", "e"))
-
-
 def _relative_provenance(files, root):
     return {Path(os.path.relpath(path, root)).as_posix(): sha256_file(path) for path in files}
 
@@ -400,22 +610,66 @@ def _read_provenance(archive):
     return provenance
 
 
+def _read_npz_coefficients(members, key, state_idx, state_ids):
+    name = key + ".npy"
+    info = members.getinfo(name)
+    with members.open(info) as stream:
+        version = np.lib.format.read_magic(stream)
+        if version == (1, 0):
+            shape, fortran_order, dtype = np.lib.format.read_array_header_1_0(stream)
+        elif version == (2, 0):
+            shape, fortran_order, dtype = np.lib.format.read_array_header_2_0(stream)
+        elif version == (3, 0):
+            try:
+                from numpy.lib.format import _read_array_header
+            except ImportError:
+                from numpy.lib._format_impl import _read_array_header
+            shape, fortran_order, dtype = _read_array_header(stream, version)
+        else:
+            raise ValueError(f"Unsupported NPY version for {name}: {version}.")
+        if len(shape) != 4 or any(size <= 0 for size in shape) or dtype.hasobject or dtype.kind not in "fc":
+            raise ValueError(f"Expected numeric LibBSE {key} shaped (states, nk, nv, nc).")
+        header_bytes = stream.tell()
+        state_bytes = math.prod(shape[1:]) * dtype.itemsize
+        if info.file_size != header_bytes + shape[0] * state_bytes:
+            raise ValueError(f"Invalid LibBSE archive byte size for {name}.")
+        if state_ids is not None and len(state_ids) != shape[0]:
+            raise ValueError("LibBSE archive state IDs do not match the coefficient count.")
+        row = _state_row(state_idx, shape[0], state_ids)
+        if fortran_order:
+            stream.seek(0)
+            return shape, np.lib.format.read_array(stream, allow_pickle=False)[row].copy()
+        stream.seek(header_bytes + row * state_bytes)
+        data = stream.read(state_bytes)
+        if len(data) != state_bytes:
+            raise ValueError(f"Truncated LibBSE archive member {name}.")
+        return shape, np.frombuffer(data, dtype=dtype).copy().reshape(shape[1:])
+
+
 def _read_npz(filename, state_idx):
+    try:
+        return _read_npz_archive(filename, state_idx)
+    except (BadZipFile, EOFError, zlib.error) as error:
+        raise ValueError(f"Invalid or truncated LibBSE archive: {filename}") from error
+
+
+def _read_npz_archive(filename, state_idx):
     path = Path(filename).expanduser().resolve()
-    with np.load(path, allow_pickle=False) as archive:
-        x = archive["coefficients"]
-        if x.ndim != 4 or x.dtype.kind not in "fc":
-            raise ValueError("Expected LibBSE coefficients shaped (states, nk, nv, nc).")
-        nstates, nk, nv, nc = x.shape
-        _check_state_index(state_idx, nstates)
-        x = x[state_idx].copy()
+    with ZipFile(path) as members, np.load(path, allow_pickle=False) as archive:
+        state_ids = None
+        if "state_ids" in archive:
+            ids = archive["state_ids"]
+            if ids.ndim != 1 or ids.dtype.kind not in "iu" or np.unique(ids).size != ids.size:
+                raise ValueError("Invalid LibBSE archive state IDs.")
+            state_ids = tuple(ids.tolist())
+        shape, x = _read_npz_coefficients(members, "coefficients", state_idx, state_ids)
+        nstates, nk, nv, nc = shape
         mode = archive["bse_approximation"].item() if "bse_approximation" in archive else "tda"
         y = None
         if "coefficients_y" in archive:
-            y = archive["coefficients_y"]
-            if mode != "full" or y.shape != (nstates, nk, nv, nc) or y.dtype.kind not in "fc":
+            y_shape, y = _read_npz_coefficients(members, "coefficients_y", state_idx, state_ids)
+            if mode != "full" or y_shape != shape:
                 raise ValueError("Full-BSE X and Y coefficient arrays must match in shape.")
-            y = y[state_idx].copy()
         if mode == "full" and y is None:
             raise ValueError("Full-BSE archive is missing Y coefficients.")
         gauge = archive["wavefunction_gauge"].item() if "wavefunction_gauge" in archive else "unknown"
@@ -432,6 +686,7 @@ def _read_npz(filename, state_idx):
             path.parent, tuple(mesh.tolist()), points, archive["v_start"].item(),
             archive["c_start"].item(), nv, nc, spin, mode,
             "unknown" if gauge == "auto" else gauge, input_format, energies,
+            state_ids=state_ids,
         )
         provenance = _read_provenance(archive)
     _norm_errors(x.reshape(1, -1), None if y is None else y.reshape(1, -1))
@@ -439,25 +694,27 @@ def _read_npz(filename, state_idx):
 
 
 def convert_libbse_to_npz(run_dir, output, v_start, c_start, spin="singlet",
-                          mulliken_dir=None, *, bse_mode="tda"):
+                          mulliken_dir=None, *, bse_mode="tda", states=None):
     """Write a LibBSE amplitude archive with source paths relative to the archive."""
     metadata = LibBSERunMetadata.from_directory(run_dir, v_start, c_start, spin, bse_mode)
-    x, y = read_libbse_amplitudes(metadata)
+    selected = None if states is None else tuple(states)
+    # shortcut: ASCII rank files have no constant-time state seek; use an indexed binary export for direct seeks.
+    x, y, errors = _load_libbse_amplitudes(metadata, selected)
+    energies = metadata.energies_ry if selected is None else metadata.energies_ry[list(selected)]
     output = Path(output).expanduser()
     if output.suffix != ".npz":
         output = output.with_name(output.name + ".npz")
     output = output.parent.resolve() / output.name
-    mulliken_files = _find_mulliken_files(metadata.directory, metadata.data_directory, mulliken_dir)
+    mulliken_files = _find_mulliken_files(mulliken_dir)
     mulliken = {}
     if mulliken_files:
         bands = range(v_start, c_start + metadata.nc)
         mulliken = _read_mulliken(mulliken_files, metadata.k_points, bands)
     source_files = (*metadata.source_files, *mulliken_files)
-    if output.resolve() in {path.resolve() for path in source_files}:
-        raise ValueError("The LibBSE archive path overlaps an input file.")
+    ensure_outputs_do_not_overlap_inputs([output], source_files)
     provenance = _relative_provenance(source_files, output.parent)
     arrays = dict(
-        coefficients=x, energies_ry=metadata.energies_ry, energies_ha=metadata.energies_ry / 2,
+        coefficients=x, energies_ry=energies, energies_ha=energies / 2,
         kpoints=metadata.k_points, kmesh=metadata.k_grid, v_start=v_start, c_start=c_start,
         wavefunction_gauge=metadata.wavefunction_gauge, input_format=metadata.input_format,
         amplitude_convention="pv_pc_conj", bse_approximation=bse_mode, bse_channel=spin,
@@ -466,18 +723,15 @@ def convert_libbse_to_npz(run_dir, output, v_start, c_start, spin="singlet",
     )
     if y is not None:
         arrays["coefficients_y"] = y
-    errors = _norm_errors(x.reshape(metadata.nstates, -1),
-                          None if y is None else y.reshape(metadata.nstates, -1))
-    descriptor, name = tempfile.mkstemp(dir=output.parent)
-    staged = Path(name)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            np.savez(stream, **arrays)
-        staged.replace(output)
-    finally:
-        staged.unlink(missing_ok=True)
+    if selected is not None:
+        arrays["state_ids"] = np.asarray(selected, dtype=int)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        staged = Path(directory) / "excitons.npz"
+        np.savez(staged, **arrays)
+        _publish_files([(staged, output)], force=True)
     return {
-        "states": metadata.nstates,
+        "states": energies.size,
         "dimension": metadata.dimension,
         "mpi_ranks": len(metadata.amplitude_files_x),
         "mulliken_dir": str(mulliken_files[0].parent) if mulliken_files else None,
@@ -495,10 +749,11 @@ def main(argv=None):
     parser.add_argument("--bse-mode", choices=("tda", "full"), default="tda")
     parser.add_argument("-o", "--output", default="excitons.npz")
     parser.add_argument("--mulliken-dir", help="Directory containing original bandmlk*.out files")
+    parser.add_argument("--states", nargs="+", type=int, help="Original zero-based state indices to export")
     args = parser.parse_args(argv)
     try:
         report = convert_libbse_to_npz(args.run_dir, args.output, args.v_start, args.c_start,
-                                      args.spin, args.mulliken_dir, bse_mode=args.bse_mode)
+                                      args.spin, args.mulliken_dir, bse_mode=args.bse_mode, states=args.states)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(json.dumps(report, indent=2))

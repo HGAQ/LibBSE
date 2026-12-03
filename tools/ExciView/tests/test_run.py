@@ -4,15 +4,15 @@ import json
 import struct
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-from ase import Atoms
-from ase.io.cube import write_cube
 
 from exciview import __version__
+from exciview._constants import BOHR_TO_ANGSTROM
 from exciview.analysis.spectrum import (
     gaussian_absorption_spectrum,
     lorentzian_absorption_spectrum,
@@ -66,7 +66,9 @@ DIPOLES = """Eigenvalue(eV) Real(S_x) Imag(S_x) Abs(S_x) Real(S_y) Imag(S_y) Abs
 def write_run(directory, aims_output=AIMS_OUTPUT):
     directory = Path(directory)
     (directory / "control.in").write_text(CONTROL)
-    (directory / "geometry.in").write_text("atom 0 0 0 Si\n")
+    edge = np.cbrt(10.0) * BOHR_TO_ANGSTROM
+    cell = "".join(f"lattice_vector {x} {y} {z}\n" for x, y, z in np.eye(3) * edge)
+    (directory / "geometry.in").write_text(cell + "atom 0 0 0 Si\n")
     (directory / "aims.out").write_text(aims_output)
     (directory / "BSE_transition_dipole.dat").write_text(DIPOLES)
     header = [170915, -910910, 1, 2, 2, 2] + [0] * 10
@@ -147,6 +149,28 @@ class RunMetadataTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 RunMetadata.from_directory(directory)
 
+    def test_cross_checks_native_channel_cell_volume_soc_and_tda_energies(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            with_table = AIMS_OUTPUT.replace("lowest 20\n", "lowest 20\n ELSI_STDEVP\n 2.0000004D0\n 3.0\n *****\n")
+            write_run(directory, with_table)
+            control, output = directory / "control.in", directory / "aims.out"
+            for flag in (".false.", "false"):
+                control.write_text(CONTROL + f"include_spin_orbit {flag}\n")
+                self.assertEqual(RunMetadata.from_directory(directory).bse_channel, "singlet")
+            control.write_text(CONTROL + "include_spin_orbit .true.\n")
+            with self.assertRaisesRegex(ValueError, "SOC"):
+                RunMetadata.from_directory(directory)
+            control.write_text(CONTROL)
+            for changed, message in (
+                (with_table.replace("calculating BSE singlet states", "calculating BSE triplet states"), "BSE channels"),
+                (with_table.replace("cell is : 10.0", "cell is : 10.01"), "cell volumes"),
+                (with_table.replace("2.0000004D0", "2.001D0"), "TDA eigenvalues"),
+            ):
+                with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                    output.write_text(changed)
+                    RunMetadata.from_directory(directory)
+
     def test_rejects_invalid_data_model_metadata(self):
         with self.assertRaisesRegex(ValueError, "positive integers"):
             ExcitonState(0, 2.0, 1, 1, (2, 1, 1))
@@ -174,7 +198,8 @@ class RunMetadataTests(unittest.TestCase):
                 self.assertEqual(validation_main([directory, str(manifest)]), 0)
             self.assertIn("PASS: synthetic run", output.getvalue())
 
-            (Path(directory) / "geometry.in").write_text("atom 0 0 0 C \n")
+            geometry = Path(directory) / "geometry.in"
+            geometry.write_text(geometry.read_text().replace("0 Si", "0 C "))
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 validate_run(directory, manifest)
 
@@ -200,7 +225,11 @@ class RunMetadataTests(unittest.TestCase):
             finally:
                 outside.unlink(missing_ok=True)
 
+    @unittest.skipUnless(find_spec("ase"), "ASE is required for average density")
     def test_validates_average_density_golden_data_and_json_output(self):
+        from ase import Atoms
+        from ase.io.cube import write_cube
+
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             write_run(directory)
@@ -385,6 +414,69 @@ class RunMetadataTests(unittest.TestCase):
                     0,
                 )
             self.assertIn("retained 1", output.getvalue())
+
+    def test_spectrum_force_protects_inputs_and_refuses_dangling_symlinks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            write_run(directory)
+            control = directory / "control.in"
+            original = control.read_bytes()
+            alias = directory / "control.csv"
+            alias.symlink_to(control)
+            dangling = directory / "dangling.csv"
+            target = directory / "missing.csv"
+            dangling.symlink_to(target)
+            options = ["--broadening", "lorentzian", "--width", "0.2", "--energy-min", "1",
+                       "--energy-max", "3", "--axis", "x", "--force"]
+            for output, message in ((control, "overlaps an input"), (alias, "overlaps an input"),
+                                    (dangling, "not a regular file")):
+                with self.subTest(output=output.name), redirect_stderr(io.StringIO()) as error:
+                    self.assertEqual(spectrum_main([str(directory), str(output), *options]), 1)
+                    self.assertIn(message, error.getvalue())
+            self.assertEqual(control.read_bytes(), original)
+            self.assertTrue(dangling.is_symlink())
+            self.assertFalse(target.exists())
+            output = directory / "nested" / "spectra" / "spectrum.csv"
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(spectrum_main([str(directory), str(output), *options]), 0)
+            self.assertTrue(output.is_file())
+
+    def test_report_accepts_reordered_native_k_points_and_flags_degeneracy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            write_run(directory, AIMS_OUTPUT.replace("at 0.000000", "at -0.500000")
+                      .replace("at 0.500000", "at 0.000000"))
+            (directory / "BSE_transition_dipole.dat").write_text(DIPOLES.replace("3.0 0.0", "2.00005 0.0"))
+            report = write_exciton_report(directory, 0, directory / "nested" / "report", 1)
+            document = report["document"]
+            self.assertTrue(document["degeneracy_warning"])
+            self.assertEqual(document["near_degenerate_states"], [1])
+            self.assertFalse(document["subspace_aggregation"])
+            with np.load(report["npz"]) as arrays:
+                np.testing.assert_array_equal(arrays["kpoint_coordinates"][:, 0], [-0.5, 0.0])
+                np.testing.assert_array_equal(arrays["k_weights"], [1.0, 0.0])
+
+    def test_report_flags_degeneracy_from_native_log_without_dipoles(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            write_run(directory, AIMS_OUTPUT.replace("lowest 20\n", "lowest 20\n 2.0\n 2.00005\n"))
+            (directory / "BSE_transition_dipole.dat").unlink()
+            report = write_exciton_report(directory, 0, directory / "report", 1)
+            self.assertEqual(report["document"]["near_degenerate_states"], [1])
+            with np.load(report["npz"]) as arrays:
+                np.testing.assert_array_equal(arrays["excitation_energies_eV"], [2.0, 2.00005])
+                self.assertNotIn("transition_dipoles_real", arrays)
+
+    def test_interactive_average_density_reports_missing_ase(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write_run(directory)
+            inputs = ["0", "4", "orbital-{}-{}.cube", "bohr^-3", "0"]
+            output = io.StringIO()
+            with patch("builtins.input", side_effect=inputs), redirect_stdout(output), patch(
+                "exciview.analysis.volumetric.ASE_AVAILABLE", False
+            ):
+                main([directory])
+            self.assertIn("[Error] ASE is required for cube operations.", output.getvalue())
 
     def test_report_rejects_transition_dipole_state_count_mismatch(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -15,7 +15,7 @@ Researched 2026-09-18 to constrain ExciView interfaces without guessing scientif
 1. No located FHI-aims primary source states the dimensions, gauge and normalization of `S` sufficiently to derive a unique dimensionless per-state oscillator strength.
 2. The tutorial's displayed analytic dielectric prefactor and accompanying Python implementation differ by a factor of four. ExciView retains the tested tutorial-code formula but does not describe it as the uniquely authoritative normalization.
 3. No exact machine-readable official broadened Si spectrum or peak table was found for a strict physical golden tolerance.
-4. Generated-output redistribution rights are not stated; written guidance from the FHI-aims licensors is required before committing real raw output as a public fixture.
+4. The FHI-aims academic agreement does not expressly state generated-output redistribution rights. Written confirmation from the licensors is pending for the real LiF fixture.
 
 ## Design consequences
 
@@ -23,6 +23,10 @@ Researched 2026-09-18 to constrain ExciView interfaces without guessing scientif
 - Keep spectrum parameters and normalization inputs explicit and record them in every result.
 - Use an independently authored public contract fixture plus a hash-pinned private real golden artifact.
 - Keep the real Si scissor-QP run labeled as a pipeline/indexing golden, not a published physical benchmark.
+- Temporarily retain the 94 ETH Euler LiF calculation files in
+  `examples/conditional_density/input/` pending written confirmation from
+  the FHI-aims licensors. These are real calculation outputs. The LibBSE
+  Stage 5 integration will correct its stale synthetic-data label.
 
 ## Primary sources
 

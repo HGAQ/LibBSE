@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 176" width="780" height="176" fill="none" role="img" aria-label="ExciView analysis workflow">
+<defs>
+  <marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+    <path d="M1.2 1.5L6.8 4 1.2 6.5" fill="none" stroke="#6e7681" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+  </marker>
+  <style>
+    text{font-family:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",Helvetica,Arial,sans-serif}
+    .t{font-size:12.5px;font-weight:600;fill:#f4f4f5}
+    .s{font-size:10.5px;fill:#a1a1aa}
+    .c{font-size:14.5px;font-weight:600;fill:#93c5fd}
+  </style>
+</defs>
+<g stroke="#6e7681" stroke-width="1.15">
+  <path d="M186 54C230 54 230 78 273 78" marker-end="url(#a)"/>
+  <path d="M186 122C230 122 230 98 273 98" marker-end="url(#a)"/>
+  <path d="M432 76C476 76 474 25 517 25" marker-end="url(#a)"/>
+  <path d="M432 84C476 84 476 67 517 67" marker-end="url(#a)"/>
+  <path d="M432 92C476 92 476 109 517 109" marker-end="url(#a)"/>
+  <path d="M432 100C476 100 474 151 517 151" marker-end="url(#a)"/>
+</g>
+<rect x="12" y="29" width="174" height="50" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="99" y="50" text-anchor="middle" class="t">FHI-aims</text>
+<text x="99" y="67" text-anchor="middle" class="s">Native ELSI BSE</text>
+<rect x="12" y="97" width="174" height="50" rx="8" fill="#161b22" stroke="#30363d"/>
+<text x="99" y="118" text-anchor="middle" class="t">HGAQ/LibBSE</text>
+<text x="99" y="135" text-anchor="middle" class="s">TDA &amp; Full-BSE</text>
+<rect x="276" y="56" width="156" height="64" rx="10" fill="#172554" stroke="#60a5fa" stroke-width="1.5"/>
+<text x="354" y="93.2" text-anchor="middle" class="c">ExciView</text>
+<rect x="520" y="7" width="248" height="36" rx="7" fill="#0d1117" stroke="#3b4d66"/>
+<text x="536" y="21.5" class="t">Absorption spectra</text>
+<text x="536" y="34.5" class="s">ε₂ CSV</text>
+<rect x="520" y="49" width="248" height="36" rx="7" fill="#0d1117" stroke="#3b4d66"/>
+<text x="536" y="63.5" class="t">Weights &amp; Mulliken</text>
+<text x="536" y="76.5" class="s">k-space · orbitals</text>
+<rect x="520" y="91" width="248" height="36" rx="7" fill="#0d1117" stroke="#3b4d66"/>
+<text x="536" y="105.5" class="t">Average densities</text>
+<text x="536" y="118.5" class="s">hole &amp; electron .cube</text>
+<rect x="520" y="133" width="248" height="36" rx="7" fill="#0d1117" stroke="#3b4d66"/>
+<text x="536" y="147.5" class="t">Conditional density</text>
+<text x="536" y="160.5" class="s">TDA &amp; Full-BSE · .cube / .npz</text>
+</svg>

@@ -17,15 +17,8 @@ from .analysis.volumetric import generate_cube_inputs, sum_average_density
 from .data import ExcitonState
 from .io.cube_tools import read_cube_grid
 from .io.elsi import read_elsi_state_norms
+from .results import sha256_file
 from .run import RunMetadata
-
-
-def _sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as file:
-        for chunk in iter(lambda: file.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _density_sha256(data):
@@ -256,7 +249,7 @@ def validate_run(directory, manifest_file):
             raise ValueError(
                 f"File-size mismatch for {name}: expected {expected_file['bytes']}, got {size}."
             )
-        digest = _sha256(path)
+        digest = sha256_file(path)
         if digest != expected_file["sha256"]:
             raise ValueError(f"SHA-256 mismatch for {name}.")
 

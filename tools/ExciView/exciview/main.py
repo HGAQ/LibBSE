@@ -30,7 +30,7 @@ def _conditional_inputs(exciton):
     print(f"Wrote {path}.")
 
 
-def _conditional_density(exciton):
+def _conditional_density(exciton, source):
     default = exciton.run_metadata.directory
     orbitals = input(f"Orbital cube directory [{default}]: ").strip() or default
     particle = input("Fixed particle [hole/electron, default hole]: ").strip() or "hole"
@@ -40,11 +40,27 @@ def _conditional_density(exciton):
         fixed = dict(atom_index=int(position[0]), offset=tuple(map(float, offset)) if offset else None)
     else:
         fixed = dict(position=tuple(map(float, position)))
-    prefix = input(f"Output prefix [conditional_density_state_{exciton.id}]: ").strip()
+    default_prefix = f"conditional_density_state_{exciton.id}"
+    prefix = input(f"Output prefix [{default_prefix}]: ").strip()
     cube = input("Write a cube [y/N]: ").strip().lower() in ("y", "yes")
+    options = {}
+    advanced = input("Configure advanced options (source_root/cube_unit/crop/geometry/states)? [y/N]: ")
+    if advanced.strip().lower() in ("y", "yes"):
+        options["source_root"] = input("Source root [auto]: ").strip() or None
+        options["cube_unit"] = input("Orbital cube unit [angstrom^-3/2]: ").strip() or "angstrom^-3/2"
+        crop = input("Cube crop cells CX CY CZ [full]: ").split()
+        options["crop_cells"] = tuple(map(int, crop)) if crop else None
+        options["geometry"] = input("Geometry [auto]: ").strip() or None
+        states = input(f"Zero-based states [{exciton.id}]: ").split()
+        if states:
+            exciton = conditional.load_conditional_states(
+                source, list(map(int, states)), orbitals=orbitals,
+                spin=exciton.run_metadata.bse_channel, bse_mode=exciton.bse_approximation,
+                v_start=exciton.v_start, c_start=exciton.c_start,
+            )
     result = conditional.compute_conditional_density(
         exciton, orbitals, fix_particle=particle, **fixed,
-        output_prefix=prefix or f"conditional_density_state_{exciton.id}", write_cube=cube,
+        output_prefix=prefix or default_prefix, write_cube=cube, **options,
     )
     paths = [str(result[key]) for key in ("json", "npz", "cube") if result.get(key)]
     print("Wrote " + ", ".join(paths) + ".")
@@ -71,7 +87,7 @@ def main(argv=None):
         if archive or libbse_run:
             prompt = "State Index (zero-based): "
         else:
-            metadata = RunMetadata.from_directory(source)
+            metadata = RunMetadata.from_directory(source, allow_kpoint_reordering=True)
             _print_run_summary(metadata)
             prompt = f"State Index [0-{metadata.dimension - 1}]: "
         try:
@@ -141,10 +157,10 @@ def main(argv=None):
             elif opt == "6":
                 _conditional_inputs(exciton)
             elif opt == "7":
-                _conditional_density(exciton)
+                _conditional_density(exciton, source)
             else:
                 print("[Error] Unknown menu option.")
-        except (FileNotFoundError, OSError, TypeError, ValueError) as error:
+        except (ImportError, OSError, TypeError, ValueError) as error:
             print(f"[Error] {error}")
 
 

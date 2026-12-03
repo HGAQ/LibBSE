@@ -1,4 +1,5 @@
 {
+  "approximation": "diagonal_band_approximation",
   "arrays": {
     "file": "average-density.npz",
     "keys": [
@@ -69,6 +70,7 @@
     ],
     "voxel_volume_angstrom3": 0.005397725099458447
   },
+  "incoherent_marginal": true,
   "integrals": {
     "electron": 0.9999958690774358,
     "hole": 0.9999958431511405

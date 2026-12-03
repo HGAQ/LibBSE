@@ -11,13 +11,16 @@ from exciview.io.aims_parser import (
     parse_mulliken_kpoint,
     parse_mulliken_requests,
 )
-from exciview.results import _publish_files, sha256_file, write_result_bundle
+from exciview.results import (
+    _publish_files, ensure_outputs_do_not_overlap_inputs, sha256_file, write_result_bundle,
+)
 
 
 def generate_mulliken_inputs(exciton, retained_mass=0.99, filename="mulliken_snippet.in"):
     """Request the fewest k-points reaching a retained probability-mass target."""
     k_weights = _state_weights(exciton).sum(axis=(1, 2))
     selected, report = select_probability_mass(k_weights, retained_mass)
+    ensure_outputs_do_not_overlap_inputs([filename], exciton.input_paths)
     with open(filename, "w") as file:
         file.write(f"# ExciView Mulliken requests | state {exciton.id}\n")
         file.write(f"# retained_mass_target={retained_mass:.15g}\n")
@@ -51,20 +54,21 @@ def analyze_mulliken_output(
 ):
     """Validate all requested files, then form retained-mass-normalized populations."""
     weights = _state_weights(exciton)
-    output = Path(output_file or f"exciton_analysis_state_{exciton.id}.dat").resolve()
+    output = Path(output_file or f"exciton_analysis_state_{exciton.id}.dat").expanduser().absolute()
     if not force and output.exists():
         raise ValueError(f"Mulliken output already exists: {output}")
-    if bundle_prefix is not None and not force:
-        prefix = Path(bundle_prefix).expanduser().resolve()
-        if prefix.with_suffix(".json").exists() or prefix.with_suffix(".npz").exists():
-            raise ValueError(f"Result bundle already exists for prefix: {prefix}")
+    outputs = [output]
+    if bundle_prefix is not None:
+        prefix = Path(bundle_prefix).expanduser()
+        outputs.extend((prefix.with_suffix(".json"), prefix.with_suffix(".npz")))
 
     snippet_requests = parse_mulliken_requests(snippet_file)
     requests = [index for index, _ in snippet_requests]
     if any(index < 0 or index >= exciton.nk for index in requests):
         raise ValueError("Mulliken request is outside the active k-point space.")
     for index, coordinates in snippet_requests:
-        if not np.allclose(coordinates, exciton.get_k_coords(index), rtol=0, atol=5e-8):
+        delta = np.asarray(coordinates) - exciton.get_k_coords(index)
+        if not np.max(np.abs(delta - np.rint(delta))) < 5e-8:
             raise ValueError(f"Mulliken snippet coordinates do not match K_{index}.")
     v_start = exciton.v_start if v_start is None else v_start
     c_start = exciton.c_start if c_start is None else c_start
@@ -97,7 +101,8 @@ def analyze_mulliken_output(
         if missing_bands:
             raise ValueError(f"Mulliken file {path} is missing bands {sorted(missing_bands)}.")
         point = parse_mulliken_kpoint(path)
-        if not np.allclose(point, exciton.get_k_coords(k_index), rtol=0, atol=5e-6):
+        delta = np.asarray(point) - exciton.get_k_coords(k_index)
+        if not np.max(np.abs(delta - np.rint(delta))) < 5e-6:
             raise ValueError(f"Mulliken k-point does not match request K_{k_index}: {path}")
         atoms = tuple(sorted(data[next(iter(expected_bands))]))
         columns = data[next(iter(expected_bands))][atoms[0]]["orbitals"].size
@@ -112,17 +117,20 @@ def analyze_mulliken_output(
             if any(data[band][atom]["orbitals"].size != orbital_count for atom in atoms):
                 raise ValueError(f"Mulliken orbital layout differs for band {band}: {path}")
             totals = np.asarray([data[band][atom]["total"] for atom in atoms])
-            if not np.isclose(totals.sum(), 1.0, rtol=0, atol=1e-5):
+            # FHI-aims writes seven decimal places for each population.
+            if not np.isclose(totals.sum(), 1.0, rtol=0, atol=max(1e-5, 5e-8 * len(atoms))):
                 raise ValueError(f"Mulliken populations do not sum to one for band {band}: {path}")
             for atom in atoms:
                 row = data[band][atom]
-                if not np.isclose(row["orbitals"].sum(), row["total"], rtol=0, atol=5e-6):
+                if not np.isclose(row["orbitals"].sum(), row["total"], rtol=0,
+                                  atol=max(5e-6, 5e-8 * (orbital_count + 1))):
                     raise ValueError(
                         f"Mulliken orbital populations do not match the total for "
                         f"band {band}, atom {atom}: {path}"
                     )
         parsed.append((k_index, path, data))
 
+    ensure_outputs_do_not_overlap_inputs(outputs, [snippet_file, *used_files, *exciton.input_paths])
     hole_weights = weights.sum(axis=2)
     electron_weights = weights.sum(axis=1)
     retained_hole = float(hole_weights[requests].sum())
@@ -202,6 +210,8 @@ def analyze_mulliken_output(
             document = {
                 "schema_version": 1,
                 "kind": "periodic_bse_mulliken",
+                "approximation": "diagonal_band_approximation",
+                "incoherent_marginal": True,
                 "state_index": exciton.id,
                 "active_bands": {
                     "valence": list(range(v_start, v_start + exciton.nv)),

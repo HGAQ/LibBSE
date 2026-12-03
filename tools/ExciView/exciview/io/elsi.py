@@ -51,16 +51,16 @@ def _read_values(file, count, endian, is_complex):
     raw = np.frombuffer(file.read(count * parts * 8), dtype=f"{endian}f8")
     if raw.size != count * parts:
         raise ValueError("Invalid ELSI values.")
-    values = raw.copy() if not is_complex else raw[0::2] + 1j * raw[1::2]
+    values = np.array(raw, dtype=float) if not is_complex else raw[0::2] + 1j * raw[1::2]
     if not np.all(np.isfinite(values)):
         raise ValueError("Invalid ELSI values.")
     return values
 
 
-def read_elsi_state(filename, state_index):
-    """Read one zero-based state column from an ELSI CSC file."""
-    from scipy.sparse import csc_matrix
-
+def _read_state_column(filename, state_index):
+    if isinstance(state_index, bool) or not isinstance(state_index, (int, np.integer)):
+        raise ValueError("ELSI state index must be an integer.")
+    state_index = int(state_index)
     with open(filename, "rb") as file:
         endian, is_complex, n_basis, nnz_total, col_ptr, row_offset, value_offset = (
             _read_layout(file)
@@ -71,16 +71,37 @@ def read_elsi_state(filename, state_index):
         start = int(col_ptr[state_index]) - 1
         end = int(col_ptr[state_index + 1]) - 1 if state_index + 1 < n_basis else nnz_total
         count = end - start
-        if count == 0:
-            return csc_matrix((n_basis, 1), dtype=complex if is_complex else float)
-
         file.seek(row_offset + start * 4)
         rows = _read_rows(file, count, endian, n_basis)
         file.seek(value_offset + start * (16 if is_complex else 8))
         values = _read_values(file, count, endian, is_complex)
+    return n_basis, rows, values
+
+
+def read_elsi_dimension(filename) -> int:
+    """Validate the CSC layout and return the basis dimension."""
+    with open(filename, "rb") as file:
+        return _read_layout(file)[2]
+
+
+def read_elsi_state_dense(filename, state_index) -> np.ndarray:
+    """Read one zero-based ELSI state as a one-dimensional NumPy array."""
+    dimension, rows, values = _read_state_column(filename, state_index)
+    state = np.zeros(dimension, dtype=values.dtype)
+    state[rows] = values
+    return state
+
+
+def read_elsi_state(filename, state_index):
+    """Read one zero-based ELSI state as a SciPy CSC column."""
+    dimension, rows, values = _read_state_column(filename, state_index)
+    try:
+        from scipy.sparse import csc_matrix
+    except ImportError as error:
+        raise ImportError("read_elsi_state requires SciPy. Install exciview[scipy].") from error
 
     return csc_matrix(
-        (values, rows, np.array([0, count])), shape=(n_basis, 1)
+        (values, rows, np.array([0, rows.size])), shape=(dimension, 1)
     )
 
 

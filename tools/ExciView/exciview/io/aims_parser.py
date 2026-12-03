@@ -1,7 +1,9 @@
 """Parsers for FHI-aims Mulliken output and generated input snippets."""
 
-import numpy as np
 import re
+
+import numpy as np
+
 
 def parse_bse_transition_dipoles(filename):
     """Return excitation energies in eV and complex Cartesian dipoles."""
@@ -20,84 +22,97 @@ def parse_bse_transition_dipoles(filename):
 
     energies_eV = data[:, 0]
     dipoles = data[:, [1, 4, 7]] + 1j * data[:, [2, 5, 8]]
-    if not np.allclose(np.abs(dipoles), data[:, [3, 6, 9]], rtol=0, atol=2e-6):
+    if not np.allclose(np.abs(dipoles), data[:, [3, 6, 9]], rtol=1e-5, atol=2e-6):
         raise ValueError("Inconsistent BSE transition-dipole magnitudes.")
     return energies_eV, dipoles
 
 
+_MULLIKEN_KPOINT = re.compile(r"\s*k point number:\s*\d+:\s*\(([^)]+)\)\s*")
+
+
+def _mulliken_float(value):
+    return float(value.replace("D", "E").replace("d", "e"))
+
+
+def _mulliken_kpoint(line, filename):
+    match = _MULLIKEN_KPOINT.fullmatch(line)
+    if match is None:
+        raise ValueError(f"Invalid Mulliken k-point header: {filename}")
+    coordinates = tuple(_mulliken_float(value) for value in match[1].split())
+    if len(coordinates) != 3 or not np.all(np.isfinite(coordinates)):
+        raise ValueError(f"Invalid Mulliken k-point coordinates: {filename}")
+    return coordinates
+
+
 def parse_mulliken_kpoint(filename):
     """Return the fractional k-point recorded by one ``band_mulliken`` file."""
-    pattern = re.compile(
-        r"^\s*k point number:\s*\d+:\s*\(\s*([-+0-9.Ee]+)\s+"
-        r"([-+0-9.Ee]+)\s+([-+0-9.Ee]+)\s*\)"
-    )
-    points = []
-    with open(filename, "r") as file:
-        for line in file:
-            match = pattern.match(line)
-            if match:
-                point = tuple(float(value) for value in match.groups())
-                if not np.all(np.isfinite(point)):
-                    raise ValueError(f"Nonfinite Mulliken k-point header: {filename}")
-                points.append(point)
-    if not points or any(
-        not np.allclose(point, points[0], rtol=0, atol=5e-8) for point in points[1:]
-    ):
+    with open(filename) as file:
+        points = [_mulliken_kpoint(line, filename) for line in file
+                  if line.lstrip().startswith("k point number:")]
+    if not points:
+        raise ValueError(f"Mulliken file has no k-point header: {filename}")
+    delta = np.asarray(points) - points[0]
+    if np.max(np.abs(delta - np.rint(delta))) >= 5e-8:
         raise ValueError(f"Mulliken file has inconsistent k-point headers: {filename}")
     return points[0]
 
 
-def parse_mulliken_file(filename):
-    """Parse one spin-unpolarized FHI-aims ``band_mulliken`` output strictly."""
-    mulliken_data = {}
+def _parse_mulliken_block_lines(lines, filename):
+    """Parse the scalar state and atom rows for a single k-point."""
+    populations = {}
     current_band = None
     orbital_count = None
-    with open(filename, "r") as file:
-        for line_number, line in enumerate(file, 1):
-            parts = line.split()
-            if not parts:
-                continue
-            if parts[0] == "State" and len(parts) == 2:
-                try:
-                    current_band = int(parts[1])
-                except ValueError as error:
-                    raise ValueError(f"Invalid Mulliken state at line {line_number}.") from error
-                if current_band <= 0:
-                    raise ValueError(f"Invalid Mulliken state at line {line_number}.")
-                mulliken_data.setdefault(current_band, {})
-                continue
-            if current_band is None or not parts[0].lstrip("+-").isdigit():
-                continue
+    for line_number, line in enumerate(lines, 1):
+        parts = line.split()
+        if not parts:
+            continue
+        location = f"{filename}, line {line_number}"
+        if parts[0] == "State" and len(parts) == 2:
             try:
-                band = int(parts[0])
-                atom = int(parts[3])
-                total = float(parts[4])
-                orbitals = np.asarray([float(value) for value in parts[5:]], dtype=float)
-            except (IndexError, ValueError) as error:
-                raise ValueError(f"Invalid Mulliken row at line {line_number}.") from error
-            if band != current_band or atom <= 0:
-                raise ValueError(f"Inconsistent Mulliken row at line {line_number}.")
-            if orbitals.size == 0 or not np.isfinite(total) or not np.all(np.isfinite(orbitals)):
-                raise ValueError(f"Nonfinite or empty Mulliken row at line {line_number}.")
-            if orbital_count is None:
-                orbital_count = orbitals.size
-            elif orbitals.size != orbital_count:
-                raise ValueError(f"Inconsistent Mulliken orbital columns at line {line_number}.")
-            previous = mulliken_data[current_band].get(atom)
-            if previous is not None:
-                if (
-                    not np.isclose(total, previous["total"], rtol=0, atol=1e-10)
-                    or not np.allclose(orbitals, previous["orbitals"], rtol=0, atol=1e-10)
-                ):
-                    raise ValueError(f"Conflicting duplicate Mulliken row at line {line_number}.")
-            else:
-                mulliken_data[current_band][atom] = {"total": total, "orbitals": orbitals}
-    if not mulliken_data or any(not atoms for atoms in mulliken_data.values()):
+                current_band = int(parts[1])
+            except ValueError as error:
+                raise ValueError(f"Invalid Mulliken state at {location}.") from error
+            if current_band <= 0:
+                raise ValueError(f"Invalid Mulliken state at {location}.")
+            populations.setdefault(current_band, {})
+            continue
+        if not parts[0].lstrip("+-").isdigit():
+            continue
+        try:
+            band, atom = int(parts[0]), int(parts[3])
+            energy, occupation, total = map(_mulliken_float, (*parts[1:3], parts[4]))
+            orbitals = np.array([_mulliken_float(value) for value in parts[5:]])
+        except (IndexError, ValueError) as error:
+            raise ValueError(f"Invalid Mulliken row at {location}.") from error
+        if band != current_band or atom <= 0:
+            raise ValueError(f"Inconsistent Mulliken row at {location}.")
+        if (orbitals.size == 0 or not np.isfinite([energy, occupation, total]).all()
+                or not np.isfinite(orbitals).all()):
+            raise ValueError(f"Nonfinite or empty Mulliken row at {location}.")
+        if orbital_count is None:
+            orbital_count = orbitals.size
+        elif orbitals.size != orbital_count:
+            raise ValueError(f"Inconsistent Mulliken orbital columns at {location}.")
+        previous = populations[band].get(atom)
+        if previous is not None and (
+            not np.isclose(total, previous["total"], rtol=0, atol=1e-10)
+            or not np.allclose(orbitals, previous["orbitals"], rtol=0, atol=1e-10)
+        ):
+            raise ValueError(f"Conflicting duplicate Mulliken row at {location}.")
+        if previous is None:
+            populations[band][atom] = {"total": total, "orbitals": orbitals}
+    if not populations or any(not atoms for atoms in populations.values()):
         raise ValueError(f"Mulliken file contains no complete states: {filename}")
-    atom_sets = {tuple(sorted(atoms)) for atoms in mulliken_data.values()}
-    if len(atom_sets) != 1:
+    if len({tuple(sorted(atoms)) for atoms in populations.values()}) != 1:
         raise ValueError(f"Mulliken atom sets differ between states: {filename}")
-    return mulliken_data
+    return populations
+
+
+def parse_mulliken_file(filename):
+    """Parse one spin-unpolarized FHI-aims ``band_mulliken`` output strictly."""
+    with open(filename) as file:
+        return _parse_mulliken_block_lines(file, filename)
+
 
 def parse_control_for_cubes(control_file="cube_snippet.in"):
     """Return unique ``(k-point, band)`` density requests from a snippet."""
