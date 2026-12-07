@@ -233,7 +233,9 @@ std::array<Complex, 3> transition_dipole_slice(
                                      * (*amplitudes_y)[amplitude_index] / gap;
         }
     }
-    const Complex prefactor(0.0, std::sqrt(2.0));
+    // sqrt(2) is the spin sum of a singlet built from spin-degenerate pairs; spinor
+    // pairs are already distinct transitions and carry no such factor.
+    const Complex prefactor(0.0, options.spinor_channel() ? 1.0 : std::sqrt(2.0));
     for (Complex &value : result) value *= prefactor;
     return result;
 }
@@ -262,7 +264,7 @@ std::array<Complex, 3> distributed_transition_dipole(
                 result[direction] -= std::conj(v) * y / gap;
         }
     }
-    const Complex prefactor(0.0, std::sqrt(2.0));
+    const Complex prefactor(0.0, options.spinor_channel() ? 1.0 : std::sqrt(2.0));
     for (Complex &value : result) value *= prefactor;
     return result;
 }
@@ -828,6 +830,8 @@ void write_velocity_gauge_outputs_impl(
     auto local_weight2_memory = libbse::watch_memory("spectrum.local_weight2", local_weight2);
     std::vector<long long> local_contribution_indices;
     auto local_contribution_indices_memory = libbse::watch_memory("spectrum.local_contribution_indices", local_contribution_indices);
+    const double spin_factor = spin_type == "spinor" ? 1.0 : 2.0;
+    const double spin_factor_sqrt = std::sqrt(spin_factor);
     std::vector<Complex> local_contribution_values;
     auto local_contribution_values_memory = libbse::watch_memory("spectrum.local_contribution_values", local_contribution_values);
     visit([&](int state, int pair, Complex x, Complex y)
@@ -848,11 +852,12 @@ void write_velocity_gauge_outputs_impl(
             {
                 const Complex v = velocity.values[velocity_index(
                     direction, local_index, velocity.local_pairs)];
+                // spin factor: sqrt(2) (|d|^2: 2) for spin-degenerate singlets, 1 for spinor states
                 local_dipoles[state][direction] +=
-                    Complex(0.,std::sqrt(2.)) * (v*x - std::conj(v)*y) / gap;
+                    Complex(0., spin_factor_sqrt) * (v*x - std::conj(v)*y) / gap;
                 if (!has_y) local_momenta[state][direction] += v*x;
-                local_weight2[ik] += 2.0 * std::norm(v * x / gap)
-                                     + 2.0 * std::norm(std::conj(v) * y / gap);
+                local_weight2[ik] += spin_factor * std::norm(v * x / gap)
+                                     + spin_factor * std::norm(std::conj(v) * y / gap);
             }
          });
     MPI_Reduce(local_dipoles.data(), dipoles.data(), 3*nstates,
@@ -954,7 +959,7 @@ void write_velocity_gauge_outputs_impl(
         oscillator_strengths.begin(), oscillator_strengths.end(), 0.0,
         [](double sum, const OscillatorStrength &value)
         { return sum + value.isotropic; })
-        / (4.0 * velocity.nk * options.nocc);
+        / (2.0 * spin_factor * velocity.nk * options.nocc);
     const std::string label = spin_type + "_" + solution_type;
     std::cout << "Total oscillator strength (" << label << ") = "
               << std::setprecision(10) << oscillator_sum << '\n';

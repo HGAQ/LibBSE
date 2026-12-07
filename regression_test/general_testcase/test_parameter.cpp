@@ -181,6 +181,11 @@ void test_invalid_or_unsupported_parameters_are_rejected()
              "bse_fixed_operator_dir cache", "out_fixed_operators false"})
         require(rejected(removed_option + "\n"), "removed diagnostic option was accepted");
     require(rejected("bse_ri_batch_blocks -1\n"), "negative RI batch was not rejected");
+    require(!rejected("bse_spin_types spinor\n"), "spinor channel was rejected");
+    require(!rejected("bse_spin_types spinor ipa\n"), "spinor plus ipa was rejected");
+    require(rejected("bse_spin_types spinor singlet\n"), "spinor mixed with singlet was accepted");
+    require(rejected("bse_spin_types spinor triplet\n"), "spinor mixed with triplet was accepted");
+    require(rejected("bse_spin_types spinor rpa\n"), "spinor mixed with rpa was accepted");
     require(rejected("bse_screened_a_hermitian true\nbse_ri_batch_blocks 1\n"),
             "Hermitian reconstruction without room for a partner was accepted");
     require(rejected("bse_screened_a_hermitian true\nbse_memory_optimized false\n"),

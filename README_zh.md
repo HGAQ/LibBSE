@@ -251,6 +251,11 @@ python3 tools/Formats/libbse_to_exciview.py RUN_DIR --v-start 4 --c-start 7 -o e
 - `ipa`：`A = gap`，`B = 0`。如果列表中只有 IPA，程序直接构造并排序跃迁，
   不调用 LibRI 或 ELPA，并要求 `bse_tda=tda`。IPA 也可以出现在混合列表中，
   此时使用公共求解路径。
+- `spinor`：`A = gap + V - W`，`B = V - W`，用于二/四分量旋量态（如 FHI-aims
+  Q4C）：每个态占据一个电子，没有单重/三重分离，交换项和跃迁偶极都不含自旋
+  因子 2。需要旋量 AO 导出数据（复 Hermitian `Cs_data`，`nbasis` = 2 x 标量 AO
+  数，`nocc`/`nvirt` 按旋量态计数）。不能与 `singlet`、`triplet`、`rpa` 混用，
+  可与 `ipa` 同列。振子强度求和规则按每个占据旋量态一个电子归一。
 
 ### `bse_continue`
 

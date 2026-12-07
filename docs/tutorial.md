@@ -529,7 +529,7 @@ head 是长波极限的奇异通道，wing 是它与其余通道的耦合。在 
 
 #### `bse_spin_types`：计算通道
 
-**类型：** 字符串列表。**默认值：** `singlet triplet`。**取值：** `singlet`、`triplet`、`rpa`、`ipa` 的非空、无重复组合。
+**类型：** 字符串列表。**默认值：** `singlet triplet`。**取值：** `singlet`、`triplet`、`rpa`、`ipa` 的非空、无重复组合；旋量态输入（FHI-aims Q4C 旋量 AO 导出）使用 `spinor`（可与 `ipa` 同列，不能与 singlet/triplet/rpa 混用）。`spinor` 通道 `A = gap + V - W`，交换项与跃迁偶极不含自旋因子 2，`nocc`/`nvirt` 按旋量态计数。
 
 可从 `singlet`、`triplet`、`rpa`、`ipa` 选择一个或多个，以空白或逗号分隔，不能为空或重复。各通道矩阵见第 1.1 节。singlet/triplet 需要 W；singlet/rpa 需要裸相互作用项；只有 IPA 时不构造相互作用矩阵，且要求 `bse_tda tda`。8 个模板采用 `singlet`，用于 Si 的单重光学激发及回归比较。增加计算通道后，应分别检查各通道的输出文件与态数。
 

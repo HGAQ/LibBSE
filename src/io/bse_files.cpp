@@ -579,6 +579,14 @@ TensorMap<Complex> convert_lri_coefficients(librpa_int::Dataset &dataset)
 {
     TensorMap<Complex> ri_coefficients;
     auto ri_coefficients_memory = watch_memory("ri_coefficients", ri_coefficients);
+    // Complex Hermitian tiles (Q4C spinor-AO export) are already in the LibRI complex type.
+    for (const auto &[iat, blocks] : dataset.cs_data.data_libri_cplx)
+    {
+        for (const auto &[key, tensor] : blocks)
+        {
+            ri_coefficients[static_cast<int>(iat)][{static_cast<int>(key.first), key.second}] = tensor;
+        }
+    }
     for (const auto &[iat, blocks] : dataset.cs_data.data_libri)
     {
         for (const auto &[key, tensor] : blocks)

@@ -907,6 +907,9 @@ ScreenedOwnedBlocks Chi0Screening::screen(const Matz &screening_chi0,
             opts.use_symmetry_gw = LIBRPA_SWITCH_OFF;
             opts.use_kpara_scf_eigvec = LIBRPA_SWITCH_OFF;
             ds.p_headwing.reset();
+            if (ds.cs_data.is_complex)
+                throw std::runtime_error("chi0_headwing is not available for complex (spinor-AO) RI "
+                                         "coefficients; use screened_format librpa_wc");
             const AimsHeadwingVelocityScope aims_headwing_velocity_scope(
                 ds.velocity_matrix, options_.input_format == "fhi_aims");
             initialize_ds_headwing(ds, opts, true);

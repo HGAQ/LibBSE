@@ -265,6 +265,13 @@ export LibBSE eigenvectors, and compute a conditional density.
 - `ipa`: `A = gap`, `B = 0`. A pure IPA list uses a direct sorted-transition
   path without LibRI or ELPA and requires `bse_tda=tda`. IPA may also appear in
   a mixed list, in which case it follows the common solver path.
+- `spinor`: `A = gap + V - W`, `B = V - W` for two- or four-component (e.g.
+  FHI-aims Q4C) spinor states: one electron per state, no singlet/triplet
+  separation, no spin factor in the exchange term or in the transition dipoles.
+  Needs the spinor-AO export (complex Hermitian `Cs_data`, `nbasis` =
+  2 x scalar AOs, `nocc`/`nvirt` counted in spinor states). Cannot be combined
+  with `singlet`, `triplet` or `rpa`; `ipa` is allowed. The oscillator-strength
+  sum rule uses one electron per occupied spinor state.
 
 ### `bse_continue`
 

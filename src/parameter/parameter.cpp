@@ -147,12 +147,17 @@ bool InputParameters::has_spin_type(const std::string &spin_type) const noexcept
 
 bool InputParameters::requires_hartree() const noexcept
 {
-    return has_spin_type("singlet") || has_spin_type("rpa");
+    return has_spin_type("singlet") || has_spin_type("rpa") || has_spin_type("spinor");
 }
 
 bool InputParameters::requires_screened() const noexcept
 {
-    return has_spin_type("singlet") || has_spin_type("triplet");
+    return has_spin_type("singlet") || has_spin_type("triplet") || has_spin_type("spinor");
+}
+
+bool InputParameters::spinor_channel() const noexcept
+{
+    return has_spin_type("spinor");
 }
 
 bool InputParameters::ipa_only() const noexcept
@@ -172,6 +177,9 @@ InteractionCoefficients interaction_coefficients(const std::string &spin_type)
     if (spin_type == "triplet") return {0.0, -1.0};
     if (spin_type == "rpa") return {2.0, 0.0};
     if (spin_type == "ipa") return {0.0, 0.0};
+    // Spinor (two-/four-component) states: every pair is one transition, so the exchange
+    // kernel carries no spin-sum factor 2 and no singlet/triplet separation exists.
+    if (spin_type == "spinor") return {1.0, -1.0};
     throw std::invalid_argument("unsupported BSE spin type: " + spin_type);
 }
 
@@ -336,6 +344,10 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
     }
     if (inp.bse_plasma_energy_ev > 0 && !inp.requires_screened())
         throw std::invalid_argument("effective dynamical BSE requires a singlet or triplet screened channel");
+    if (inp.spinor_channel() && (inp.has_spin_type("singlet") || inp.has_spin_type("triplet")
+                                 || inp.has_spin_type("rpa")))
+        throw std::invalid_argument(
+            "bse_spin_types spinor (spinor-state input) cannot be combined with singlet, triplet or rpa");
     if (inp.ipa_only() && inp.bse_tda != "tda")
         throw std::invalid_argument("IPA requires bse_tda tda");
     if (inp.bse_continue != 0)

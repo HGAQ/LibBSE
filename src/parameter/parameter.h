@@ -57,6 +57,8 @@ struct InputParameters
     int nocc = 4;
     int nvirt = 4;
     std::string bse_solver = "elpa";
+    // singlet/triplet/rpa/ipa for spin-degenerate states; "spinor" for two- or
+    // four-component (e.g. Q4C) states with one electron per state and no spin factor.
     std::vector<std::string> bse_spin_types{"singlet", "triplet"};
     int bse_continue = 0;
     std::string bse_tda = "both";
@@ -88,6 +90,7 @@ struct InputParameters
     bool has_spin_type(const std::string &spin_type) const noexcept;
     bool requires_hartree() const noexcept;
     bool requires_screened() const noexcept;
+    bool spinor_channel() const noexcept;
     bool ipa_only() const noexcept;
     bool requires_chi0_headwing() const noexcept;
 };
