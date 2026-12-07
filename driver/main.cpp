@@ -9,6 +9,7 @@
 #include <omp.h>
 
 #include <exception>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -141,7 +142,13 @@ int main(int argc, char **argv)
         }
         catch (const std::exception &error)
         {
-            std::cerr << "LibBSE error on task " << rank << ": " << error.what() << '\n';
+            std::cerr << "LibBSE error on task " << rank << ": " << error.what() << std::endl;
+            // MPI_Abort can kill the launcher's stderr relay before the message arrives;
+            // keep a copy of the error in the working directory as well.
+            {
+                std::ofstream libbse_error_file("libbse_error_task_" + std::to_string(rank) + ".txt");
+                libbse_error_file << "LibBSE error on task " << rank << ": " << error.what() << '\n';
+            }
             if (mpi_size > 1) MPI_Abort(MPI_COMM_WORLD, 1);
             status = 1;
         }
