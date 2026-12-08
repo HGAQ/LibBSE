@@ -49,6 +49,9 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
 
     libbse::CalculationReadOptions calculation_options;
     calculation_options.read_scf_optics = read_scf_optics;
+    // The built-in chi0 sums over the SCF-grid KS states.
+    calculation_options.read_scf_eigenvectors = options.read_ri && bse_input.builds_chi0()
+        && bse_input.requires_screened();
     librpa::FileReaderOptions &reader_options = calculation_options.librpa_files;
     reader_options.input_dir = reader_input;
     reader_options.cs_threshold = libbse::PARAM.constants.cs_threshold;

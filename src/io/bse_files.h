@@ -41,4 +41,10 @@ TensorMap<Complex> convert_lri_coefficients(librpa_int::Dataset &dataset);
 
 void remap_to_nearest_bvk_cell(TensorMap<Complex> &tensors, const librpa_int::Dataset &dataset);
 
+// Same minimum-image remap for tensors that are periodic on another BvK cell
+// than the SCF one (W built on a coarser q grid): every stored cell is replaced
+// by its image cell + period * T closest to the atom pair.
+void remap_to_nearest_bvk_cell(TensorMap<Complex> &tensors, const librpa_int::Dataset &dataset,
+                               const std::array<int, 3> &tensor_period);
+
 } // namespace libbse

@@ -17,6 +17,8 @@ struct CalculationReadOptions
     librpa::FileReaderOptions librpa_files;
     // SCF-grid KS eigenvectors and velocity_matrix: coarse-grid optics or chi0 head/wing.
     bool read_scf_optics = true;
+    // SCF-grid KS eigenvectors alone (no velocity_matrix): built-in chi0 (libbse_chi0).
+    bool read_scf_eigenvectors = false;
 };
 
 // LibBSE's copy of LibRPA's read_dataset_from_files with on-demand SCF optics.

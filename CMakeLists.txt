@@ -68,6 +68,7 @@ add_library(libbse_core
   src/io/full_w_binary.cpp
   src/io/chi0_screening.cpp
   src/io/rpa_chi0.cpp
+  src/io/libbse_chi0.cpp
   src/io/bse_files.cpp
   src/io/calculation_reader.cpp
   src/io/aims_adapter.cpp
@@ -158,6 +159,10 @@ if(LIBBSE_BUILD_TESTING)
   add_executable(test_uniform_qmesh regression_test/general_testcase/test_uniform_qmesh.cpp)
   target_include_directories(test_uniform_qmesh PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   add_test(NAME LibBSE_uniform_qmesh COMMAND test_uniform_qmesh)
+  add_executable(test_libbse_chi0_kernels regression_test/general_testcase/test_libbse_chi0_kernels.cpp)
+  target_include_directories(test_libbse_chi0_kernels PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_compile_features(test_libbse_chi0_kernels PRIVATE cxx_std_17)
+  add_test(NAME LibBSE_libbse_chi0_kernels COMMAND test_libbse_chi0_kernels)
   add_executable(test_screened_hermitian regression_test/general_testcase/test_screened_hermitian.cpp)
   target_include_directories(test_screened_hermitian PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   add_test(NAME LibBSE_screened_hermitian COMMAND test_screened_hermitian)

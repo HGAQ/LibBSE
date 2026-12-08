@@ -128,11 +128,14 @@ void read_calculation_groups(reader::ReaderContext &ctx,
                             opts.prefix_lri_coeff, -1);
     }
 
-    if (read_options.read_scf_optics)
+    if (read_options.read_scf_optics || read_options.read_scf_eigenvectors)
     {
         reader_stage = "coarse KS eigenvectors";
         if (reader::read_eigenvector(ctx, input_dir, pds->mf, false) != 0)
             throw std::runtime_error("failed to read coarse-grid KS eigenvectors");
+    }
+    if (read_options.read_scf_optics)
+    {
         reader_stage = opts.fn_velocity;
         require_calculation_file(input_path / opts.fn_velocity);
         reader::read_velocity(ctx, (input_path / opts.fn_velocity).string(), pds->mf,
@@ -162,7 +165,8 @@ std::shared_ptr<librpa_int::Dataset> read_calculation_files(
     if (opts.input_dir.empty())
         throw std::runtime_error("input directory must not be empty");
     // A single-grid run uses the SCF eigenvectors as BSE wavefunctions.
-    if (!opts.read_band_data && !read_options.read_scf_optics)
+    if (!opts.read_band_data && !read_options.read_scf_optics
+        && !read_options.read_scf_eigenvectors)
         throw std::runtime_error("a single-grid run needs the SCF eigenvectors");
     const std::string input_dir
         = opts.input_dir.back() == '/' ? opts.input_dir : opts.input_dir + '/';

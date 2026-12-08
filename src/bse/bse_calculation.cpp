@@ -2,6 +2,7 @@
 #include "io/aims_screened.h"
 #include "io/chi0_screening.h"
 #include "io/rpa_chi0.h"
+#include "io/libbse_chi0.h"
 #include "bse_calculation.h"
 
 #include "distributed_amplitudes.h"
@@ -378,6 +379,9 @@ void run_bse(const InputParameters &options,
         std::cout << "Reading screened interaction, format as " << options.screened_format << "...\n";
     TensorMap<Complex> screened;
     auto screened_memory = watch_memory("screened", screened);
+    // BvK period of W(R). Only the built-in chi0 path can use a W grid coarser
+    // than the SCF k grid; every file reader returns W on the SCF BvK cell.
+    std::array<int, 3> screened_period = dataset->pbc.period_array;
     // Channels without a screened kernel should not require W files merely
     // because the common setup also serves screened BSE calculations.
     if (options.requires_screened())
@@ -401,6 +405,14 @@ void run_bse(const InputParameters &options,
             screened = read_librpa_chi0(
                 options, *dataset, molecular.local_i_atoms(),
                 molecular.local_j_atoms(), &dielectric);
+        }
+        else if (options.builds_chi0())
+        {
+            // chi0 from the SCF-grid KS states and RI coefficients, then W on
+            // the requested coarse q grid; no screening files are read.
+            screened = build_libbse_chi0_screened_interaction(
+                options, *dataset, qp, molecular.local_i_atoms(),
+                molecular.local_j_atoms(), dielectric, screened_period);
         }
         else
         {
@@ -428,8 +440,17 @@ void run_bse(const InputParameters &options,
                           "Remap interactions to nearest BvK cells", dataset->comm_h.comm);
         remap_to_nearest_bvk_cell(coefficients, *dataset);
         remap_to_nearest_bvk_cell(bare, *dataset);
-        remap_to_nearest_bvk_cell(screened, *dataset);
+        if (screened_period == dataset->pbc.period_array)
+        {
+            remap_to_nearest_bvk_cell(screened, *dataset);
+        }
+        else
+        {
+            // W(R) is periodic on its own, smaller BvK cell.
+            remap_to_nearest_bvk_cell(screened, *dataset, screened_period);
+        }
     }
+    molecular.set_screened_period(screened_period);
 
     //5. Initialize the LibRI BSE contractions and construct the Hartree and screened contributions.
     if (rank == 0)
@@ -553,7 +574,14 @@ void run_bse(const InputParameters &options,
                     throw std::runtime_error("lowest static exciton is unbound: effective BSE requires Eb >= 0");
                 auto effective_w = dielectric.effective(binding_ev,
                     molecular.local_i_atoms(), molecular.local_j_atoms());
-                remap_to_nearest_bvk_cell(effective_w, *dataset);
+                if (screened_period == dataset->pbc.period_array)
+                {
+                    remap_to_nearest_bvk_cell(effective_w, *dataset);
+                }
+                else
+                {
+                    remap_to_nearest_bvk_cell(effective_w, *dataset, screened_period);
+                }
                 molecular.replace_screened(effective_w);
                 std::vector<Complex> effective_a(local_size, Complex{});
                 auto effective_memory = watch_memory("effective_A", effective_a);

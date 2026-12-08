@@ -18,6 +18,7 @@
 #include <cmath>
 #include <iomanip>
 #include <cstddef>
+#include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <iostream>
@@ -187,6 +188,7 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
     int rank = 0;
     MPI_Comm_rank(dataset_.comm_h.comm, &rank);
     nk_ = dataset_.mf_band.get_n_kpoints();
+    screened_period_ = dataset_.pbc.period_array;
     pair_dimension_ = options_.nocc * options_.nvirt;
     log_.open(fs::path(options_.output_dir)
               / ("libri_rank_" + std::to_string(rank) + ".log"));
@@ -234,7 +236,7 @@ void MolecularLri::apply_w_boundary_correction(
 
         // Average the +/-N/2 images on even boundary axes; coarse q is unchanged.
         const auto w_phase_delta = w_boundary_phase_delta(
-            w_boundary_qfrac, w_boundary_key.second, dataset_.pbc.period_array);
+            w_boundary_qfrac, w_boundary_key.second, screened_period_);
         if (std::abs(w_phase_delta) < 1.e-15) continue; // Negligible phase change.
 
         // Allocate zeros if needed; otherwise add to the existing W(q).
@@ -284,7 +286,13 @@ void MolecularLri::initialize(TensorMap<Complex> &Cs_in,
             for(const auto &[w_pair_key,w_pair_tensor]:w_atom_pairs) {
                 bool w_is_boundary=false;
                 for(int w_axis=0;w_axis<3;++w_axis)
-                    w_is_boundary=w_is_boundary || (dataset_.pbc.period_array[w_axis]%2==0 && w_pair_key.second[w_axis]==-dataset_.pbc.period_array[w_axis]/2);
+                {
+                    // Boundary cells of the W BvK cell: +N/2 or -N/2 on an even axis.
+                    const int w_axis_period = screened_period_[w_axis];
+                    const int w_axis_cell = std::abs(w_pair_key.second[w_axis]);
+                    w_is_boundary = w_is_boundary
+                                    || (w_axis_period % 2 == 0 && w_axis_cell == w_axis_period / 2);
+                }
                 if(w_is_boundary) w_boundary_tensors_[w_iatom][w_pair_key]=w_pair_tensor;
             }
     }

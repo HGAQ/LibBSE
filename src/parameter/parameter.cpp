@@ -90,6 +90,20 @@ std::vector<std::string> parse_string_list(std::string value)
     return result;
 }
 
+// Three positive integers "n1 n2 n3" (commas allowed) of a uniform q grid.
+std::array<int, 3> parse_grid(const std::string &key, std::string value)
+{
+    std::replace(value.begin(), value.end(), ',', ' ');
+    std::istringstream input(value);
+    std::array<int, 3> grid{};
+    std::string extra;
+    if (!(input >> grid[0] >> grid[1] >> grid[2]) || (input >> extra)
+        || grid[0] <= 0 || grid[1] <= 0 || grid[2] <= 0)
+        throw std::invalid_argument("invalid grid for " + key + " (need three positive integers): "
+                                    + value);
+    return grid;
+}
+
 std::map<std::string, std::string> parse_assignments(const std::string &contents)
 {
     std::map<std::string, std::string> assignments;
@@ -166,6 +180,11 @@ bool InputParameters::requires_chi0_headwing() const noexcept
            && screened_format.find("chi0") != std::string::npos;
 }
 
+bool InputParameters::builds_chi0() const noexcept
+{
+    return screened_format == "libbse_chi0";
+}
+
 InteractionCoefficients interaction_coefficients(const std::string &spin_type)
 {
     if (spin_type == "singlet") return {2.0, -1.0};
@@ -213,6 +232,16 @@ void Parameter::parse(const std::string &contents, const fs::path &base_director
     if (auto value = take("out_screening_matrices"); !value.empty()) inp.out_screening_matrices = parse_boolean("out_screening_matrices", value);
     if (auto value = take("bse_w_boundary_average"); !value.empty()) inp.bse_w_boundary_average = parse_boolean("bse_w_boundary_average", value);
     if (auto value = take("chi0_headwing"); !value.empty()) inp.chi0_headwing = parse_boolean("chi0_headwing", value);
+    if (auto value = take("chi0_coarse_grid"); !value.empty())
+        inp.chi0_coarse_grid = parse_grid("chi0_coarse_grid", value);
+    if (auto value = take("w_coarse_grid"); !value.empty())
+        inp.w_coarse_grid = parse_grid("w_coarse_grid", value);
+    if (auto value = take("chi0_frequency_ha"); !value.empty())
+        inp.chi0_frequency_ha = parse_double("chi0_frequency_ha", value);
+    if (auto value = take("chi0_energy_source"); !value.empty())
+        inp.chi0_energy_source = lower(value);
+    if (auto value = take("chi0_nstates"); !value.empty())
+        inp.chi0_nstates = parse_integer("chi0_nstates", value);
     if (auto value = take("bse_plasma_energy_ev"); !value.empty()) inp.bse_plasma_energy_ev = parse_double("bse_plasma_energy_ev", value);
     if (auto value = take("screened_dir"); !value.empty())
         inp.screened_dir = value;
@@ -277,8 +306,22 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
     inp.screened_format = lower(trim(inp.screened_format));
     if (inp.screened_format != "librpa_wc" && inp.screened_format != "fhi_aims_w"
         && inp.screened_format != "fhi_aims_chi0" && inp.screened_format != "librpa_chi0"
-        && inp.screened_format != "full_w_binary")
-        throw std::invalid_argument("screened_format must be librpa_wc, fhi_aims_w, fhi_aims_chi0, librpa_chi0 or full_w_binary");
+        && inp.screened_format != "full_w_binary" && inp.screened_format != "libbse_chi0")
+        throw std::invalid_argument("screened_format must be librpa_wc, fhi_aims_w, fhi_aims_chi0, librpa_chi0, libbse_chi0 or full_w_binary");
+    // The built-in chi0 options would be silently ignored by the file readers.
+    const std::array<int, 3> unset_grid{0, 0, 0};
+    const bool chi0_builder_option_set = inp.chi0_coarse_grid != unset_grid
+        || inp.w_coarse_grid != unset_grid || inp.chi0_frequency_ha != 0.0
+        || inp.chi0_energy_source != "ks" || inp.chi0_nstates != -1;
+    if (chi0_builder_option_set && !inp.builds_chi0())
+        throw std::invalid_argument(
+            "chi0_coarse_grid, w_coarse_grid, chi0_frequency_ha, chi0_energy_source and chi0_nstates require screened_format libbse_chi0");
+    if (inp.chi0_energy_source != "ks" && inp.chi0_energy_source != "qp")
+        throw std::invalid_argument("chi0_energy_source must be ks or qp");
+    if (!std::isfinite(inp.chi0_frequency_ha) || inp.chi0_frequency_ha < 0.0)
+        throw std::invalid_argument("chi0_frequency_ha must be finite and nonnegative");
+    if (inp.chi0_nstates == 0 || inp.chi0_nstates < -1)
+        throw std::invalid_argument("chi0_nstates must be positive or -1");
     if (inp.bse_w_boundary_average && inp.bse_plasma_energy_ev != 0.)
         throw std::invalid_argument("W boundary averaging currently requires static screening");
     if (inp.chi0_coulomb_metric != "full" && inp.chi0_coulomb_metric != "single_cut")
@@ -419,6 +462,13 @@ void Parameter::print(std::ostream &output) const
            << "  chi0_coulomb_metric: " << inp.chi0_coulomb_metric << '\n'
            << "  chi0_coulomb_eigensolver: " << inp.chi0_coulomb_eigensolver << '\n'
            << "  chi0_headwing: " << inp.chi0_headwing << '\n'
+           << "  chi0_coarse_grid: " << inp.chi0_coarse_grid[0] << ' ' << inp.chi0_coarse_grid[1]
+           << ' ' << inp.chi0_coarse_grid[2] << '\n'
+           << "  w_coarse_grid: " << inp.w_coarse_grid[0] << ' ' << inp.w_coarse_grid[1]
+           << ' ' << inp.w_coarse_grid[2] << '\n'
+           << "  chi0_frequency_ha: " << inp.chi0_frequency_ha << '\n'
+           << "  chi0_energy_source: " << inp.chi0_energy_source << '\n'
+           << "  chi0_nstates: " << inp.chi0_nstates << '\n'
            << "  bse_plasma_energy_ev: " << inp.bse_plasma_energy_ev << '\n'
            << "  screened_dir: " << inp.screened_dir << '\n'
            << "  bse_memory_optimized: " << inp.bse_memory_optimized << '\n'
