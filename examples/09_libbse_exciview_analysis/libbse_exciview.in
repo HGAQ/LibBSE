@@ -15,6 +15,5 @@ bse_spin_types             singlet
 bse_tda                    both
 bse_ri_hartree             1
 bse_use_fine_kgrid         0
-abs_gauge                  velocity
 wavefunction_gauge         native
 out_bse_eigenvectors       true

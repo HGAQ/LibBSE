@@ -106,7 +106,7 @@ def main():
         'screened_format': 'fhi_aims_w', 'output_dir': 'libbse.d',
         'nocc': '4', 'nvirt': '3', 'bse_nstates': '-1', 'bse_solver': 'elpa',
         'bse_spin_types': 'singlet', 'bse_tda': 'tda', 'bse_ri_hartree': '1',
-        'bse_use_fine_kgrid': '0', 'abs_gauge': 'velocity', 'wavefunction_gauge': 'native',
+        'bse_use_fine_kgrid': '0', 'wavefunction_gauge': 'native',
         'out_bse_eigenvectors': 'true', 'bse_plasma_energy_ev': '0',
         'spectrum_broadening_ev': '0.10', 'spectrum_energy_step_ev': '0.01',
         'spectrum_energy_min_ev': '0', 'spectrum_energy_max_ev': '12',

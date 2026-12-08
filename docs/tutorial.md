@@ -379,7 +379,7 @@ done
 
 ## 5. `libbse.in` 选项
 
-本节覆盖当前 [parameter.h](../src/parameter/parameter.h) 和 [parameter.cpp](../src/parameter/parameter.cpp) 接受的全部 28 个输入选项。下面的“默认”指省略参数时源码采用的值；模板中的显式设置可以覆盖默认值。未定义的参数会触发错误。`librpa.in`、ABACUS 和 FHI-aims 使用各自独立的输入文件。
+本节覆盖当前 [parameter.h](../src/parameter/parameter.h) 和 [parameter.cpp](../src/parameter/parameter.cpp) 接受的全部 25 个输入选项。下面的“默认”指省略参数时源码采用的值；模板中的显式设置可以覆盖默认值。未定义的参数会触发错误。`librpa.in`、ABACUS 和 FHI-aims 使用各自独立的输入文件。
 
 ### 5.1 输入语法
 
@@ -563,11 +563,7 @@ head 是长波极限的奇异通道，wing 是它与其余通道的耦合。在 
 
 ### 5.7 波函数规范与光谱
 
-#### `abs_gauge`：光学规范
-
-**类型：** 字符串。**默认值：** `velocity`。**取值：** 当前仅支持 `velocity`。
-
-使用速度/动量矩阵与 KS 跃迁能隙构造跃迁偶极矩，再与激子振幅收缩。`length` 等其他值会被拒绝。当前光学分析总会执行，因此所有例子都需要有效的 `velocity_matrix`；不能通过省略本选项跳过速度数据。
+光学分析始终用速度规范：由速度/动量矩阵与 KS 跃迁能隙构造跃迁偶极矩，再与激子振幅收缩，因此所有例子都需要有效的 `velocity_matrix`。（旧选项 `abs_gauge` 已删除；写出它会报未知选项错误。）
 
 #### `velocity_kgrid`、`velocity_file`：速度矩阵所在的 k 网格
 
@@ -590,7 +586,7 @@ velocity_file  ../aims_fine_scf/velocity_matrix
 
 **类型：** 字符串。**默认值：** `auto`。**取值：** `auto`、`native`、`first_k`。
 
-`auto` 对 FHI-aims 解析为 `native`，对其他标准 LibRPA 数据解析为 `first_k`。`native` 保持生产程序原有且与 RI 一致的规范；`first_k` 按每条带与第一个 k 点同带的重叠进行标量相位对齐，是旧 ABACUS 路径沿用的约定。它与 `abs_gauge` 不同：前者控制波函数相位，后者控制光学算符形式。
+`auto` 对 FHI-aims 解析为 `native`，对其他标准 LibRPA 数据解析为 `first_k`。`native` 保持生产程序原有且与 RI 一致的规范；`first_k` 按每条带与第一个 k 点同带的重叠进行标量相位对齐，是旧 ABACUS 路径沿用的约定。它只控制波函数相位，不改变光学算符（始终为速度规范）。
 
 模板对 ABACUS 显式用 `first_k`，FHI-aims 显式用 `native`，以匹配各自数据链。简并子空间中的波函数可发生酉旋转，逐带标量相位对齐无法消除这种自由度，因此 `first_k` 不适用于一般的简并子空间规范变换。
 
@@ -622,17 +618,7 @@ velocity_file  ../aims_fine_scf/velocity_matrix
 
 ### 5.8 保留选项
 
-#### `bse_continue`：续算选项（保留）
-
-**类型：** 整数。**默认值：** `0`。**取值：** 当前仅支持 `0`。
-
-保留的旧接口，非零会报错。当前未实现矩阵构造的断点续算；已有本征态的光谱重算使用 `bse_solver spectrum`。模板省略它即使用 0，失败后的整条工作流要按实际成功阶段重新安排。
-
-#### `bse_q_approx_mode`：动量转移近似（保留）
-
-**类型：** 整数。**默认值：** `0`。**取值：** 当前仅支持 `0`。
-
-使用当前实现的显式动量转移/实空间相位路径。非零的历史近似模式没有实现，会报错。双网格例子仍保持 0；插值由 `bse_use_fine_kgrid` 和相应输入控制。
+旧版 FHI-aims BSE 关键字 `bse_continue`、`bse_q_approx_mode`、`abs_gauge` 已于 2026-12-08 删除，写出它们会报未知选项错误；对应行为分别是无断点续算、显式动量转移路径、速度规范。
 
 #### `out_bse_ab`：BSE 矩阵输出（保留）
 
@@ -741,7 +727,6 @@ Si 赝势计算有 4 条占据价带，本例全部纳入，并选取最低 4 �
 `libbse.in` 的最后几项控制相位约定和光谱输出：
 
 ```text
-abs_gauge                  velocity
 wavefunction_gauge         first_k
 spectrum_broadening_ev      0.10
 spectrum_energy_step_ev     0.01
@@ -749,11 +734,11 @@ spectrum_energy_min_ev      0.0
 spectrum_energy_max_ev      12.0
 ```
 
-`abs_gauge velocity` 使用速度矩阵计算跃迁强度，这就是前面开启 `rpa_out_vel` 的原因。`wavefunction_gauge first_k` 与这套 ABACUS 数据的相位约定配合使用；下一例换用 FHI-aims 后会改为 `native`，两者的含义见 [5.7 节](#bse-optics)。
+跃迁强度始终由速度矩阵计算，这就是前面开启 `rpa_out_vel` 的原因。`wavefunction_gauge first_k` 与这套 ABACUS 数据的相位约定配合使用；下一例换用 FHI-aims 后会改为 `native`，两者的含义见 [5.7 节](#bse-optics)。
 
 离散激发态经过展宽后形成光谱。这里 `spectrum_broadening_ev 0.10` 是 Lorentz 半宽，单位为 eV；`spectrum_energy_step_ev 0.01` 使每个半宽内有 10 个采样间隔。上下限取 0 和 12 eV，输出包括两个端点，共 1201 个能量点。这几个参数改变的是谱线展宽和采样，不改变已经求得的激发能。12 eV 只指定输出范围，并不保证当前能带窗口足以描述整个范围内的光谱。
 
-后续 7 个例子沿用 `output_dir libbse.d`、`qp_format energy_qp`、ELPA、singlet、TDA、全部本征态，以及这一组光谱参数。输入中没有写出的选项采用第 5 节列出的默认值：本例 `bse_plasma_energy_ev` 为 0，做静态计算；`out_screening_matrices` 为 false，不输出屏蔽诊断矩阵；`bse_continue`、`bse_q_approx_mode` 和 `out_bse_ab` 分别保持 0、0 和 false。后面只展示与所讨论步骤有关的片段，完整设置仍以各例的 `libbse.in` 为准。
+后续 7 个例子沿用 `output_dir libbse.d`、`qp_format energy_qp`、ELPA、singlet、TDA、全部本征态，以及这一组光谱参数。输入中没有写出的选项采用第 5 节列出的默认值：本例 `bse_plasma_energy_ev` 为 0，做静态计算；`out_screening_matrices` 为 false，不输出屏蔽诊断矩阵；`out_bse_ab` 保持 false。后面只展示与所讨论步骤有关的片段，完整设置仍以各例的 `libbse.in` 为准。
 
 #### 6.1.5 读取激发能与振子强度
 
@@ -801,7 +786,7 @@ bash run.sh --check
 sbatch --export=ALL run.sh
 ```
 
-先查看 `control.in`。`output librpa version:1` 使 FHI-aims 导出 BSE 所需的 KS、RI 和 Coulomb 数据（2026-11-03 合并后的 FHI-aims 不再接受旧写法 `output librpa bse`，会以 "Unknown 'output librpa' subtag: bse" 退出）；动量矩阵由 `compute_momentummatrix` 输出到 `mommat.h5`。`run.sh` 将这一阶段放在 `aims_export` 目录，并自动调用 `aims_mommat_to_velocity.py`，把 HDF5 中的动量数据转换为 `aims_export/velocity_matrix`。因而后面的 `abs_gauge velocity` 仍然成立。这里需要第 2 节安装的 NumPy 和 h5py；不能仅将 `mommat.h5` 改名来代替转换。
+先查看 `control.in`。`output librpa version:1` 使 FHI-aims 导出 BSE 所需的 KS、RI 和 Coulomb 数据（2026-11-03 合并后的 FHI-aims 不再接受旧写法 `output librpa bse`，会以 "Unknown 'output librpa' subtag: bse" 退出）；动量矩阵由 `compute_momentummatrix` 输出到 `mommat.h5`。`run.sh` 将这一阶段放在 `aims_export` 目录，并自动调用 `aims_mommat_to_velocity.py`，把 HDF5 中的动量数据转换为 `aims_export/velocity_matrix`。因而后面的速度规范光学分析有可用的速度矩阵。这里需要第 2 节安装的 NumPy 和 h5py；不能仅将 `mommat.h5` 改名来代替转换。
 
 接着阅读 `libbse.in`：
 
@@ -1243,7 +1228,7 @@ python3 compare_reference.py
 | 07/08 的 QP 点数不够 | 检查 64 点 band 数据和转换步骤；只改 `bse_use_fine_kgrid` 不会生成细网格输入 |
 | 动态模型拒绝计算 | 检查 χ₀、TDA、ELPA、静态束缚态及介电谱条件，不要只增大等离子体能量绕过错误 |
 
-只调整展宽或光谱能量网格时，可在保留原结果的副本中将 `bse_solver` 改为 `spectrum`，使用相同 MPI 进程数读取已有能量和各 rank 振幅，再生成光谱。对于 05/06，还要将 `bse_plasma_energy_ev` 设为 0 以通过光谱重启的参数检查；这一步读取的是已有有效动态本征态，不会重新求静态核。`bse_continue` 不是通用重启开关。改变结构、基组、k 网格或 BSE 能带窗口时，应重新生成与之匹配的数据。
+只调整展宽或光谱能量网格时，可在保留原结果的副本中将 `bse_solver` 改为 `spectrum`，使用相同 MPI 进程数读取已有能量和各 rank 振幅，再生成光谱。对于 05/06，还要将 `bse_plasma_energy_ev` 设为 0 以通过光谱重启的参数检查；这一步读取的是已有有效动态本征态，不会重新求静态核。没有通用的矩阵构造断点续算。改变结构、基组、k 网格或 BSE 能带窗口时，应重新生成与之匹配的数据。
 
 完成这些例子后，可从对应路径的输入副本开始做参数收敛。对 FHI-aims 保留 `wavefunction_gauge native`；改变 `nvirt` 时确认 KS/QP 导出覆盖完整窗口，尤其要纳入完整的简并能带组。
 

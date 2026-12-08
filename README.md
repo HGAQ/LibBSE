@@ -108,13 +108,10 @@ nocc                    4
 nvirt                   4
 bse_solver              elpa
 bse_spin_types          singlet triplet
-bse_continue            0
 bse_tda                 both
 bse_ri_hartree          1
 bse_use_fine_kgrid      1
-bse_q_approx_mode       0
 out_bse_ab              0
-abs_gauge               velocity
 wavefunction_gauge       auto
 spectrum_broadening_ev   0.10
 spectrum_energy_step_ev  0.01
@@ -266,13 +263,6 @@ export LibBSE eigenvectors, and compute a conditional density.
   path without LibRI or ELPA and requires `bse_tda=tda`. IPA may also appear in
   a mixed list, in which case it follows the common solver path.
 
-### `bse_continue`
-
-- **Default and only supported value:** `0`.
-- `0`: start the requested kernel/eigensolver workflow normally.
-- Any nonzero integer is rejected. This legacy switch is not the spectrum
-  restart mechanism; use `bse_solver=spectrum` to reuse eigenstates.
-
 ### `bse_tda`
 
 - **Default:** `both`.
@@ -302,13 +292,6 @@ export LibBSE eigenvectors, and compute a conditional density.
   representation when the coarse and fine grids differ.
 - Other integers are rejected.
 
-### `bse_q_approx_mode`
-
-- **Default and only supported value:** `0`.
-- `0`: use the implemented explicit LibRI momentum-transfer/real-space phase
-  path without selecting another q-approximation branch.
-- Nonzero legacy modes are not implemented and are rejected.
-
 ### `out_bse_ab`
 
 - **Default and only supported value:** false.
@@ -316,12 +299,10 @@ export LibBSE eigenvectors, and compute a conditional density.
   analysis, but do not dump raw distributed A/B matrices.
 - True is currently unimplemented and is rejected instead of being ignored.
 
-### `abs_gauge`
-
-- **Default and only supported value:** `velocity`.
-- `velocity`: calculate transition dipoles and oscillator strengths from the
-  momentum/velocity matrix and KS transition gaps.
-- Length gauge and all other values are currently unsupported and rejected.
+Optics always use the velocity gauge (transition dipoles from the
+momentum/velocity matrix and KS transition gaps). The legacy keys
+`bse_continue`, `bse_q_approx_mode` and `abs_gauge` were removed on
+2026-12-08 and are now rejected as unknown options.
 
 ### `spectrum_broadening_ev`, `spectrum_energy_step_ev`,
 `spectrum_energy_min_ev`, `spectrum_energy_max_ev`

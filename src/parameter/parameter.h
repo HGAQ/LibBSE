@@ -58,16 +58,13 @@ struct InputParameters
     int nvirt = 4;
     std::string bse_solver = "elpa";
     std::vector<std::string> bse_spin_types{"singlet", "triplet"};
-    int bse_continue = 0;
     std::string bse_tda = "both";
     bool bse_ri_hartree = true;
     int bse_use_fine_kgrid = 1;
-    int bse_q_approx_mode = 0;
     bool out_bse_ab = false;
     // Disable only text eigenvector output; all states are still solved and
     // contracted for spectra. Existing spectrum-only restarts need these files.
     bool out_bse_eigenvectors = true;
-    std::string abs_gauge = "velocity";
     // k list of the velocity/momentum matrix used for optics: "coarse" = the SCF k
     // list of input_dir (interpolated to the fine BSE grid when they differ),
     // "fine" = the BSE fine k list in band_kpath_info order (used directly).

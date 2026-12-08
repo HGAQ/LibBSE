@@ -14,7 +14,6 @@ bse_spin_types             singlet
 bse_tda                    tda
 bse_ri_hartree             1
 bse_use_fine_kgrid         1
-abs_gauge                  velocity
 wavefunction_gauge         native
 spectrum_broadening_ev     0.10
 spectrum_energy_step_ev    0.01

@@ -99,13 +99,10 @@ nocc                    4
 nvirt                   4
 bse_solver              elpa
 bse_spin_types          singlet triplet
-bse_continue            0
 bse_tda                 both
 bse_ri_hartree          1
 bse_use_fine_kgrid      1
-bse_q_approx_mode       0
 out_bse_ab              0
-abs_gauge               velocity
 wavefunction_gauge       auto
 spectrum_broadening_ev   0.10
 spectrum_energy_step_ev  0.01
@@ -252,13 +249,6 @@ python3 tools/Formats/libbse_to_exciview.py RUN_DIR --v-start 4 --c-start 7 -o e
   不调用 LibRI 或 ELPA，并要求 `bse_tda=tda`。IPA 也可以出现在混合列表中，
   此时使用公共求解路径。
 
-### `bse_continue`
-
-- **默认值和当前唯一支持值：** `0`。
-- `0`：正常开始所请求的 kernel/本征值求解流程。
-- 任何非零整数都会被拒绝。该参数是保留的旧开关，并不是光谱重启方式；复用
-  本征态应设置 `bse_solver=spectrum`。
-
 ### `bse_tda`
 
 - **默认值：** `both`。
@@ -287,13 +277,6 @@ python3 tools/Formats/libbse_to_exciview.py RUN_DIR --v-start 4 --c-start 7 -o e
   分析会通过局域 AO/实空间表示变换速度算符。
 - 其他整数都会被拒绝。
 
-### `bse_q_approx_mode`
-
-- **默认值和当前唯一支持值：** `0`。
-- `0`：使用已经实现的 LibRI 显式动量转移/实空间相位路径，不选择其他
-  q 近似分支。
-- 非零的旧模式尚未实现，会被拒绝。
-
 ### `out_bse_ab`
 
 - **默认值和当前唯一支持值：** false。
@@ -301,11 +284,9 @@ python3 tools/Formats/libbse_to_exciview.py RUN_DIR --v-start 4 --c-start 7 -o e
   A/B 矩阵。
 - true 尚未实现，会被明确拒绝而不是静默忽略。
 
-### `abs_gauge`
-
-- **默认值和当前唯一支持值：** `velocity`。
-- `velocity`：利用动量/速度矩阵和 KS 跃迁能隙计算跃迁偶极矩与振子强度。
-- 长度规范及其他值目前不受支持，会被拒绝。
+光学分析始终采用速度规范（由动量/速度矩阵和 KS 跃迁能隙计算跃迁偶极矩）。
+旧关键字 `bse_continue`、`bse_q_approx_mode`、`abs_gauge` 已于 2026-12-08 删除，
+再写出会被当作未知选项拒绝。
 
 ### `spectrum_broadening_ev`、`spectrum_energy_step_ev`、
 `spectrum_energy_min_ev`、`spectrum_energy_max_ev`

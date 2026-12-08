@@ -50,7 +50,7 @@ def options_for(fixture, definition):
         'screened_dir': str(fixture / 'screening'), 'output_dir': 'libbse.d',
         'nocc': '2', 'nvirt': '2', 'bse_nstates': '-1', 'bse_solver': 'elpa',
         'bse_spin_types': 'singlet', 'bse_tda': 'tda', 'bse_ri_hartree': '1',
-        'bse_use_fine_kgrid': '0', 'abs_gauge': 'velocity',
+        'bse_use_fine_kgrid': '0',
         'wavefunction_gauge': 'native', 'chi0_coulomb_metric': 'full',
         'bse_memory_optimized': 'true', 'bse_ri_batch_blocks': '1',
         'bse_w_boundary_average': 'false', 'bse_plasma_energy_ev': '0',

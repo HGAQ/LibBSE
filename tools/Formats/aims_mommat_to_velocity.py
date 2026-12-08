@@ -130,8 +130,6 @@ def _scf_velocity_requirements(parameters: dict[str, str]) -> tuple[str, str | N
     fine_kgrid = parameters.get("bse_use_fine_kgrid", "1")
     if not re.fullmatch(r"[+-]?[0-9]+", fine_kgrid) or int(fine_kgrid) not in (0, 1):
         raise ValueError("bse_use_fine_kgrid must be 0 or 1")
-    if parameters.get("abs_gauge", "velocity").lower() != "velocity":
-        raise ValueError("LibBSE supports only abs_gauge velocity")
 
     velocity_kgrid = parameters.get("velocity_kgrid", "coarse").lower()
     if velocity_kgrid not in ("coarse", "fine"):

@@ -32,10 +32,8 @@ bse_spin_types singlet triplet rpa ipa
 bse_tda full
 bse_ri_hartree 1
 bse_use_fine_kgrid 1
-bse_q_approx_mode 0
 out_bse_ab 0
 out_bse_eigenvectors false
-abs_gauge velocity
 wavefunction_gauge native
 spectrum_broadening_ev 0.15
 spectrum_energy_step_ev 0.02
@@ -165,7 +163,7 @@ void test_invalid_or_unsupported_parameters_are_rejected()
     require(rejected("bse_plasma_energy_ev nan\n"), "nonfinite plasma energy was accepted");
     require(rejected("bse_plasma_energy_ev 15\nbse_tda tda\n"), "dynamic model accepted a W-only input");
     require(rejected("screened_format librpa_chi0\nchi0_coulomb_metric single_cut\nchi0_headwing true\n"), "head/wing accepted a cut-only dielectric metric");
-    require(rejected("abs_gauge length\n"), "length gauge was not rejected");
+    require(rejected("abs_gauge velocity\n"), "removed abs_gauge key was not rejected as unknown");
     require(rejected("bse_spin_types unsupported\n"),
             "unsupported spin type was not rejected");
     require(rejected("bse_spin_types singlet singlet\n"),

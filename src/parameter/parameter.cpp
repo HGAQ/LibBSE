@@ -229,20 +229,15 @@ void Parameter::parse(const std::string &contents, const fs::path &base_director
     if (auto value = take("bse_solver"); !value.empty()) inp.bse_solver = lower(value);
     if (auto value = take("bse_spin_types"); !value.empty())
         inp.bse_spin_types = parse_string_list(value);
-    if (auto value = take("bse_continue"); !value.empty())
-        inp.bse_continue = parse_integer("bse_continue", value);
     if (auto value = take("bse_tda"); !value.empty()) inp.bse_tda = lower(value);
     if (auto value = take("bse_ri_hartree"); !value.empty())
         inp.bse_ri_hartree = parse_boolean("bse_ri_hartree", value);
     if (auto value = take("bse_use_fine_kgrid"); !value.empty())
         inp.bse_use_fine_kgrid = parse_integer("bse_use_fine_kgrid", value);
-    if (auto value = take("bse_q_approx_mode"); !value.empty())
-        inp.bse_q_approx_mode = parse_integer("bse_q_approx_mode", value);
     if (auto value = take("out_bse_ab"); !value.empty())
         inp.out_bse_ab = parse_boolean("out_bse_ab", value);
     if (auto value = take("out_bse_eigenvectors"); !value.empty())
         inp.out_bse_eigenvectors = parse_boolean("out_bse_eigenvectors", value);
-    if (auto value = take("abs_gauge"); !value.empty()) inp.abs_gauge = lower(value);
     if (auto value = take("velocity_kgrid"); !value.empty()) inp.velocity_kgrid = lower(value);
     if (auto value = take("velocity_file"); !value.empty()) inp.velocity_file = value;
     if (auto value = take("wavefunction_gauge"); !value.empty())
@@ -302,7 +297,6 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
     for (std::string &spin_type : inp.bse_spin_types)
         spin_type = lower(trim(spin_type));
     inp.bse_tda = lower(trim(inp.bse_tda));
-    inp.abs_gauge = lower(trim(inp.abs_gauge));
     inp.velocity_kgrid = lower(trim(inp.velocity_kgrid));
     inp.velocity_file = trim(inp.velocity_file);
     inp.wavefunction_gauge = lower(trim(inp.wavefunction_gauge));
@@ -338,19 +332,13 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
         throw std::invalid_argument("effective dynamical BSE requires a singlet or triplet screened channel");
     if (inp.ipa_only() && inp.bse_tda != "tda")
         throw std::invalid_argument("IPA requires bse_tda tda");
-    if (inp.bse_continue != 0)
-        throw std::invalid_argument("this LibBSE path currently requires bse_continue 0");
     if (!inp.bse_ri_hartree && inp.requires_hartree())
         throw std::invalid_argument(
             "singlet and RPA channels require bse_ri_hartree 1 in LibBSE");
     if (inp.bse_use_fine_kgrid != 0 && inp.bse_use_fine_kgrid != 1)
         throw std::invalid_argument("bse_use_fine_kgrid must be 0 or 1");
-    if (inp.bse_q_approx_mode != 0)
-        throw std::invalid_argument("this LibBSE path currently requires bse_q_approx_mode 0");
     if (inp.out_bse_ab)
         throw std::invalid_argument("out_bse_ab is not implemented in LibBSE");
-    if (inp.abs_gauge != "velocity")
-        throw std::invalid_argument("LibBSE supports only abs_gauge velocity");
     if (inp.velocity_kgrid != "coarse" && inp.velocity_kgrid != "fine")
         throw std::invalid_argument("velocity_kgrid must be coarse or fine");
     if (inp.velocity_kgrid == "fine" && inp.bse_use_fine_kgrid != 1)
@@ -436,9 +424,7 @@ void Parameter::print(std::ostream &output) const
            << "  bse_tda: " << inp.bse_tda << '\n'
            << "  bse_ri_hartree: " << inp.bse_ri_hartree << '\n'
            << "  bse_use_fine_kgrid: " << inp.bse_use_fine_kgrid << '\n'
-           << "  bse_q_approx_mode: " << inp.bse_q_approx_mode << '\n'
            << "  out_bse_eigenvectors: " << inp.out_bse_eigenvectors << '\n'
-           << "  abs_gauge: " << inp.abs_gauge << '\n'
            << "  velocity_kgrid: " << inp.velocity_kgrid << '\n'
            << "  velocity_file: " << (inp.velocity_file.empty() ? "unused" : inp.velocity_file) << '\n'
            << "  wavefunction_gauge: " << inp.wavefunction_gauge << '\n'

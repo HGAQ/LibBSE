@@ -294,7 +294,6 @@ class MomentumConversionTests(unittest.TestCase):
             ("velocity_kgrid fine\nbse_use_fine_kgrid 0",
              "velocity_kgrid fine requires bse_use_fine_kgrid 1"),
             ("velocity_file fine_velocity", "velocity_file is only used with velocity_kgrid fine"),
-            ("abs_gauge length", "LibBSE supports only abs_gauge velocity"),
         ):
             with self.subTest(assignment=assignment):
                 config.write_text(f"input_dir aims_export\nnocc 1\nnvirt 1\n{assignment}\n")
