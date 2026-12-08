@@ -3,6 +3,7 @@
 #include "bse/elpa_solver.h"
 #include <../src/api/dataset_helper.h>
 #include <../src/math/utils_matrix_m_mpi.h>
+#include <../src/math/la_connector.h>
 #include <RI/comm/mix/Communicate_Tensors_Map_Judge.h>
 #include <algorithm>
 #include <array>
@@ -285,7 +286,7 @@ double screening_node_available_memory_gib()
 }
 
 // Coulomb matrix power with the ELPA two-stage solver. Same conventions as
-// LibRPA power_hemat_blacs_desc / power_hemat_blacs_real (pzheev / pdsyev),
+// LibRPA LaConnector::power_hemat_la / power_hemat_la_real (pzheev / pdsyev),
 // which this replaces for the chi0 screening path:
 //   V = Z * diag(lambda) * Z^H, lambda in DESCENDING order (column 0 of Z is
 //   the largest Coulomb eigenvector, needed by the Gamma head/wing step),
@@ -412,15 +413,21 @@ void sqrt_coulomb(const std::string &coulomb_eigensolver, Matz &coulomb_local,
     }
     else if (coulomb_real_gamma)
     {
-        librpa_int::power_hemat_blacs_real(coulomb_local, coulomb_descriptor,
-                                           coulomb_eigenvectors_local, coulomb_descriptor,
-                                           coulomb_n_filtered, coulomb_eigenvalues, .5, 0.);
+        // Re(V)^(1/2) with descending eigenvalues (LibRPA Gamma convention):
+        // V = Z diag(lambda) Z^H, V^(1/2) = Z diag(lambda^(1/2)) Z^H written back into coulomb_local.
+        librpa_int::LaConnector::power_hemat_la_real(
+            coulomb_local, coulomb_descriptor, coulomb_eigenvectors_local, coulomb_descriptor,
+            coulomb_n_filtered, coulomb_eigenvalues, .5, 0., false, "scalapack");
     }
     else
     {
-        librpa_int::power_hemat_blacs_desc(coulomb_local, coulomb_descriptor,
-                                           coulomb_eigenvectors_local, coulomb_descriptor,
-                                           coulomb_n_filtered, coulomb_eigenvalues, .5, 0.);
+        // V^(1/2) of the Hermitian Coulomb matrix, eigenvalues in DESCENDING order so that
+        // column 0 of coulomb_eigenvectors_local is the head channel used at Gamma.
+        librpa_int::LaConnector::power_hemat_la(
+            coulomb_local, coulomb_descriptor, coulomb_eigenvectors_local, coulomb_descriptor,
+            coulomb_n_filtered, coulomb_eigenvalues, .5, 0., false, "scalapack",
+            static_cast<std::complex<double> *>(nullptr), static_cast<std::complex<double> *>(nullptr),
+            static_cast<std::complex<double> *>(nullptr), true);
     }
 }
 } // namespace
