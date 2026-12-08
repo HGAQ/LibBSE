@@ -99,78 +99,56 @@ inline Chi0Complex chi0_transition_weight(double chi0_bra_occupation, double chi
     return chi0_occupation_difference / chi0_denominator;
 }
 
-// Cartesian length of tau_column - tau_row + cell * lattice (rows of the lattice
-// are the lattice vectors).
-inline double chi0_pair_distance(const Chi0Vector &chi0_row_position,
-                                 const Chi0Vector &chi0_column_position,
-                                 const std::array<int, 3> &chi0_cell,
-                                 const Chi0Lattice &chi0_lattice)
+// Fractional coordinates of tau_column - tau_row (rows of the lattice are the
+// lattice vectors): solves difference_cartesian = sum_a f_a * lattice[a].
+inline Chi0Vector chi0_fractional_difference(const Chi0Vector &chi0_row_position,
+                                             const Chi0Vector &chi0_column_position,
+                                             const Chi0Lattice &chi0_lattice)
 {
-    double chi0_distance_squared = 0.0;
+    Chi0Vector chi0_difference;
     for (int component = 0; component < 3; ++component)
     {
-        double chi0_difference = chi0_column_position[component] - chi0_row_position[component];
-        for (int axis = 0; axis < 3; ++axis)
-        {
-            chi0_difference += chi0_cell[axis] * chi0_lattice[axis][component];
-        }
-        chi0_distance_squared += chi0_difference * chi0_difference;
+        chi0_difference[component] =
+            chi0_column_position[component] - chi0_row_position[component];
     }
-    return std::sqrt(chi0_distance_squared);
+    // Reciprocal rows b_a = (a_b x a_c) / det, so that f_a = difference . b_a.
+    const Chi0Vector &a0 = chi0_lattice[0];
+    const Chi0Vector &a1 = chi0_lattice[1];
+    const Chi0Vector &a2 = chi0_lattice[2];
+    const Chi0Vector chi0_cross_12 = {a1[1] * a2[2] - a1[2] * a2[1], a1[2] * a2[0] - a1[0] * a2[2],
+                                      a1[0] * a2[1] - a1[1] * a2[0]};
+    const Chi0Vector chi0_cross_20 = {a2[1] * a0[2] - a2[2] * a0[1], a2[2] * a0[0] - a2[0] * a0[2],
+                                      a2[0] * a0[1] - a2[1] * a0[0]};
+    const Chi0Vector chi0_cross_01 = {a0[1] * a1[2] - a0[2] * a1[1], a0[2] * a1[0] - a0[0] * a1[2],
+                                      a0[0] * a1[1] - a0[1] * a1[0]};
+    const double chi0_cell_volume =
+        a0[0] * chi0_cross_12[0] + a0[1] * chi0_cross_12[1] + a0[2] * chi0_cross_12[2];
+    if (std::abs(chi0_cell_volume) < 1.e-14)
+    {
+        throw std::runtime_error("chi0: singular lattice");
+    }
+    Chi0Vector chi0_fractional;
+    chi0_fractional[0] = (chi0_difference[0] * chi0_cross_12[0] + chi0_difference[1] * chi0_cross_12[1]
+                          + chi0_difference[2] * chi0_cross_12[2]) / chi0_cell_volume;
+    chi0_fractional[1] = (chi0_difference[0] * chi0_cross_20[0] + chi0_difference[1] * chi0_cross_20[1]
+                          + chi0_difference[2] * chi0_cross_20[2]) / chi0_cell_volume;
+    chi0_fractional[2] = (chi0_difference[0] * chi0_cross_01[0] + chi0_difference[1] * chi0_cross_01[1]
+                          + chi0_difference[2] * chi0_cross_01[2]) / chi0_cell_volume;
+    return chi0_fractional;
 }
 
-// All periodic images cell + period * T of one BvK cell that have the smallest
-// distance between the two atoms (minimum-image convention; several images when
-// the pair sits exactly on the supercell boundary).
-inline std::vector<std::array<int, 3>> chi0_minimum_images(const Chi0Vector &chi0_row_position,
-                                                           const Chi0Vector &chi0_column_position,
-                                                           const std::array<int, 3> &chi0_cell,
-                                                           const Chi0Grid &chi0_period,
-                                                           const Chi0Lattice &chi0_lattice)
-{
-    std::vector<std::array<int, 3>> chi0_candidate_cells;
-    std::vector<double> chi0_candidate_distances;
-    double chi0_minimum_distance = -1.0;
-    for (int tx = -2; tx <= 2; ++tx)
-    {
-        for (int ty = -2; ty <= 2; ++ty)
-        {
-            for (int tz = -2; tz <= 2; ++tz)
-            {
-                std::array<int, 3> chi0_image_cell;
-                chi0_image_cell[0] = chi0_cell[0] + tx * chi0_period[0];
-                chi0_image_cell[1] = chi0_cell[1] + ty * chi0_period[1];
-                chi0_image_cell[2] = chi0_cell[2] + tz * chi0_period[2];
-                const double chi0_image_distance = chi0_pair_distance(
-                    chi0_row_position, chi0_column_position, chi0_image_cell, chi0_lattice);
-                chi0_candidate_cells.push_back(chi0_image_cell);
-                chi0_candidate_distances.push_back(chi0_image_distance);
-                if (chi0_minimum_distance < 0.0 || chi0_image_distance < chi0_minimum_distance)
-                {
-                    chi0_minimum_distance = chi0_image_distance;
-                }
-            }
-        }
-    }
-    const double chi0_distance_tolerance = 1.e-6 * (1.0 + chi0_minimum_distance);
-    std::vector<std::array<int, 3>> chi0_nearest_cells;
-    for (std::size_t candidate = 0; candidate < chi0_candidate_cells.size(); ++candidate)
-    {
-        if (chi0_candidate_distances[candidate] <= chi0_minimum_distance + chi0_distance_tolerance)
-        {
-            chi0_nearest_cells.push_back(chi0_candidate_cells[candidate]);
-        }
-    }
-    return chi0_nearest_cells;
-}
-
-// Fourier interpolation kernel of one atom pair from the chi0 grid to one target q:
+// Interpolation kernel of one atom pair from the chi0 grid to one target q:
 //   chi0_IJ(q_target) = sum_{q_source} K_IJ(q_target, q_source) * chi0_IJ(q_source)
-//   K_IJ(q_target, q_source) = (1/N_source) * sum_R P_IJ(q_target, R) * exp(-2*pi*i*q_source.R)
-//   P_IJ(q_target, R) = average over the minimum images R' of R of exp(+2*pi*i*q_target.R')
-// This is chi0(R) = (1/N) sum_q exp(-2*pi*i*q.R) chi0(q) followed by
-// chi0(q') = sum_R exp(+2*pi*i*q'.R) chi0(R), with R taken as the minimum image
-// of the atom pair. For a target on the source grid the kernel is a Kronecker delta.
+//   K_IJ(q_target, q_source) = sum_{corners c -> q_source} w_c
+//                              * exp(-2*pi*i*(q_target - q_c).(tau_J - tau_I))
+// The corners q_c are the 8 chi0-grid points around q_target (not folded into the
+// first cell) and w_c >= 0 are the multilinear weights, sum_c w_c = 1. The phase
+// interpolates the smooth atom-centred form exp(+2*pi*i*q.(tau_J - tau_I)) * chi0_IJ(q).
+// Every term is a unitary congruence D chi0(q_c) D^H with a non-negative weight, so
+// the interpolated chi0 stays Hermitian negative semidefinite and the dielectric
+// matrix 1 - sqrt(V) chi0 sqrt(V) stays positive definite. (A Fourier interpolation
+// with atom-pair minimum images does not have this property.) For a target on the
+// source grid the kernel is a Kronecker delta.
 inline std::vector<Chi0Complex> chi0_interpolation_kernel(
     const Chi0Vector &chi0_row_position, const Chi0Vector &chi0_column_position,
     const Chi0Lattice &chi0_lattice, const Chi0Grid &chi0_source_grid,
@@ -178,42 +156,62 @@ inline std::vector<Chi0Complex> chi0_interpolation_kernel(
 {
     const std::size_t chi0_source_count = chi0_source_q_points.size();
     std::vector<Chi0Complex> chi0_kernel(chi0_source_count, Chi0Complex(0.0, 0.0));
-    for (int rx = 0; rx < chi0_source_grid[0]; ++rx)
+    const Chi0Vector chi0_pair_fractional =
+        chi0_fractional_difference(chi0_row_position, chi0_column_position, chi0_lattice);
+
+    // Lower grid index and the linear weight of the upper neighbour on every axis.
+    std::array<int, 3> chi0_lower_index{};
+    std::array<double, 3> chi0_upper_weight{};
+    for (int axis = 0; axis < 3; ++axis)
     {
-        for (int ry = 0; ry < chi0_source_grid[1]; ++ry)
+        const double chi0_grid_coordinate = chi0_target_q_point[axis] * chi0_source_grid[axis];
+        chi0_lower_index[axis] = static_cast<int>(std::floor(chi0_grid_coordinate + 1.e-9));
+        chi0_upper_weight[axis] = chi0_grid_coordinate - chi0_lower_index[axis];
+        if (chi0_upper_weight[axis] < 1.e-9)
         {
-            for (int rz = 0; rz < chi0_source_grid[2]; ++rz)
-            {
-                const std::array<int, 3> chi0_cell = {rx, ry, rz};
-                const auto chi0_image_cells =
-                    chi0_minimum_images(chi0_row_position, chi0_column_position, chi0_cell,
-                                        chi0_source_grid, chi0_lattice);
-                // P_IJ(q_target, R): averaged phase of the degenerate minimum images.
-                Chi0Complex chi0_target_phase(0.0, 0.0);
-                for (const auto &chi0_image_cell : chi0_image_cells)
-                {
-                    const double chi0_target_angle =
-                        chi0_two_pi * (chi0_target_q_point[0] * chi0_image_cell[0] +
-                                       chi0_target_q_point[1] * chi0_image_cell[1] +
-                                       chi0_target_q_point[2] * chi0_image_cell[2]);
-                    chi0_target_phase += std::polar(1.0, chi0_target_angle);
-                }
-                chi0_target_phase /= static_cast<double>(chi0_image_cells.size());
-                for (std::size_t source = 0; source < chi0_source_count; ++source)
-                {
-                    // exp(-2*pi*i*q_source.R): any image gives the same value on the source grid.
-                    const double chi0_source_angle =
-                        -chi0_two_pi * (chi0_source_q_points[source][0] * chi0_cell[0] +
-                                        chi0_source_q_points[source][1] * chi0_cell[1] +
-                                        chi0_source_q_points[source][2] * chi0_cell[2]);
-                    chi0_kernel[source] += chi0_target_phase * std::polar(1.0, chi0_source_angle);
-                }
-            }
+            chi0_upper_weight[axis] = 0.0;
         }
     }
-    for (std::size_t source = 0; source < chi0_source_count; ++source)
+
+    for (int cx = 0; cx < 2; ++cx)
     {
-        chi0_kernel[source] /= static_cast<double>(chi0_source_count);
+        for (int cy = 0; cy < 2; ++cy)
+        {
+            for (int cz = 0; cz < 2; ++cz)
+            {
+                const std::array<int, 3> chi0_corner = {cx, cy, cz};
+                double chi0_corner_weight = 1.0;
+                double chi0_phase_angle = 0.0;
+                std::size_t chi0_source_index = 0;
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    // Multilinear weight: t for the upper corner, 1 - t for the lower one.
+                    chi0_corner_weight *= chi0_corner[axis] == 1 ? chi0_upper_weight[axis]
+                                                                 : 1.0 - chi0_upper_weight[axis];
+                    const int chi0_corner_index = chi0_lower_index[axis] + chi0_corner[axis];
+                    const double chi0_corner_q =
+                        static_cast<double>(chi0_corner_index) / chi0_source_grid[axis];
+                    // -2*pi*(q_target - q_c).(tau_J - tau_I) in fractional coordinates
+                    chi0_phase_angle -= chi0_two_pi * (chi0_target_q_point[axis] - chi0_corner_q)
+                                        * chi0_pair_fractional[axis];
+                    // chi0 is periodic in q: fold the corner onto the stored grid
+                    // (x slowest, z fastest, as chi0_uniform_q_points).
+                    int chi0_folded_index = chi0_corner_index % chi0_source_grid[axis];
+                    if (chi0_folded_index < 0)
+                    {
+                        chi0_folded_index += chi0_source_grid[axis];
+                    }
+                    chi0_source_index = chi0_source_index * chi0_source_grid[axis]
+                                        + static_cast<std::size_t>(chi0_folded_index);
+                }
+                if (chi0_corner_weight == 0.0)
+                {
+                    continue;
+                }
+                chi0_kernel[chi0_source_index] +=
+                    chi0_corner_weight * std::polar(1.0, chi0_phase_angle);
+            }
+        }
     }
     return chi0_kernel;
 }

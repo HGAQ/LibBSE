@@ -754,8 +754,8 @@ Matz build_chi0_q(const Chi0Workspace &chi0_workspace, const std::array<int, 3> 
     return chi0_q;
 }
 
-// chi0 on one W-grid q point from chi0 on the chi0 coarse grid (Fourier
-// interpolation per atom pair with minimum-image cells, see chi0_interpolation_kernel).
+// chi0 on one W-grid q point from chi0 on the chi0 coarse grid (multilinear in q
+// with atom-centred phases per atom pair, see chi0_interpolation_kernel).
 Matz interpolate_chi0_q(const librpa_int::Dataset &dataset, const Chi0Grid &chi0_source_grid,
                         const std::vector<Chi0Vector> &chi0_source_q_points,
                         const std::vector<Matz> &chi0_source_matrices,
@@ -880,7 +880,7 @@ TensorMap<Complex> build_libbse_chi0_screened_interaction(
                   << ' ' << chi0_source_grid[2] << '\n'
                   << "  W coarse grid:     " << chi0_w_grid[0] << ' ' << chi0_w_grid[1] << ' '
                   << chi0_w_grid[2]
-                  << (chi0_same_grids ? "" : " (chi0 Fourier-interpolated to this grid)") << '\n'
+                  << (chi0_same_grids ? "" : " (chi0 interpolated to this grid)") << '\n'
                   << "  states in chi0:    " << chi0_band_data.state_count << " (occupied up to "
                   << chi0_workspace.occupied_state_end << ", unoccupied from "
                   << chi0_workspace.first_unfilled_state + 1 << ")\n"

@@ -1,9 +1,11 @@
 // Formula checks of the built-in chi0 path (screened_format libbse_chi0) that
 // need no producer files: grid relations, transition weights and the
-// minimum-image Fourier interpolation of chi0 between coarse q grids.
+// definiteness-preserving interpolation of chi0 between coarse q grids.
 #include "io/libbse_chi0_kernels.h"
 
+#include <array>
 #include <cmath>
+#include <complex>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -69,21 +71,68 @@ void test_transition_weight()
     require(test_threw, "zero static denominator with different occupations must be rejected");
 }
 
-void test_minimum_images()
+void test_fractional_difference()
 {
-    // Simple cubic cell, two atoms; period 2: cell 1 and cell -1 of the same atom tie.
-    const libbse::Chi0Lattice test_lattice = {{{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}}};
-    const libbse::Chi0Vector test_origin_atom = {0.0, 0.0, 0.0};
-    const libbse::Chi0Vector test_shifted_atom = {0.3, 0.0, 0.0};
-    const auto test_tied_images = libbse::chi0_minimum_images(
-        test_origin_atom, test_origin_atom, {1, 0, 0}, libbse::Chi0Grid{2, 1, 1}, test_lattice);
-    // Period 1 along y and z makes every y/z image distinct in distance, so only x ties.
-    require(test_tied_images.size() == 2, "x = +1 and x = -1 must tie for the same atom");
-    // For the shifted column atom the image at -1 (distance 0.7) beats +1 (1.3).
-    const auto test_unique_images = libbse::chi0_minimum_images(
-        test_origin_atom, test_shifted_atom, {1, 0, 0}, libbse::Chi0Grid{2, 1, 1}, test_lattice);
-    require(test_unique_images.size() == 1 && test_unique_images[0][0] == -1,
-            "minimum image of the shifted atom pair");
+    // fcc lattice rows; tau_J - tau_I = 0.25 * (a0 + a1 + a2) must give (1/4, 1/4, 1/4).
+    const libbse::Chi0Lattice test_lattice = {{{0.0, 2.7, 2.7}, {2.7, 0.0, 2.7}, {2.7, 2.7, 0.0}}};
+    const libbse::Chi0Vector test_row_atom = {0.1, -0.2, 0.3};
+    const libbse::Chi0Vector test_column_atom = {0.1 + 1.35, -0.2 + 1.35, 0.3 + 1.35};
+    const auto test_fractional =
+        libbse::chi0_fractional_difference(test_row_atom, test_column_atom, test_lattice);
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        require(std::abs(test_fractional[axis] - 0.25) < 1.e-13, "fractional pair difference");
+    }
+}
+
+// The interpolated chi0 must stay negative semidefinite: two atoms with one
+// auxiliary function each, rank-one chi0(q_s) = -u_s u_s^H on a 2x2x2 grid.
+void test_interpolation_keeps_negative_semidefinite()
+{
+    const libbse::Chi0Lattice test_lattice = {{{0.0, 2.7, 2.7}, {2.7, 0.0, 2.7}, {2.7, 2.7, 0.0}}};
+    const std::array<libbse::Chi0Vector, 2> test_atoms = {
+        {{0.0, 0.0, 0.0}, {1.35, 1.35, 1.35}}};
+    const libbse::Chi0Grid test_source_grid = {2, 2, 2};
+    const auto test_source_q_points = libbse::chi0_uniform_q_points(test_source_grid);
+    const libbse::Chi0Vector test_target_q = {0.25, 0.75, 0.6};
+    libbse::Chi0Complex test_chi0_target[2][2] = {};
+    for (int row_atom = 0; row_atom < 2; ++row_atom)
+    {
+        for (int column_atom = 0; column_atom < 2; ++column_atom)
+        {
+            const auto test_kernel = libbse::chi0_interpolation_kernel(
+                test_atoms[row_atom], test_atoms[column_atom], test_lattice, test_source_grid,
+                test_source_q_points, test_target_q);
+            for (std::size_t source = 0; source < test_source_q_points.size(); ++source)
+            {
+                // u_s = (1, exp(i * (0.7 * s + 0.3))): strongly q-dependent relative phase.
+                const libbse::Chi0Complex test_vector[2] = {
+                    libbse::Chi0Complex(1.0, 0.0), std::polar(1.0 + 0.1 * source, 0.7 * source + 0.3)};
+                const libbse::Chi0Complex test_chi0_source =
+                    -test_vector[row_atom] * std::conj(test_vector[column_atom]);
+                test_chi0_target[row_atom][column_atom] += test_kernel[source] * test_chi0_source;
+            }
+        }
+    }
+    require(std::abs(test_chi0_target[0][1] - std::conj(test_chi0_target[1][0])) < 1.e-12,
+            "interpolated chi0 must be Hermitian");
+    // A Hermitian 2x2 matrix is negative semidefinite iff trace <= 0 and det >= 0.
+    const double test_trace = test_chi0_target[0][0].real() + test_chi0_target[1][1].real();
+    const double test_determinant =
+        (test_chi0_target[0][0] * test_chi0_target[1][1]
+         - test_chi0_target[0][1] * test_chi0_target[1][0]).real();
+    require(test_trace < 0.0 && test_determinant > -1.e-12,
+            "interpolated chi0 must stay negative semidefinite");
+
+    // Same-atom weights are plain multilinear weights: real, non-negative, sum 1.
+    const auto test_diagonal_kernel = libbse::chi0_interpolation_kernel(
+        test_atoms[0], test_atoms[0], test_lattice, test_source_grid, test_source_q_points,
+        test_target_q);
+    for (const auto &test_weight : test_diagonal_kernel)
+    {
+        require(std::abs(test_weight.imag()) < 1.e-14 && test_weight.real() > -1.e-14,
+                "same-atom interpolation weights must be real and non-negative");
+    }
 }
 
 void test_interpolation_kernel()
@@ -144,7 +193,8 @@ int main()
     {
         test_grid_relations();
         test_transition_weight();
-        test_minimum_images();
+        test_fractional_difference();
+        test_interpolation_keeps_negative_semidefinite();
         test_interpolation_kernel();
     }
     catch (const std::exception &error)

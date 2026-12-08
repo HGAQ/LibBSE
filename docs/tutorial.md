@@ -490,7 +490,10 @@ head 是长波极限的奇异通道，wing 是它与其余通道的耦合。在 
 1. χ₀(q, iω)：在 chi0_coarse_grid 的每个 q 上对 SCF 网格的 k 和能带求和
    M^μ_nm(k,q) = <ψ_n(k) | P_μ(q) | ψ_m(k+q)>              （RI 系数 C 展开）
    χ₀_μν(q,iω) = Σ_k Σ_nm (f_n(k) − f_m(k+q)) / (ε_n(k) − ε_m(k+q) + iω) · M^μ_nm conj(M^ν_nm)
-2. 若 w_coarse_grid 与 chi0_coarse_grid 不同：χ₀(q) → χ₀(R) → χ₀(q_W)（最小像 Fourier 插值）
+2. 若 w_coarse_grid 与 chi0_coarse_grid 不同：把 χ₀ 插值到 q_W
+   χ₀_IJ(q_W) = Σ_c w_c · exp(−2πi (q_W − q_c)·(τ_J − τ_I)) · χ₀_IJ(q_c)
+   q_c 为 q_W 周围 8 个 χ₀ 网格点，w_c ≥ 0 为三线性权重（Σ w_c = 1）；
+   每一项都是带非负权重的幺正合同变换，因此插值后的 χ₀ 仍为负半定，ε 仍正定可逆
 3. 每个 q_W：ε = I − sqrt(V_full) χ₀ sqrt(V_full)，W = sqrt(V_cut) ε⁻¹ sqrt(V_cut)，Gamma 点用解析 head/wing
 4. W(q_W) → W(R)（周期为 w_coarse_grid 的 BvK 超胞）→ 插值到 BSE 的密 k 网格（与其他格式相同）
 ```
@@ -512,12 +515,23 @@ head 是长波极限的奇异通道，wing 是它与其余通道的耦合。在 
 | `chi0_energy_source` | `ks`（默认）或 `qp` | 分母用 KS 本征值（与 FHI-aims 一致），或在 QP 数据覆盖的能带内用 QP 能量、窗口外按边缘刚性平移；`qp` 要求 QP 数据包含全部 SCF k 点 |
 | `chi0_nstates` | 正整数或 `-1`（默认，全部态） | χ₀ 求和使用的最低 KS 态数 |
 
-示例（SCF 4×4×4，χ₀ 在 2×2×2 上计算，W 在 4×4×4 上求逆，再插值到密网格）：
+网格选择建议（Si，SCF 与 BSE 均为 4×4×4，4v3c，singlet TDA，对比 χ₀ = W = 4×4×4 的结果；数据见 `LibBSE/25_libbse_chi0_builder/RESULTS.txt`）：
+
+| `chi0_coarse_grid` | `w_coarse_grid` | 最低激子偏差 | 全谱最大偏差 | 说明 |
+| --- | --- | --- | --- | --- |
+| 2 2 2 | 2 2 2 | −0.16 meV | 79 meV | 推荐：两个网格一起变粗，由 W(R) 插值生成密网格 |
+| 4 4 4 | 2 2 2 | 与上一行完全相同 | 同上 | W 网格是 χ₀ 网格的子集时直接取样，无插值误差 |
+| 2 2 2 | 4 4 4 | +121 meV | 484 meV | 不推荐：χ₀ 的 head 随 q² 变化而 V 随 1/q² 发散，线性插值 χ₀ 误差大 |
+| 1 1 1 | 4 4 4 | +140 meV | 588 meV | 仅 Γ 点 χ₀ |
+
+因此通常令 `w_coarse_grid` 等于（或粗于）`chi0_coarse_grid`；`w_coarse_grid` 比 `chi0_coarse_grid` 密只适合做对照。
+
+示例（SCF 4×4×4，χ₀ 和 W 都在 2×2×2 上计算，再插值到 BSE 网格）：
 
 ```text
 screened_format            libbse_chi0
 chi0_coarse_grid           2 2 2
-w_coarse_grid              4 4 4
+w_coarse_grid              2 2 2
 chi0_coulomb_metric        full
 chi0_headwing              true
 ```

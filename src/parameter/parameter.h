@@ -46,7 +46,8 @@ struct InputParameters
     // screened_format libbse_chi0: chi0 is built inside LibBSE from the SCF-grid
     // KS states and RI coefficients. Both coarse grids must divide the SCF k grid;
     // 0 0 0 selects the SCF grid for chi0 and the chi0 grid for W. When they differ,
-    // chi0 is Fourier-interpolated from its grid to the W grid before screening.
+    // chi0 is interpolated (multilinear in q, atom-centred phases) to the W grid
+    // before screening.
     std::array<int, 3> chi0_coarse_grid{0, 0, 0};
     std::array<int, 3> w_coarse_grid{0, 0, 0};
     // Imaginary frequency of the built chi0 in Hartree; 0 is the static BSE screening.
