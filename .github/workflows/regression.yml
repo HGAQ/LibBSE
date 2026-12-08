@@ -26,7 +26,7 @@ jobs:
         run: |
           git init ci-deps/LibRPA
           git -C ci-deps/LibRPA remote add origin https://github.com/HGAQ/LibRPA_LibBSE.git
-          git -C ci-deps/LibRPA fetch --depth 1 origin 7551e28df26175167eb2415e5dbbaf5bec7d1ce6
+          git -C ci-deps/LibRPA fetch --depth 1 origin 421a78b5d80b3f48e14f016a3a7a2e06cd59f6d1
           git -C ci-deps/LibRPA checkout --detach FETCH_HEAD
       - name: Install build dependencies
         run: |
