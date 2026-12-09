@@ -43,7 +43,7 @@
   header { display: flex; justify-content: space-between; align-items: baseline; }
   .katex { font-size: 1.02em; }
 
-  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
+  .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
   .step { border: 2px solid var(--line); border-radius: 10px; padding: 10px 14px; cursor: pointer; background: var(--panel); font-weight: 600; }
   .step.active { border-color: var(--accent); color: var(--accent); }
 
@@ -136,6 +136,14 @@
     </div>
   </fieldset>
 
+  <fieldset>
+    <legend>4. Post-processing</legend>
+    <div class="choice" data-group="post">
+      <label data-v="none"><input type="radio" name="post" value="none" checked>None</label>
+      <label data-v="exciview"><input type="radio" name="post" value="exciview">ExciView exciton analysis</label>
+    </div>
+  </fieldset>
+
   <div class="example" id="example"></div>
 </aside>
 
@@ -144,6 +152,7 @@
     <div class="step active" data-stage="dft">1. DFT</div>
     <div class="step" data-stage="gw">2. GW</div>
     <div class="step" data-stage="bse">3. BSE</div>
+    <div class="step" data-stage="post">4. Post-processing</div>
   </div>
 
   <section class="stage show panel" id="stage-dft">
@@ -161,7 +170,13 @@
   <section class="stage panel" id="stage-bse">
     <h2>Step 3: BSE excitations and spectrum</h2>
     <div id="bse-body"></div>
-    <div class="nav"><button data-go="gw">← GW</button><span></span></div>
+    <div class="nav"><button data-go="gw">← GW</button><button class="primary" data-go="post">Next: Post-processing →</button></div>
+  </section>
+
+  <section class="stage panel" id="stage-post">
+    <h2>Step 4: post-processing</h2>
+    <div id="post-body"></div>
+    <div class="nav"><button data-go="bse">← BSE</button><span></span></div>
   </section>
 
 </main>
@@ -169,7 +184,7 @@
 
 <script>
 (function () {
-  var guide_state = { dft: "aims", grid: "single", vel: "coarse", gw: "librpa_wc", spin: ["singlet"], tda: "tda", dyn: "static" };
+  var guide_state = { dft: "aims", grid: "single", vel: "coarse", gw: "librpa_wc", spin: ["singlet"], tda: "tda", dyn: "static", post: "none" };
 
   function esc(text) {
     return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -202,6 +217,7 @@
     guide_state.dft = document.querySelector('input[name=dft]:checked').value;
     guide_state.grid = document.querySelector('input[name=grid]:checked').value;
     guide_state.vel = document.querySelector('input[name=vel]:checked').value;
+    guide_state.post = document.querySelector('input[name=post]:checked').value;
     guide_state.gw = document.querySelector('input[name=gw]:checked').value;
     guide_state.spin = Array.prototype.map.call(document.querySelectorAll('input[name=spin]:checked'), function (el) { return el.value; });
     guide_state.tda = document.querySelector('input[name=tda]:checked').value;
@@ -268,6 +284,9 @@
 "k_grid                  " + (fine ? "3 3 3           # coarse grid: RI and W" : "2 2 2           # SCF grid = BSE grid") + "\n" +
 "output librpa version:1                 # interface export\n" +
 "compute_momentummatrix  0 100 0         # mommat.h5\n" +
+(guide_state.post === "exciview" ?
+"# orbital cubes for ExciView: paste cube_cond_snippet.in here\n" +
+"# (written by: exciview-conditional prepare --geometry geometry.in --kmesh 2 2 2 --nv 4 --nc 3 --v-start 11 --c-start 15)\n" : "") +
 (fine ?
 "# fine 4x4x4 grid as band segments (generate_band.py -> bands_444.in, 16 lines)\n" +
 "output band 0.00 0.00 0.00  0.00 0.00 0.75  4\n" +
@@ -501,6 +520,7 @@
     lines.push("bse_spin_types             " + s.spin.join(" "));
     lines.push("bse_tda                    " + s.tda + cm("default is both"));
     lines.push("bse_ri_hartree             1");
+    if (s.post === "exciview") lines.push("out_bse_eigenvectors       true" + cm("default; ExciView reads the amplitude files"));
     if (chi0_route) {
       lines.push("");
       lines.push("# chi0 -> W");
@@ -603,6 +623,69 @@
     return html;
   }
 
+  // ---------------- Step 4 ----------------
+  function postHtml() {
+    var s = guide_state;
+    var html = "";
+    if (s.post === "none") {
+      html += '<p>No post-processing selected. The spectrum and oscillator strengths from step 3 are the final result. Select "ExciView exciton analysis" in the sidebar for k-point/band weights and real-space exciton densities.</p>';
+      return html;
+    }
+    var v_start = s.dft === "aims" ? 11 : 1;
+    var c_start = s.dft === "aims" ? 15 : 5;
+    var band_flags = "--v-start " + v_start + " --c-start " + c_start;
+    html += '<p>ExciView (bundled in <code>tools/ExciView/</code>) reads the amplitude files of step 3 and gives k-point and band weights, dominant transitions and, with FHI-aims orbital cubes, the real-space conditional density '
+      + '\\(\\rho_{\\mathrm{e}}(\\mathbf r\\,|\\,\\mathbf r_{\\mathrm h}) = \\big|\\sum_{vc\\mathbf k} A^{S}_{vc\\mathbf k}\\,\\psi_{c\\mathbf k}(\\mathbf r)\\,\\psi^{*}_{v\\mathbf k}(\\mathbf r_{\\mathrm h})\\big|^{2}\\).</p>';
+
+    html += '<h3>Required input files</h3>';
+    var post_inputs = [
+      ["libbse.d/Excitation_Amplitude_*", "Amplitudes from step 3 (<code>out_bse_eigenvectors true</code>)"],
+      ["libbse.d/Excitation_Energy_*, oscillator_strength_*", "Energies and dipoles from step 3"],
+      ["libbse.in", "ExciView derives the band window and <code>output_dir</code> from it"]
+    ];
+    if (s.dft === "aims") post_inputs.push(["aims_export/*.cube", "Bloch orbitals on a real-space grid, requested through <code>cube_cond_snippet.in</code> in the step-1 <code>control.in</code>"]);
+    html += fileTable(post_inputs);
+
+    var checks = [];
+    if (s.grid === "fine") checks.push('<div class="err">The conditional density needs the amplitudes on the SCF mesh: set the k-grid to "Same as SCF" (<code>bse_use_fine_kgrid 0</code>). Weights and reports still work on the fine grid.</div>');
+    if (s.dft === "abacus") checks.push('<div class="warn">ABACUS has no orbital-cube export, so only the k-point/band weights and transition reports are available; the conditional density needs the FHI-aims route.</div>');
+    if (s.dft === "aims") checks.push('<div class="note"><code>wavefunction_gauge native</code> (already set for aims) keeps the amplitudes in the same phase convention as the cubes. <code>first_k</code> would break the coherent sum.</div>');
+    html += checks.join("");
+
+    html += '<h3>1. Convert the run</h3>';
+    html += codeblock(
+"python -m pip install tools/ExciView                      # once; NumPy only\n" +
+"python3 tools/Formats/libbse_to_exciview.py . " + band_flags + " \\\n" +
+"    --spin " + s.spin[0] + " --bse-mode " + (s.tda === "full" ? "full" : "tda") + " -o excitons.npz\n" +
+"exciview-report excitons.npz 0 state-0 --retained-mass 0.99   # k/band weights of state 0", "code-post-convert");
+    html += '<p>Band indices are one based: <code>--v-start</code> is the first retained valence band, <code>--c-start</code> the first conduction band'
+      + (s.dft === "aims" ? ' (all-electron Si: valence 11–14, conduction from 15).' : ' (pseudopotential Si: valence 1–4, conduction from 5).') + '</p>';
+
+    if (s.dft === "aims") {
+      html += '<h3>2. Conditional density</h3>';
+      html += codeblock(
+"exciview-conditional validate . --orbitals aims_export --producer libbse --json\n" +
+"exciview-conditional run --source . --orbitals aims_export \\\n" +
+"    --states 0 1 2 --spin " + s.spin[0] + " --bse-mode " + (s.tda === "full" ? "full" : "tda") + " " + band_flags + " \\\n" +
+"    --fix hole --atom 1 --offset 0.25 0 0 \\\n" +
+"    --output-prefix conditional --write-cube --crop-cells 2 2 2", "code-post-cond");
+      html += '<p><code>--states</code> sums degenerate excitons incoherently; <code>--fix hole</code> writes the electron density for a hole at atom 1 + offset (Å), <code>--fix electron</code> the reverse; <code>--position x y z</code> gives an absolute position instead. Output: NPZ/JSON in Å⁻³ on the Born–von Kármán cell, plus a cube cropped to 2×2×2 cells.</p>';
+    }
+
+    html += '<h3>Output files</h3>';
+    var post_outputs = [
+      ["excitons.npz", "Energies, amplitudes and dipoles of the selected channel in one file"],
+      ["state-0.json, state-0.npz", "k-point and band marginals, dominant transitions"]
+    ];
+    if (s.dft === "aims") {
+      post_outputs.push(["conditional.npz, conditional.json", "Conditional density and its summary (RMS electron–hole distance, enclosed-probability radius)"]);
+      post_outputs.push(["conditional.cube", "Cropped density for visualization (bohr⁻³)"]);
+    }
+    html += fileTable(post_outputs);
+    html += '<p>Flags and settings: <a href="manual.html#exciview">manual, ExciView section</a>; full aims walkthrough with control files: <a href="' + EXAMPLES_URL + '09_libbse_exciview_analysis" target="_blank" rel="noopener">examples/09_libbse_exciview_analysis</a>.</p>';
+    return html;
+  }
+
   var EXAMPLES_URL = "https://github.com/HGAQ/LibBSE/tree/main/examples/";
 
   // closest shipped example for the current choices: {name, exact}
@@ -634,6 +717,7 @@
     document.getElementById("dft-body").innerHTML = dftHtml();
     document.getElementById("gw-body").innerHTML = gwHtml();
     document.getElementById("bse-body").innerHTML = bseHtml();
+    document.getElementById("post-body").innerHTML = postHtml();
     document.getElementById("example").innerHTML = exampleHtml();
     if (window.renderMathInElement) {
       renderMathInElement(document.querySelector("main"), {
@@ -675,13 +759,13 @@
   });
   window.addEventListener("hashchange", function () {
     var stage = location.hash.replace("#", "");
-    if (stage === "dft" || stage === "gw" || stage === "bse") showStage(stage);
+    if (stage === "dft" || stage === "gw" || stage === "bse" || stage === "post") showStage(stage);
   });
 
   render();
   window.addEventListener("load", render);   // KaTeX loads deferred; typeset once it is there
   var initial = location.hash.replace("#", "");
-  showStage(initial === "gw" || initial === "bse" ? initial : "dft");
+  showStage(initial === "gw" || initial === "bse" || initial === "post" ? initial : "dft");
 })();
 </script>
 </body>
