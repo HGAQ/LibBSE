@@ -508,7 +508,7 @@
       ] : [
         ["energy_qp", "QP energies (Hartree)"],
         ["periodic_gw_chi0_q_*_rank_*.dat", "χ₀(q)"],
-        ["aims_symmetry_chi0.dat", "Only with <code>periodic_gw_optimize_kgrid_symmetry all</code>: maps every q to its representative q and its Δ file"],
+        ["aims_symmetry_all.dat", "Only with <code>periodic_gw_optimize_kgrid_symmetry all</code>: maps every q to its representative q and its Δ file"],
         ["aims_delta_q_*.dat", "Only with <code>periodic_gw_optimize_kgrid_symmetry all</code>: Δ(q), the auxiliary-basis rotation; LibBSE rebuilds χ₀(q) = Δ(q) χ₀(q<sub>rep</sub>) Δ(q)<sup>†</sup> (χ₀<sup>*</sup> in place of χ₀ when the map includes time reversal)"]
       ]);
       html += '<div class="note">The template uses <code>inverse</code>, which needs no manifest or Δ files. With <code>all</code>, aims writes W/χ₀ only at the representative q; put the manifest and every <code>aims_delta_q_*.dat</code> from the same run in <code>screened_dir</code>. The aims executable must contain the Δ exporter (FHI-aims <code>libBSE_develop</code>, commit <code>ad4645ea2</code> or later).</div>';
