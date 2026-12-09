@@ -138,10 +138,15 @@
 
   <fieldset>
     <legend>4. Post-processing</legend>
+    <div class="lbl">Tick any number</div>
     <div class="choice" data-group="post">
-      <label data-v="none"><input type="radio" name="post" value="none" checked>None</label>
-      <label data-v="exciview"><input type="radio" name="post" value="exciview">ExciView exciton analysis</label>
+      <label data-v="spectrum"><input type="checkbox" name="post" value="spectrum">Re-plot spectrum</label>
+      <label data-v="report"><input type="checkbox" name="post" value="report">k-point / band weights</label>
+      <label data-v="mulliken"><input type="checkbox" name="post" value="mulliken">Atom / orbital character</label>
+      <label data-v="average"><input type="checkbox" name="post" value="average">Average e/h density</label>
+      <label data-v="conditional"><input type="checkbox" name="post" value="conditional">Electron around fixed hole</label>
     </div>
+    <div class="lbl" id="post-why"></div>
   </fieldset>
 
   <div class="example" id="example"></div>
@@ -184,7 +189,7 @@
 
 <script>
 (function () {
-  var guide_state = { dft: "aims", grid: "single", vel: "coarse", gw: "librpa_wc", spin: ["singlet"], tda: "tda", dyn: "static", post: "none" };
+  var guide_state = { dft: "aims", grid: "single", vel: "coarse", gw: "librpa_wc", spin: ["singlet"], tda: "tda", dyn: "static", post: [] };
 
   function esc(text) {
     return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -217,7 +222,7 @@
     guide_state.dft = document.querySelector('input[name=dft]:checked').value;
     guide_state.grid = document.querySelector('input[name=grid]:checked').value;
     guide_state.vel = document.querySelector('input[name=vel]:checked').value;
-    guide_state.post = document.querySelector('input[name=post]:checked').value;
+    guide_state.post = Array.prototype.map.call(document.querySelectorAll('input[name=post]:checked'), function (el) { return el.value; });
     guide_state.gw = document.querySelector('input[name=gw]:checked').value;
     guide_state.spin = Array.prototype.map.call(document.querySelectorAll('input[name=spin]:checked'), function (el) { return el.value; });
     guide_state.tda = document.querySelector('input[name=tda]:checked').value;
@@ -246,6 +251,28 @@
     setDisabled("tda", "full", only_ipa);
     setDisabled("tda", "both", only_ipa);
     if (only_ipa && guide_state.tda !== "tda") select("tda", "tda");
+    readChoices();
+    // post-processing options that cannot work with the current choices
+    var post_reasons = [];
+    var post_abacus = guide_state.dft === "abacus";
+    var post_full_only = guide_state.tda === "full";
+    var post_fine = guide_state.grid === "fine";
+    var post_block = {
+      spectrum: guide_state.dyn === "dyn" ? "Re-plot spectrum: not with the dynamical kernel" : "",
+      report: post_full_only ? "k-point / band weights: TDA only" : "",
+      mulliken: post_abacus ? "Atom / orbital character: needs FHI-aims" : (post_full_only ? "Atom / orbital character: TDA only" : ""),
+      average: post_abacus ? "Average density: needs FHI-aims" : (post_full_only ? "Average density: TDA only" : (post_fine ? "Average density: SCF k-grid only" : "")),
+      conditional: post_abacus ? "Fixed hole: needs FHI-aims cubes" : (post_fine ? "Fixed hole: SCF k-grid only" : "")
+    };
+    ["spectrum", "report", "mulliken", "average", "conditional"].forEach(function (post_option) {
+      var post_disabled = post_block[post_option] !== "";
+      setDisabled("post", post_option, post_disabled);
+      if (post_disabled) {
+        document.querySelector('input[name=post][value=' + post_option + ']').checked = false;
+        post_reasons.push(post_block[post_option]);
+      }
+    });
+    document.getElementById("post-why").innerHTML = post_reasons.length ? "Greyed out: " + post_reasons.join("; ") : "";
     readChoices();
     // velocity-matrix choice only matters on a fine grid
     var single_grid = guide_state.grid === "single";
@@ -284,7 +311,7 @@
 "k_grid                  " + (fine ? "3 3 3           # coarse grid: RI and W" : "2 2 2           # SCF grid = BSE grid") + "\n" +
 "output librpa version:1                 # interface export\n" +
 "compute_momentummatrix  0 100 0         # mommat.h5\n" +
-(guide_state.post === "exciview" ?
+(hasPost("conditional") ?
 "# --- orbital cubes for ExciView: contents of cube_cond_snippet.in (see below) ---\n" +
 "force_complex_eigenvectors .true.      # the snippet adds this on small meshes\n" +
 "output cube eigenstate 11\n" +
@@ -306,7 +333,7 @@
       html += codeblock(
 "mpirun -np 1 $AIMS_EXPORT_EXE > aims.out\n" +
 "python aims_mommat_to_velocity.py aims_export aims_export/velocity_matrix", "code-dft-run");
-      if (guide_state.post === "exciview") {
+      if (hasPost("conditional")) {
         html += '<h3>Orbital cubes for ExciView</h3>';
         html += '<p>To draw an exciton in real space, ExciView needs the wavefunction of every band in the BSE window at every k-point, saved as cube files. ExciView writes the list of cube requests for you. Run this before the SCF, next to <code>geometry.in</code>:</p>';
         html += codeblock(
@@ -330,7 +357,7 @@
         ["Cs_data_*", "RI coefficients C<sup>μ</sup><sub>st</sub>(R)"],
         ["coulomb_mat_*", "Auxiliary-basis Coulomb matrix"],
         ["mommat.h5 → velocity_matrix", "Momentum matrix converted by <code>aims_mommat_to_velocity.py</code>"]
-      ].concat(guide_state.post === "exciview" ? [
+      ].concat(hasPost("conditional") ? [
         ["cube_*_eigenstate_000nn_spin_1_k_point_kkkk.cube", "Real part of \\(\\psi_{n\\mathbf k}\\) on the 24³ grid (one per band and k-point)"],
         ["cube_*_eigenstate_imag_000nn_spin_1_k_point_kkkk.cube", "Imaginary part"],
         ["cube_*_eigenstate_density_*.cube", "A few densities used by <code>exciview-conditional validate</code>"]
@@ -497,7 +524,7 @@
 "read_write_qpe          w\n" +
 "output gw_regular_kgrid                 # energy_qp\n" +
 "output k_eigenvalue     8               # >= number of k-points (2x2x2 = 8, 4x4x4 = 64)\n" +
-(guide_state.post === "exciview" ? "force_complex_eigenvectors .true.      # same as the export run when its cube snippet set it\n" : "") +
+(hasPost("conditional") ? "force_complex_eigenvectors .true.      # same as the export run when its cube snippet set it\n" : "") +
 (gw === "aims_w" ? "periodic_gw_output_w    .true." : "periodic_gw_output_chi0 .true."), "code-gw");
       html += '<h3>Output files: aims_gw/</h3>';
       html += fileTable(gw === "aims_w" ? [
@@ -551,7 +578,7 @@
     lines.push("bse_spin_types             " + s.spin.join(" "));
     lines.push("bse_tda                    " + s.tda + cm("default is both"));
     lines.push("bse_ri_hartree             1");
-    if (s.post === "exciview") lines.push("out_bse_eigenvectors       true" + cm("default; ExciView reads the amplitude files"));
+    if (s.post.length > 0) lines.push("out_bse_eigenvectors       true" + cm("default; step 4 reads the amplitude files"));
     if (chi0_route) {
       lines.push("");
       lines.push("# chi0 -> W");
@@ -655,11 +682,16 @@
   }
 
   // ---------------- Step 4 ----------------
+  function hasPost(option) {
+    return guide_state.post.indexOf(option) >= 0;
+  }
+
+  // one block per selected option: what it gives, required files, commands, output files
   function postHtml() {
     var s = guide_state;
     var html = "";
-    if (s.post === "none") {
-      html += '<p>No post-processing selected. The spectrum and oscillator strengths from step 3 are the final result. Select "ExciView exciton analysis" in the sidebar for k-point/band weights and real-space exciton densities.</p>';
+    if (s.post.length === 0) {
+      html += '<p>Nothing selected. The spectrum and oscillator strengths of step 3 are the final result. Tick one or more analyses under "4. Post-processing" in the sidebar.</p>';
       return html;
     }
     var aims = s.dft === "aims";
@@ -669,80 +701,187 @@
     var bse_mode = s.tda === "full" ? "full" : "tda";
     var channel = s.spin[0];
     var nk = s.grid === "fine" ? 64 : 8;
+    var energy_file = "libbse.d/Excitation_Energy_" + channel + (bse_mode === "full" ? "_full" : "") + ".dat";
+    var amplitude_file = "libbse.d/Excitation_Amplitude_" + channel + (bse_mode === "full" ? "_full" : "") + "_<rank>.dat";
+    var uses_exciview = hasPost("report") || hasPost("mulliken") || hasPost("average") || hasPost("conditional");
+    var section_number = 0;
 
-    html += '<p>ExciView (bundled in <code>tools/ExciView/</code>) reads the exciton files of step 3. It can do two things:</p><ul>'
-      + '<li><b>Which k-points and bands make up an exciton.</b> Works for every run (aims or ABACUS, any k-grid).</li>'
-      + '<li><b>What the exciton looks like in space:</b> put the hole at a point you choose and plot where the electron is (or the other way round). Needs the cube files from step 1, so aims only, on the SCF k-grid.</li></ul>';
-
-    html += '<h3>What the earlier steps must have produced</h3>';
-    var post_inputs = [
-      ["libbse.in", "ExciView reads <code>output_dir</code>, the channel and the band window from it"],
-      ["libbse.d/Excitation_Energy_" + channel + (bse_mode === "full" ? "_full" : "") + ".dat", "Energies (Ry)"],
-      ["libbse.d/Excitation_Amplitude_" + channel + (bse_mode === "full" ? "_full" : "") + "_<rank>.dat", "All rank files; needs <code>out_bse_eigenvectors true</code> in step 3"],
-      ["libbse.d/oscillator_strength_" + channel + "_tda.dat", "Dipoles for the report"]
-    ];
-    if (aims) {
-      post_inputs.push(["aims_export/cube_*_eigenstate_*.cube, cube_*_eigenstate_imag_*.cube", "2 × (nv+nc) × N<sub>k</sub> = 2 × 7 × " + nk + " orbital cubes from the cube snippet of step 1"]);
-      post_inputs.push(["aims_export/cube_*_eigenstate_density_*.cube", "Validation densities from the same snippet"]);
-      post_inputs.push(["aims_export/geometry.in, KS_eigenvector_*", "Structure and the eigenvectors whose hashes the validator records"]);
+    if (uses_exciview) {
+      html += '<h3>Install ExciView (once)</h3>';
+      html += codeblock(
+"python -m pip install tools/ExciView            # NumPy only: report, Mulliken, conditional density\n" +
+"python -m pip install \"tools/ExciView[full]\"    # adds ASE and SciPy: needed for the average density", "code-post-install");
+      html += '<p>The interactive program <code>exciview .</code> (run in the directory with <code>libbse.in</code>) asks four things first: the exciton number (0 = lowest), the channel (<code>' + channel + '</code>), <code>tda</code> or <code>full</code>, and the first conduction band (press Enter to read it from <code>libbse.in</code>). Then it shows a menu; the sections below say which menu entry to use.</p>';
     }
-    html += fileTable(post_inputs);
 
-    if (s.grid === "fine") html += '<div class="err">The real-space picture does not work with an interpolated grid: the cube files only exist on the SCF grid. For a picture on a denser grid, run everything (SCF with cubes, GW, BSE) on that denser SCF grid. The k-point/band analysis below still works.</div>';
-    if (!aims) html += '<div class="warn">ABACUS cannot write wavefunction cubes, so with ABACUS you only get the k-point/band analysis.</div>';
-    if (aims && s.grid !== "fine") html += '<div class="note">Keep <code>wavefunction_gauge native</code> from step 3. With <code>first_k</code> LibBSE changes the phases of the wavefunctions, they no longer match the cubes, and the picture is wrong.</div>';
+    // ---- re-plot spectrum ----
+    if (hasPost("spectrum")) {
+      section_number += 1;
+      html += '<h2 style="font-size:16px;margin-top:22px">4.' + section_number + ' Re-plot the spectrum</h2>';
+      html += '<p>Change the broadening or the energy range without solving the BSE again. LibBSE reads the old energies and amplitudes and only redoes the optics.</p>';
+      if (s.dyn === "dyn") html += '<div class="err">Not possible with the dynamical kernel: LibBSE refuses <code>bse_solver spectrum</code> when <code>bse_plasma_energy_ev</code> &gt; 0. Rerun step 3 instead.</div>';
+      html += '<h3>Required files</h3>';
+      html += fileTable([
+        ["libbse.in", "the same file as in step 3, with the changes below"],
+        ["libbse.d/Excitation_Energy_*.dat", "energies from step 3"],
+        ["libbse.d/Excitation_Amplitude_*_<rank>.dat", "<b>all</b> rank files from step 3"],
+        ["input_dir (" + (aims ? "aims_export/" : "OUT.librpa/") + ")", "unchanged; the velocity matrix is read again"]
+      ]);
+      html += '<h3>Commands</h3>';
+      html += codeblock(
+"# in libbse.in change only these lines\n" +
+"bse_solver               spectrum\n" +
+"spectrum_broadening_ev   0.05\n" +
+"spectrum_energy_max_ev   8.0\n" +
+"\n" +
+"mpirun -np 4 $LIBBSE_EXE > libbse_spectrum.out     # same number of MPI ranks as step 3", "code-post-spectrum");
+      html += '<div class="warn">Use the same number of MPI ranks as in step 3: every rank reads back the amplitude file it wrote.</div>';
+      html += '<h3>Output files</h3>';
+      html += fileTable([
+        ["libbse.d/spectrum_" + channel + "_tda.dat", "new spectrum (overwrites the old one; copy it first if you want to keep it)"],
+        ["libbse.d/oscillator_strength_" + channel + "_tda.dat", "written again, same values"]
+      ]);
+    }
 
-    html += '<h3>1. Install and convert the run</h3>';
-    html += codeblock(
-"python -m pip install tools/ExciView                      # once; NumPy only. \".[full]\" adds ASE + SciPy\n" +
+    // ---- k-point / band report ----
+    if (hasPost("report")) {
+      section_number += 1;
+      html += '<h2 style="font-size:16px;margin-top:22px">4.' + section_number + ' Which k-points and bands make up an exciton</h2>';
+      html += '<p>For one exciton: how much of it sits at each k-point and on each valence/conduction band pair, and the largest transitions. Works for aims and ABACUS, on any k-grid.</p>';
+      html += '<h3>Required files</h3>';
+      html += fileTable([
+        ["libbse.in", "ExciView reads the output directory, channel and band window from it"],
+        [energy_file, "energies"],
+        [amplitude_file, "all rank files (<code>out_bse_eigenvectors true</code> in step 3)"]
+      ]);
+      html += '<h3>Commands</h3>';
+      html += codeblock(
 "python3 tools/Formats/libbse_to_exciview.py . " + band_flags + " \\\n" +
-"    --spin " + channel + " --bse-mode " + bse_mode + " -o excitons.npz", "code-post-convert");
-    html += '<p><code>.</code> is the directory with <code>libbse.in</code>. Band indices are one based and must be the same window as <code>nocc</code>/<code>nvirt</code>: <code>--v-start</code> is the first retained valence band, <code>--c-start</code> the first conduction band'
-      + (aims ? ' (all-electron Si: valence 11–14, conduction 15–17).' : ' (pseudopotential Si: valence 1–4, conduction 5–8).')
-      + ' <code>--states 0 1 2</code> keeps only some excitons; the index is zero based in the order of <code>Excitation_Energy_*.dat</code>.</p>';
+"    --spin " + channel + " --bse-mode tda -o excitons.npz\n" +
+"exciview-report excitons.npz 0 state-0 --retained-mass 0.99     # exciton 0\n" +
+"exciview excitons.npz                                            # or interactive, menu 5", "code-post-report");
+      html += '<p>Band numbers count from 1 and must match <code>nocc</code>/<code>nvirt</code>: <code>--v-start</code> = first valence band in the BSE, <code>--c-start</code> = first conduction band'
+        + (aims ? ' (all-electron Si: 11 and 15).' : ' (pseudopotential Si: 1 and 5).')
+        + ' <code>--retained-mass 0.99</code> lists the largest transitions until they cover 99 % of the exciton.</p>';
+      html += '<h3>Output files</h3>';
+      html += fileTable([
+        ["excitons.npz", "energies and amplitudes of the channel in one file; the other ExciView commands can read it instead of the run directory"],
+        ["state-0.json, state-0.npz", "weight per k-point, weight per band pair, largest transitions, energy"]
+      ]);
+    }
 
-    html += '<h3>2. Reciprocal-space report</h3>';
-    html += codeblock(
-"exciview-report excitons.npz 0 state-0 --retained-mass 0.99   # exciton 0\n" +
-"exciview excitons.npz                                          # interactive: pick a state, menu 5 = same report as text", "code-post-report");
-    html += '<p><code>--retained-mass 0.99</code>: list the largest transitions until they add up to 99 % of the exciton. If the report says the exciton has degenerate partners, give all of them together to <code>--states</code> in step 4.</p>';
-
-    if (aims) {
-      html += '<h3>3. Validate the cubes against the amplitudes</h3>';
+    // ---- Mulliken ----
+    if (hasPost("mulliken")) {
+      section_number += 1;
+      html += '<h2 style="font-size:16px;margin-top:22px">4.' + section_number + ' Which atoms and orbitals the hole and electron sit on</h2>';
+      html += '<p>Mulliken populations of the hole and the electron, per atom and per s/p/d/f. ExciView picks the k-points that matter most for the exciton; one extra aims run computes the band populations there.</p>';
+      html += '<h3>Required files</h3>';
+      html += fileTable([
+        ["libbse.in, " + energy_file + ", " + amplitude_file, "the BSE result (TDA)"],
+        ["mulliken_snippet.in", "written by ExciView (menu 1): one <code>output band_mulliken</code> line per selected k-point"],
+        ["aims_mulliken/geometry.in, aims_mulliken/control.in", "a new aims run: same structure, functional and species blocks as step 1, plus the snippet lines"],
+        ["aims_mulliken/bandmlk*.out", "written by that aims run; ExciView reads them in menu 2"]
+      ]);
+      html += '<h3>Commands</h3>';
       html += codeblock(
-"exciview-conditional validate . --orbitals aims_export --producer libbse --json", "code-post-validate");
-      html += '<p>Checks that all cube files are there and that they belong to the same wavefunctions as the BSE result. If it fails, fix the inputs; do not switch the check off with <code>--allow-unverified-gauge</code>.</p>';
+"exciview .                                    # exciton 0, menu 1, retained mass 99 -> mulliken_snippet.in\n" +
+"\n" +
+"mkdir aims_mulliken\n" +
+"cp geometry.in aims_mulliken/\n" +
+"cp aims_export/control.in aims_mulliken/      # then delete the lines 'output librpa ...' and 'compute_momentummatrix ...'\n" +
+"cat mulliken_snippet.in >> aims_mulliken/control.in\n" +
+"(cd aims_mulliken && mpirun -np 4 $AIMS_EXE > aims.out)\n" +
+"\n" +
+"exciview .                                    # same exciton, menu 2\n" +
+"#   Pattern: aims_mulliken/bandmlk{}.out\n" +
+"#   Offset:  1001                             # number of the first bandmlk file aims wrote", "code-post-mulliken");
+      html += '<p>This aims run may be separate from step 1, because Mulliken populations do not depend on the wavefunction phase. The band numbering must be the same, so keep the same species and basis settings.</p>';
+      html += '<h3>Output files</h3>';
+      html += fileTable([
+        ["exciton_analysis_state_0.dat", "readable table: hole and electron population per atom and per s/p/d/f"],
+        ["mulliken_state_0.json, mulliken_state_0.npz", "the same numbers for scripts"]
+      ]);
+    }
 
-      html += '<h3>4. Conditional density</h3>';
+    // ---- average density ----
+    if (hasPost("average")) {
+      section_number += 1;
+      html += '<h2 style="font-size:16px;margin-top:22px">4.' + section_number + ' Average electron and hole density</h2>';
+      html += '<p>Two 3D pictures: where the hole is on average and where the electron is on average, each a weighted sum of band densities \\(|\\psi_{n\\mathbf k}|^2\\). Simpler than the fixed-hole picture, but it does not show how electron and hole are correlated.</p>';
+      html += '<h3>Required files</h3>';
+      html += fileTable([
+        ["libbse.in, " + energy_file + ", " + amplitude_file, "the BSE result (TDA)"],
+        ["cube_snippet.in", "written by ExciView (menu 3): one <code>output cube eigenstate_density</code> request per band and k-point that matters"],
+        ["aims_density/control.in", "a new aims run with the <b>same k_grid</b> as step 1 and the snippet lines; you add the cube grid under every request (below)"],
+        ["aims_density/cube_*_eigenstate_density_*.cube", "written by that aims run; ExciView sums them in menu 4"]
+      ]);
+      html += '<h3>Commands</h3>';
       html += codeblock(
+"exciview .                                    # exciton 0, menu 3, retained mass 99 -> cube_snippet.in\n" +
+"\n" +
+"mkdir aims_density\n" +
+"cp geometry.in aims_density/\n" +
+"cp aims_export/control.in aims_density/       # delete 'output librpa ...' and 'compute_momentummatrix ...'\n" +
+"cat cube_snippet.in >> aims_density/control.in\n" +
+"# under EVERY 'output cube eigenstate_density' line add the same grid, e.g.\n" +
+"#   cube origin 2.6122 2.6122 2.6122\n" +
+"#   cube edge 24 0 0.11357 0.11357\n" +
+"#   cube edge 24 0.11357 0 0.11357\n" +
+"#   cube edge 24 0.11357 0.11357 0\n" +
+"(cd aims_density && mpirun -np 4 $AIMS_EXE > aims.out)\n" +
+"\n" +
+"exciview .                                    # same exciton, menu 4\n" +
+"#   Pattern: aims_density/cube_*_eigenstate_density_{:05d}_spin_1_k_point_{:04d}.cube\n" +
+"#   Unit:    angstrom^-3                      # bohr^-3 if you set cube_content_unit bohr", "code-post-average");
+      html += '<p>ExciView does not choose the grid for you: all cubes must have the same origin and edges. The values above are a 24³ grid for the Si cell; for another cell, run <code>exciview-conditional prepare</code> once and copy the <code>cube origin</code> and <code>cube edge</code> lines it writes. In the pattern, the first <code>{}</code> is the band, the second the k-point. This run may be separate from step 1, because densities do not depend on the phase.</p>';
+      html += '<h3>Output files</h3>';
+      html += fileTable([
+        ["avg_hole_state_0.cube, avg_elec_state_0.cube", "average hole and electron density, open in VESTA"],
+        ["average_density_state_0.json, .npz", "units, weights and integrals"]
+      ]);
+    }
+
+    // ---- conditional density ----
+    if (hasPost("conditional")) {
+      section_number += 1;
+      html += '<h2 style="font-size:16px;margin-top:22px">4.' + section_number + ' Electron around a fixed hole</h2>';
+      html += '<p>Put the hole at a point you choose and see where the electron is (or the other way round):</p>';
+      html += '\\[\\rho_{\\mathrm e}(\\mathbf r\\,|\\,\\mathbf r_{\\mathrm h}) = \\Big|\\sum_{vc\\mathbf k} A_{vc\\mathbf k}\\,\\psi_{c\\mathbf k}(\\mathbf r)\\,\\psi^{*}_{v\\mathbf k}(\\mathbf r_{\\mathrm h})\\Big|^{2}\\]';
+      html += '<p>This is the picture that shows the size and shape of the exciton. It needs the wavefunction cubes written in step 1 (the cube block appears there once this option is ticked).</p>';
+      html += '<h3>Required files</h3>';
+      html += fileTable([
+        ["libbse.in, " + energy_file + ", " + amplitude_file, "the BSE result (TDA or full)"],
+        ["aims_export/cube_*_eigenstate_*.cube, cube_*_eigenstate_imag_*.cube", "2 × 7 bands × " + nk + " k-points, from the step-1 SCF run"],
+        ["aims_export/cube_*_eigenstate_density_*.cube", "3 extra cubes for the check"],
+        ["aims_export/geometry.in, KS_eigenvector_*", "structure and the eigenvectors the check compares with"]
+      ]);
+      html += '<div class="note">Keep <code>wavefunction_gauge native</code> from step 3. With <code>first_k</code> LibBSE changes the phases of the wavefunctions, they no longer match the cubes, and the picture is wrong.</div>';
+      html += '<h3>Commands</h3>';
+      html += codeblock(
+"exciview-conditional validate . --orbitals aims_export --producer libbse --json\n" +
 "exciview-conditional run --source . --orbitals aims_export \\\n" +
 "    --states 0 1 2 --spin " + channel + " --bse-mode " + bse_mode + " " + band_flags + " \\\n" +
 "    --fix hole --atom 1 --offset 0.25 0 0 \\\n" +
 "    --output-prefix conditional-" + bse_mode + " --write-cube --crop-cells 2 2 2", "code-post-cond");
+      html += '<p><code>validate</code> checks that all cube files are there and that they belong to the same wavefunctions as the BSE result. If it fails, fix the inputs; do not switch the check off with <code>--allow-unverified-gauge</code>.</p>';
       html += '<table><tr><th style="width:34%">flag</th><th>meaning</th></tr>'
-        + '<tr><td><code>--states 0 1 2</code> / <code>--state 0</code></td><td>excitons summed incoherently (degenerate set) or one exciton</td></tr>'
-        + '<tr><td><code>--fix hole</code> | <code>electron</code></td><td>which particle is fixed; the density of the other is written</td></tr>'
+        + '<tr><td><code>--states 0 1 2</code> / <code>--state 0</code></td><td>several excitons added up (use this for a degenerate set) or one exciton</td></tr>'
+        + '<tr><td><code>--fix hole</code> | <code>electron</code></td><td>which particle is fixed; the picture shows the other one</td></tr>'
         + '<tr><td><code>--atom 1 --offset dx dy dz</code></td><td>put the fixed particle at atom 1 (counting from 1 in <code>geometry.in</code>) shifted by (dx, dy, dz) Å. Shift it a little off the nucleus; exactly on a point where the wavefunction is zero the picture is empty</td></tr>'
-        + '<tr><td><code>--position x y z</code></td><td>absolute fixed position in Å instead of atom + offset</td></tr>'
-        + '<tr><td><code>--bse-mode full</code></td><td>uses the X and Y amplitudes of the full-BSE solution</td></tr>'
-        + '<tr><td><code>--write-cube --crop-cells 2 2 2</code></td><td>also write a cube (bohr⁻³) cropped to 2×2×2 unit cells around the fixed particle for visualization</td></tr>'
-        + '<tr><td><code>--cube-unit bohr^-3/2</code></td><td>only if the aims run had <code>cube_content_unit bohr</code></td></tr>'
-        + '<tr><td><code>--save-wavefunction</code></td><td>also store the complex amplitude (Å⁻³) in the NPZ</td></tr></table>';
+        + '<tr><td><code>--position x y z</code></td><td>fixed position in Å instead of atom + shift</td></tr>'
+        + '<tr><td><code>--bse-mode full</code></td><td>use the full-BSE solution instead of TDA</td></tr>'
+        + '<tr><td><code>--write-cube --crop-cells 2 2 2</code></td><td>also write a cube file showing 2×2×2 unit cells, for VESTA</td></tr>'
+        + '<tr><td><code>--cube-unit bohr^-3/2</code></td><td>only if the aims run had <code>cube_content_unit bohr</code></td></tr></table>';
       html += '<p>The picture covers ' + (s.grid === "fine" ? "4×4×4" : "2×2×2") + ' unit cells, the same as the k-grid. An exciton larger than that is cut off, so for a converged picture use a denser SCF k-grid.</p>';
+      html += '<h3>Output files</h3>';
+      html += fileTable([
+        ["conditional-" + bse_mode + ".npz", "the 3D density (Å⁻³)"],
+        ["conditional-" + bse_mode + ".json", "summary: average electron–hole distance, radius that holds most of the electron, fixed position"],
+        ["conditional-" + bse_mode + ".cube", "the cropped picture for VESTA (bohr⁻³)"]
+      ]);
     }
 
-    html += '<h3>Output files</h3>';
-    var post_outputs = [
-      ["excitons.npz", "Energies, amplitudes and dipoles of the selected channel; portable, used by all later commands"],
-      ["state-0.json, state-0.npz", "k-point and band marginals, dominant transitions, energy, dipole of exciton 0"]
-    ];
-    if (aims) {
-      post_outputs.push(["conditional-" + bse_mode + ".npz", "Conditional density on the full BvK cell in Å⁻³, plus descriptors"]);
-      post_outputs.push(["conditional-" + bse_mode + ".json", "Summary: integral, RMS electron–hole distance, enclosed-probability radius, fixed position, input hashes"]);
-      post_outputs.push(["conditional-" + bse_mode + ".cube", "Cropped density for VESTA/XCrySDen (bohr⁻³)"]);
-    }
-    html += fileTable(post_outputs);
-    html += '<p>Option reference: <a href="manual.html#exciview">manual, ExciView section</a>. Worked LiF example with control files: <a href="' + EXAMPLES_URL + '09_libbse_exciview_analysis" target="_blank" rel="noopener">examples/09_libbse_exciview_analysis</a>; ExciView\'s own documentation: <code>tools/ExciView/docs/periodic-bse-workflow.md</code>.</p>';
+    html += '<p style="margin-top:18px">All flags: <a href="manual.html#exciview">manual, ExciView section</a>. Worked LiF example: <a href="' + EXAMPLES_URL + '09_libbse_exciview_analysis" target="_blank" rel="noopener">examples/09_libbse_exciview_analysis</a>.</p>';
     return html;
   }
 
