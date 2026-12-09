@@ -308,20 +308,20 @@
 "python aims_mommat_to_velocity.py aims_export aims_export/velocity_matrix", "code-dft-run");
       if (guide_state.post === "exciview") {
         html += '<h3>Orbital cubes for ExciView</h3>';
-        html += '<p>The conditional density needs every Bloch orbital of the BSE window, \\(\\psi_{n\\mathbf k}(\\mathbf r)\\), on a real-space grid: one real and one imaginary cube per band and per k-point of the <em>same</em> k-grid the BSE runs on. ExciView writes the request block; run this before the SCF, in the directory with <code>geometry.in</code>:</p>';
+        html += '<p>To draw an exciton in real space, ExciView needs the wavefunction of every band in the BSE window at every k-point, saved as cube files. ExciView writes the list of cube requests for you. Run this before the SCF, next to <code>geometry.in</code>:</p>';
         html += codeblock(
 "python -m pip install tools/ExciView\n" +
 "exciview-conditional prepare --geometry geometry.in --kmesh " + (fine ? "3 3 3" : "2 2 2") + " \\\n" +
 "    --nv 4 --nc 3 --v-start 11 --c-start 15 --grid 24 24 24\n" +
 "# -> cube_cond_snippet.in : paste it into control.in before the species blocks", "code-dft-cubes");
         html += '<table><tr><th style="width:38%">prepare flag</th><th>meaning</th></tr>'
-          + '<tr><td><code>--kmesh</code></td><td>the SCF k-grid; the snippet lists <code>cube kpoint 1 … N<sub>k</sub></code> in aims order</td></tr>'
+          + '<tr><td><code>--kmesh</code></td><td>the SCF k-grid; one set of cubes is written for every k-point</td></tr>'
           + '<tr><td><code>--nv</code>, <code>--nc</code>, <code>--v-start</code>, <code>--c-start</code></td><td>same window as <code>nocc</code>/<code>nvirt</code> in step 3; one-based band indices (all-electron Si: valence 11–14, conduction 15–17)</td></tr>'
-          + '<tr><td><code>--grid</code></td><td>voxels per lattice vector; the snippet derives <code>cube edge</code> from the primitive cell and <code>cube origin</code> from the grid center convention of aims</td></tr>'
+          + '<tr><td><code>--grid</code></td><td>number of grid points along each cell vector; 24 is enough for a first look</td></tr>'
           + '<tr><td><code>--origin x y z</code></td><td>optional first voxel in Å</td></tr>'
           + '<tr><td><code>--charge</code></td><td>only for charged closed-shell cells</td></tr></table>';
-        html += '<p>For Si 2×2×2 with 7 bands this is 2 × 7 × 8 = 112 orbital cubes plus 3 <code>eigenstate_density</code> cubes the validator uses; each 24³ cube is ~0.3 MB. On meshes with ≤ 2 points per axis the snippet also sets <code>force_complex_eigenvectors .true.</code>, which the GW run in step 2 must then set as well.</p>';
-        html += '<div class="warn">Cubes, <code>output librpa</code> export and the eigenvectors LibBSE uses must all come from this one SCF run: the conditional density is a coherent sum, so a phase difference between the cube of \\(\\psi_{n\\mathbf k}\\) and the amplitude \\(A_{vc\\mathbf k}\\) ruins it. Do not take cubes from a separate run.</div>';
+        html += '<p>How many files: each band at each k-point gives two cubes (real part and imaginary part). Si, 2×2×2 grid, 7 bands: 2 × 7 × 8 = 112 cubes, plus 3 extra cubes used only for the check in step 4. About 0.3 MB each at 24³. If the snippet contains <code>force_complex_eigenvectors .true.</code>, copy that line into the GW <code>control.in</code> of step 2 too.</p>';
+        html += '<div class="warn">Write the cubes in this same SCF run. Do not make them in a separate run: the wavefunctions of another run can differ by a sign or phase, and the exciton picture then comes out wrong without any error message.</div>';
       }
       html += '<h3>Output files: aims_export/</h3>';
       html += fileTable([
@@ -670,9 +670,9 @@
     var channel = s.spin[0];
     var nk = s.grid === "fine" ? 64 : 8;
 
-    html += '<p>ExciView (bundled in <code>tools/ExciView/</code>) reads the amplitude files of step 3. Two levels of analysis:</p><ul>'
-      + '<li><b>Reciprocal space</b>: for one exciton \\(S\\), the weights \\(w_{\\mathbf k} = \\sum_{vc}|A^{S}_{vc\\mathbf k}|^2\\) and \\(w_{vc} = \\sum_{\\mathbf k}|A^{S}_{vc\\mathbf k}|^2\\) and the dominant transitions. Works for any run (aims or ABACUS, any grid).</li>'
-      + '<li><b>Real space</b>: the conditional density \\(\\rho_{\\mathrm e}(\\mathbf r\\,|\\,\\mathbf r_{\\mathrm h}) = \\big|\\sum_{vc\\mathbf k} A^{S}_{vc\\mathbf k}\\,\\psi_{c\\mathbf k}(\\mathbf r)\\,\\psi^{*}_{v\\mathbf k}(\\mathbf r_{\\mathrm h})\\big|^{2}\\), the electron for a hole fixed at \\(\\mathbf r_{\\mathrm h}\\) (or the reverse). Needs the orbital cubes from the aims export of step 1 on the same k-grid.</li></ul>';
+    html += '<p>ExciView (bundled in <code>tools/ExciView/</code>) reads the exciton files of step 3. It can do two things:</p><ul>'
+      + '<li><b>Which k-points and bands make up an exciton.</b> Works for every run (aims or ABACUS, any k-grid).</li>'
+      + '<li><b>What the exciton looks like in space:</b> put the hole at a point you choose and plot where the electron is (or the other way round). Needs the cube files from step 1, so aims only, on the SCF k-grid.</li></ul>';
 
     html += '<h3>What the earlier steps must have produced</h3>';
     var post_inputs = [
@@ -688,9 +688,9 @@
     }
     html += fileTable(post_inputs);
 
-    if (s.grid === "fine") html += '<div class="err">Conditional density is not possible on an interpolated grid: the cubes exist only on the SCF mesh and <code>exciview-conditional</code> requires <code>bse_use_fine_kgrid 0</code>. To get the real-space picture on a denser mesh, run the whole chain (SCF + cubes, GW, BSE) on that denser SCF grid. The reciprocal-space report below still works.</div>';
-    if (!aims) html += '<div class="warn">ABACUS has no Bloch-orbital cube export, so only the reciprocal-space report is available from this route.</div>';
-    if (aims && s.grid !== "fine") html += '<div class="note">Gauge: <code>wavefunction_gauge native</code> (set in step 3) keeps \\(A_{vc\\mathbf k}\\) in the phase convention of the exported eigenvectors, which is also the one in the cubes. <code>first_k</code> would rotate the phases and break the coherent sum.</div>';
+    if (s.grid === "fine") html += '<div class="err">The real-space picture does not work with an interpolated grid: the cube files only exist on the SCF grid. For a picture on a denser grid, run everything (SCF with cubes, GW, BSE) on that denser SCF grid. The k-point/band analysis below still works.</div>';
+    if (!aims) html += '<div class="warn">ABACUS cannot write wavefunction cubes, so with ABACUS you only get the k-point/band analysis.</div>';
+    if (aims && s.grid !== "fine") html += '<div class="note">Keep <code>wavefunction_gauge native</code> from step 3. With <code>first_k</code> LibBSE changes the phases of the wavefunctions, they no longer match the cubes, and the picture is wrong.</div>';
 
     html += '<h3>1. Install and convert the run</h3>';
     html += codeblock(
@@ -705,13 +705,13 @@
     html += codeblock(
 "exciview-report excitons.npz 0 state-0 --retained-mass 0.99   # exciton 0\n" +
 "exciview excitons.npz                                          # interactive: pick a state, menu 5 = same report as text", "code-post-report");
-    html += '<p><code>--retained-mass</code> is the probability mass the listed dominant transitions must cover. The JSON flags near-degenerate neighbours; for a degenerate triplet of excitons use the three indices together in step 3.</p>';
+    html += '<p><code>--retained-mass 0.99</code>: list the largest transitions until they add up to 99 % of the exciton. If the report says the exciton has degenerate partners, give all of them together to <code>--states</code> in step 4.</p>';
 
     if (aims) {
       html += '<h3>3. Validate the cubes against the amplitudes</h3>';
       html += codeblock(
 "exciview-conditional validate . --orbitals aims_export --producer libbse --json", "code-post-validate");
-      html += '<p>Checks that every requested <code>(band, k-point)</code> cube exists exactly once, that the real/imag pair reproduces the exported density, and that the Bloch phase under a lattice translation matches the k-point — i.e. that the cubes and the amplitudes belong to the same eigenvectors. Fix the inputs rather than passing <code>--allow-unverified-gauge</code>.</p>';
+      html += '<p>Checks that all cube files are there and that they belong to the same wavefunctions as the BSE result. If it fails, fix the inputs; do not switch the check off with <code>--allow-unverified-gauge</code>.</p>';
 
       html += '<h3>4. Conditional density</h3>';
       html += codeblock(
@@ -722,13 +722,13 @@
       html += '<table><tr><th style="width:34%">flag</th><th>meaning</th></tr>'
         + '<tr><td><code>--states 0 1 2</code> / <code>--state 0</code></td><td>excitons summed incoherently (degenerate set) or one exciton</td></tr>'
         + '<tr><td><code>--fix hole</code> | <code>electron</code></td><td>which particle is fixed; the density of the other is written</td></tr>'
-        + '<tr><td><code>--atom 1 --offset dx dy dz</code></td><td>fixed position = atom 1 (one based, order of <code>geometry.in</code>) + Cartesian offset in Å; put it on an orbital lobe, not on a node, otherwise the weight is ~0</td></tr>'
+        + '<tr><td><code>--atom 1 --offset dx dy dz</code></td><td>put the fixed particle at atom 1 (counting from 1 in <code>geometry.in</code>) shifted by (dx, dy, dz) Å. Shift it a little off the nucleus; exactly on a point where the wavefunction is zero the picture is empty</td></tr>'
         + '<tr><td><code>--position x y z</code></td><td>absolute fixed position in Å instead of atom + offset</td></tr>'
         + '<tr><td><code>--bse-mode full</code></td><td>uses the X and Y amplitudes of the full-BSE solution</td></tr>'
         + '<tr><td><code>--write-cube --crop-cells 2 2 2</code></td><td>also write a cube (bohr⁻³) cropped to 2×2×2 unit cells around the fixed particle for visualization</td></tr>'
         + '<tr><td><code>--cube-unit bohr^-3/2</code></td><td>only if the aims run had <code>cube_content_unit bohr</code></td></tr>'
         + '<tr><td><code>--save-wavefunction</code></td><td>also store the complex amplitude (Å⁻³) in the NPZ</td></tr></table>';
-      html += '<p>The density lives on the Born–von Kármán supercell of the k-grid (' + (s.grid === "fine" ? "4×4×4" : "2×2×2") + ' unit cells for this mesh); the exciton cannot be larger than that cell, which is why a converged real-space picture needs a denser SCF k-grid, not interpolation.</p>';
+      html += '<p>The picture covers ' + (s.grid === "fine" ? "4×4×4" : "2×2×2") + ' unit cells, the same as the k-grid. An exciton larger than that is cut off, so for a converged picture use a denser SCF k-grid.</p>';
     }
 
     html += '<h3>Output files</h3>';
