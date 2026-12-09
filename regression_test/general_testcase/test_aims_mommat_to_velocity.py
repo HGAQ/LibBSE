@@ -328,6 +328,76 @@ class MomentumConversionTests(unittest.TestCase):
                     CONVERTER.convert(self.export, target)
                 self.assertEqual(target.read_bytes(), before)
 
+    def write_band_gauge(self):
+        """Band eigenvectors C_band (own overlap S_k per k) and SCF eigenvectors C_scf = U^T C_band.
+
+        U mixes bands 2 and 3 (a degenerate pair) and changes the phases of bands 1 and 4.
+        """
+        random_generator = np.random.default_rng(7)
+        band_gauge_dir = self.run_dir / "band_export"
+        band_gauge_dir.mkdir()
+        gauge_rotations = []
+        scf_eigenvector_bytes = bytearray(struct.pack("<6i", -12345679, 28, NK, 1, NBANDS, NBANDS))
+        payload_start = 24 + NK * 12
+        for ik in range(NK):
+            scf_eigenvector_bytes.extend(struct.pack("<iq", ik + 1, payload_start + ik * NBANDS * NBANDS * 16))
+        for ik in range(NK):
+            # Any invertible C_band defines S_k = (C_band^T conj(C_band))^-1.
+            band_eigenvectors = (random_generator.normal(size=(NBANDS, NBANDS))
+                                 + 1j * random_generator.normal(size=(NBANDS, NBANDS)))
+            gauge_rotation = np.zeros((NBANDS, NBANDS), dtype=complex)
+            gauge_rotation[0, 0] = np.exp(1j * (0.3 + ik))
+            gauge_rotation[3, 3] = -1.0
+            degenerate_pair_rotation, _ = np.linalg.qr(
+                random_generator.normal(size=(2, 2)) + 1j * random_generator.normal(size=(2, 2)))
+            gauge_rotation[1:3, 1:3] = degenerate_pair_rotation
+            gauge_rotations.append(gauge_rotation)
+            # psi_scf_n = sum_m U[m, n] psi_band_m  ->  C_scf = U^T C_band
+            scf_eigenvectors = gauge_rotation.T @ band_eigenvectors
+            band_eigenvectors.astype("<c16").tofile(band_gauge_dir / f"band_KS_eigenvector_k_{ik + 1:05d}.txt")
+            scf_eigenvector_bytes.extend(scf_eigenvectors.astype("<c16").tobytes())
+        (self.export / "KS_eigenvector_0.dat").write_bytes(scf_eigenvector_bytes)
+        return band_gauge_dir, gauge_rotations
+
+    def read_velocity_blocks(self):
+        payload_start = 28 + NK * 12
+        velocity_values = np.frombuffer(self.output.read_bytes()[payload_start:], dtype="<c16")
+        return velocity_values.reshape(NK, 3, NBANDS, NBANDS)
+
+    def test_band_gauge_rotation(self):
+        self.write_momentum()
+        band_gauge_dir, gauge_rotations = self.write_band_gauge()
+        CONVERTER.convert(self.export, self.output)
+        scf_gauge_blocks = self.read_velocity_blocks().copy()
+        self.assertEqual(self.cli("--band-gauge-dir", str(band_gauge_dir)), "")
+        band_gauge_blocks = self.read_velocity_blocks()
+        for ik in range(NK):
+            for alpha in range(3):
+                # block = V^T, V_band = U V_scf U^H  ->  block_band = conj(U) block_scf U^T
+                expected_block = (gauge_rotations[ik].conj() @ scf_gauge_blocks[ik, alpha]
+                                  @ gauge_rotations[ik].T)
+                np.testing.assert_allclose(band_gauge_blocks[ik, alpha], expected_block,
+                                           rtol=0.0, atol=1.0e-9)
+
+    def test_band_gauge_rejects_wrong_k_order(self):
+        self.write_momentum()
+        band_gauge_dir, _ = self.write_band_gauge()
+        first_band_file = band_gauge_dir / "band_KS_eigenvector_k_00001.txt"
+        second_band_file = band_gauge_dir / "band_KS_eigenvector_k_00002.txt"
+        first_band_bytes = first_band_file.read_bytes()
+        first_band_file.write_bytes(second_band_file.read_bytes())
+        second_band_file.write_bytes(first_band_bytes)
+        self.cli("--band-gauge-dir", str(band_gauge_dir), error="k-point 1: band and SCF eigenvectors")
+        self.assertFalse(self.output.exists())
+
+    def test_band_gauge_rejects_window_cutting_mixed_bands(self):
+        band_gauge_dir, _ = self.write_band_gauge()
+        self.write_momentum(window=(2, 3))
+        self.cli("--allow-partial-window", "--band-gauge-dir", str(band_gauge_dir))
+        self.write_momentum(window=(1, 2))
+        self.cli("--allow-partial-window", "--band-gauge-dir", str(band_gauge_dir),
+                 error="the Energy_window cuts a degenerate group")
+
     def test_failed_stream_keeps_existing_output(self):
         self.write_momentum()
         self.output.write_bytes(b"existing velocity data")

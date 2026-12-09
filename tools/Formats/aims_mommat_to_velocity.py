@@ -278,9 +278,79 @@ def _check_window(
                          f"Energy_window [{state_min}, {state_max}]")
 
 
+KS_EIGENVECTOR_V1_MARKER = -12345679
+KS_EIGENVECTOR_V1_COMPLEX_DOUBLE = 28
+GAUGE_UNITARITY_TOLERANCE = 1.0e-8
+GAUGE_WINDOW_LEAK_TOLERANCE = 1.0e-6
+
+
+def _read_scf_eigenvectors(input_dir: Path, nk: int, nbands: int, nao: int) -> np.ndarray:
+    """Read KS_eigenvector_*.dat (binary v1) of the SCF run: C[k, band, ao]."""
+    scf_eigenvectors = np.zeros((nk, nbands, nao), dtype=complex)
+    scf_k_found = np.zeros(nk, dtype=bool)
+    scf_eigenvector_files = sorted(input_dir.glob("KS_eigenvector_*.dat"))
+    if not scf_eigenvector_files:
+        raise ValueError(f"--band-gauge-dir needs KS_eigenvector_*.dat in {input_dir}")
+    for scf_eigenvector_file in scf_eigenvector_files:
+        file_bytes = scf_eigenvector_file.read_bytes()
+        if len(file_bytes) < 24:
+            raise ValueError(f"truncated KS eigenvector file: {scf_eigenvector_file}")
+        marker, kind, kcount, nspin, nstates, nbasis = struct.unpack_from("<6i", file_bytes, 0)
+        if (marker, kind, nspin, nstates, nbasis) != (
+                KS_EIGENVECTOR_V1_MARKER, KS_EIGENVECTOR_V1_COMPLEX_DOUBLE, 1, nbands, nao):
+            raise ValueError(f"unsupported KS eigenvector header or dimensions: {scf_eigenvector_file}")
+        for block_index in range(kcount):
+            k_label, payload_offset = struct.unpack_from("<iq", file_bytes, 24 + 12 * block_index)
+            if not 1 <= k_label <= nk or scf_k_found[k_label - 1]:
+                raise ValueError(f"invalid k-point {k_label} in {scf_eigenvector_file}")
+            if payload_offset + nbands * nao * 16 > len(file_bytes):
+                raise ValueError(f"truncated KS eigenvector file: {scf_eigenvector_file}")
+            scf_eigenvector_block = np.frombuffer(
+                file_bytes, dtype="<c16", count=nbands * nao, offset=payload_offset)
+            scf_eigenvectors[k_label - 1] = scf_eigenvector_block.reshape(nbands, nao)
+            scf_k_found[k_label - 1] = True
+    if not scf_k_found.all():
+        raise ValueError(f"KS_eigenvector_*.dat miss k-point {np.flatnonzero(~scf_k_found)[0] + 1}")
+    return scf_eigenvectors
+
+
+def _read_band_eigenvector(band_gauge_dir: Path, ik: int, nbands: int, nao: int) -> np.ndarray:
+    """Read band_KS_eigenvector_k_<ik+1>.txt (raw complex, band-major): C[band, ao]."""
+    band_eigenvector_file = band_gauge_dir / f"band_KS_eigenvector_k_{ik + 1:05d}.txt"
+    band_eigenvector_values = np.fromfile(band_eigenvector_file, dtype="<c16")
+    if band_eigenvector_values.size != nbands * nao:
+        raise ValueError(f"{band_eigenvector_file} does not hold {nbands} x {nao} complex values")
+    return band_eigenvector_values.reshape(nbands, nao)
+
+
+def _band_gauge_rotation(scf_eigenvectors_k: np.ndarray, band_eigenvectors_k: np.ndarray,
+                         ik: int, bands: np.ndarray) -> np.ndarray:
+    """U[m, n] = <band_m | scf_n> on one k point.
+
+    Orthonormality conj(C) S C^T = 1 of a complete (square) set gives
+    S = (C_band^T conj(C_band))^-1, so U = conj(C_band) S C_scf^T = (C_band^T)^-1 C_scf^T.
+    """
+    gauge_rotation = np.linalg.solve(band_eigenvectors_k.T, scf_eigenvectors_k.T)
+    nbands = gauge_rotation.shape[0]
+    # U is unitary only if both sets span the same space with the same overlap S_k:
+    # this fails for a different k order, geometry or basis.
+    unitarity_error = np.linalg.norm(gauge_rotation @ gauge_rotation.conj().T - np.eye(nbands))
+    if not unitarity_error < GAUGE_UNITARITY_TOLERANCE * nbands:
+        raise ValueError(f"k-point {ik + 1}: band and SCF eigenvectors are not related by a "
+                         f"unitary rotation (error {unitarity_error:.2e}); check the k order")
+    # States in the Energy_window must not mix with states outside it.
+    window_rotation = gauge_rotation[np.ix_(bands, bands)]
+    window_leak = np.max(np.abs(1.0 - np.sum(np.abs(window_rotation) ** 2, axis=0)))
+    if window_leak > GAUGE_WINDOW_LEAK_TOLERANCE:
+        raise ValueError(f"k-point {ik + 1}: the Energy_window cuts a degenerate group "
+                         f"(leak {window_leak:.2e}); widen compute_momentummatrix")
+    return window_rotation
+
+
 def convert(
     input_dir: Path, output_file: Path, *, band_window: tuple[int, int] | None = None,
-    libbse_in: Path | None = None, allow_partial_window: bool = False
+    libbse_in: Path | None = None, allow_partial_window: bool = False,
+    band_gauge_dir: Path | None = None
 ) -> None:
     input_dir = input_dir.resolve()
     output_file = output_file.absolute()
@@ -323,6 +393,10 @@ def convert(
             columns += state_min - 1
             bands = np.arange(state_min - 1, state_max)
             block = np.zeros((nspin, 3, nbands, nbands), dtype="<c16")
+            if band_gauge_dir is not None:
+                if nbands != nao:
+                    raise ValueError("--band-gauge-dir needs all KS states (n_states = n_basis)")
+                scf_eigenvectors = _read_scf_eigenvectors(input_dir, nk, nbands, nao)
 
             output_file.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(
@@ -348,6 +422,17 @@ def convert(
                         block[0, alpha, columns, rows] = values
                         block[0, alpha, rows, columns] = np.conjugate(values)
                         block[0, alpha, bands, bands] = values[diagonal].real
+                    if band_gauge_dir is not None:
+                        gauge_rotation = _band_gauge_rotation(
+                            scf_eigenvectors[ik],
+                            _read_band_eigenvector(band_gauge_dir, ik, nbands, nao), ik, bands)
+                        window_index = np.ix_(bands, bands)
+                        for alpha in range(3):
+                            # block[x, y] = <y|v|x>, i.e. block = V^T with V[p, q] = <p|v|q>.
+                            # V_band = U V_scf U^H  ->  block_band = conj(U) block_scf U^T
+                            block[0, alpha][window_index] = (
+                                gauge_rotation.conj() @ block[0, alpha][window_index]
+                                @ gauge_rotation.T)
                     # Every sampled element was replaced. The other bands stay zero.
                     block *= ATOMIC_TO_EV_ANGSTROM
                     output.write(memoryview(block).cast("B"))
@@ -373,11 +458,15 @@ def main(argv: list[str] | None = None) -> int:
                         help="check SCF velocity requirements from a matching LibBSE input")
     parser.add_argument("--allow-partial-window", action="store_true",
                         help="allow zero-filled unsampled bands without a proven active window")
+    parser.add_argument("--band-gauge-dir", type=Path, metavar="DIR",
+                        help="for velocity_kgrid fine from a separate SCF: rotate into the gauge of "
+                             "DIR/band_KS_eigenvector_k_*.txt (needs INPUT_DIR/KS_eigenvector_*.dat)")
     arguments = parser.parse_args(argv)
     output = arguments.output_file or arguments.input_dir / "velocity_matrix"
     try:
         convert(arguments.input_dir, output, band_window=arguments.band_window,
-                libbse_in=arguments.libbse_in, allow_partial_window=arguments.allow_partial_window)
+                libbse_in=arguments.libbse_in, allow_partial_window=arguments.allow_partial_window,
+                band_gauge_dir=arguments.band_gauge_dir)
     except (OSError, KeyError, ValueError) as error:
         print(f"aims_mommat_to_velocity.py: {error}", file=sys.stderr)
         return 1

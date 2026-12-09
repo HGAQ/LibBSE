@@ -315,7 +315,7 @@ f(d) = 1 - \frac{P\,(1-d)}{P + E_b\sqrt{1-d}} ,
 <div class="opt" id="velocity_file"><h3><a href="#velocity_file">velocity_file</a></h3>
 <p class="meta"><b>string, file</b> · default: <code>input_dir/velocity_matrix</code></p>
 <p>Path of the fine-grid velocity matrix for <code>velocity_kgrid fine</code>. Same text or binary format as <code>velocity_matrix</code>. The file has no k-coordinates, so LibBSE can only check the number of k-points; the order is your responsibility.</p>
-<div class="warn">The file must be computed with the same eigenvectors as the fine-grid <code>band_KS_eigenvector_k_*</code>. A <code>mommat.h5</code> from a separate aims SCF on the fine grid uses that SCF's eigenvectors; if the band eigenvectors come from another run, the per-state phases differ and the interference terms in the dipoles are wrong. <code>wavefunction_gauge</code> does not fix this.</div>
+<div class="warn">The file must be computed with the same eigenvectors as the fine-grid <code>band_KS_eigenvector_k_*</code>. A <code>mommat.h5</code> from a separate aims SCF on the fine grid uses that SCF's eigenvectors; if the band eigenvectors come from another run, the per-state phases differ and the interference terms in the dipoles are wrong. <code>wavefunction_gauge</code> does not fix this. For aims, convert with <code>tools/Formats/aims_mommat_to_velocity.py SCF_DIR --band-gauge-dir BAND_DIR</code>. It moves the velocity onto the band eigenvectors. SCF_DIR needs <code>KS_eigenvector_*.dat</code> with all states; BAND_DIR holds <code>band_KS_eigenvector_k_*.txt</code>.</div>
 </div>
 
 <div class="opt" id="wavefunction_gauge"><h3><a href="#wavefunction_gauge">wavefunction_gauge</a></h3>
