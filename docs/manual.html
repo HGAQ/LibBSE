@@ -108,6 +108,11 @@
   <a href="#out_bse_ab">out_bse_ab</a>
   <b>Results</b>
   <a href="#outputs">output files</a>
+  <b>Post-processing</b>
+  <a href="#exciview">ExciView</a>
+  <a href="#exciview-settings">libbse.in for ExciView</a>
+  <a href="#exciview-convert">convert a run</a>
+  <a href="#exciview-conditional">conditional density</a>
 </nav>
 
 <main>
@@ -394,6 +399,59 @@ S(E) = \sum_n f_n \,\frac{1}{\pi}\,\frac{\gamma}{(E-\Omega_n)^2 + \gamma^2} .
   <tr><td><code>screening_q_&lt;i&gt;.bin</code></td><td>Only with <code>out_screening_matrices true</code>: binary \(\sqrt{V_{\mathrm{cut}}}\) and \(\varepsilon^{-1}\) per coarse q-point.</td></tr>
 </table>
 <p>A quick check after a run: the number of values in <code>Excitation_Energy_&lt;type&gt;.dat</code> must equal \(N_{\mathbf{k}}\, n_{\mathrm{occ}}\, n_{\mathrm{virt}}\) (or <code>bse_nstates</code>), and the first column of the oscillator-strength file must be those energies converted to eV (1 Ry = 13.6057 eV).</p>
+
+<h2 id="exciview">Post-processing with ExciView</h2>
+<p>ExciView (bundled in <code>tools/ExciView/</code>, BSD 3-Clause) analyzes the exciton amplitudes LibBSE writes. For a LibBSE run it provides k-point and band weights, dominant transitions, and the real-space <em>conditional density</em>: the electron density for a hole fixed at one position (or the hole density for a fixed electron),</p>
+\[
+\rho_{\mathrm{e}}(\mathbf{r}\,|\,\mathbf{r}_{\mathrm{h}}) = \Big|\sum_{vc\mathbf{k}} A^{S}_{vc\mathbf{k}}\;\psi_{c\mathbf{k}}(\mathbf{r})\,\psi^{*}_{v\mathbf{k}}(\mathbf{r}_{\mathrm{h}})\Big|^{2},
+\]
+<p>summed coherently over the retained transitions of state \(S\) (for full BSE with the \(X\) and \(Y\) amplitudes). The sum needs the Bloch orbitals \(\psi_{n\mathbf{k}}(\mathbf{r})\) on a real-space grid, which FHI-aims exports as cube files. The ABACUS route has no orbital export, so the conditional density is an FHI-aims-only feature; the weights and transition reports work for any run.</p>
+<pre>python -m pip install tools/ExciView          <span class="cm"># NumPy only; ".[full]" adds ASE and SciPy</span></pre>
+
+<div class="opt" id="exciview-settings"><h3><a href="#exciview-settings">libbse.in settings for ExciView</a></h3>
+<p>Set these before the BSE run, otherwise the amplitudes are missing or in the wrong gauge:</p>
+<table>
+  <tr><th>option</th><th>value</th><th>why</th></tr>
+  <tr><td><a href="#out_bse_eigenvectors"><code>out_bse_eigenvectors</code></a></td><td><code>true</code> (default)</td><td>writes the amplitude files ExciView reads</td></tr>
+  <tr><td><a href="#wavefunction_gauge"><code>wavefunction_gauge</code></a></td><td><code>native</code></td><td>the amplitudes must carry the same phases as the orbital cubes; <code>first_k</code> breaks the coherent sum</td></tr>
+  <tr><td><a href="#bse_use_fine_kgrid"><code>bse_use_fine_kgrid</code></a></td><td><code>0</code></td><td>cubes exist only on the SCF mesh</td></tr>
+  <tr><td><a href="#bse_tda"><code>bse_tda</code></a></td><td><code>tda</code>, <code>full</code> or <code>both</code></td><td>pick what you want to analyze; <code>--bse-mode</code> below selects it</td></tr>
+  <tr><td><a href="#nocc"><code>nocc</code></a>, <a href="#nvirt"><code>nvirt</code></a></td><td>—</td><td>remember the band window: ExciView needs the one-based index of the first retained valence band (<code>--v-start</code>) and first virtual band (<code>--c-start</code>)</td></tr>
+</table>
+<p>The template <code>examples/09_libbse_exciview_analysis/libbse_exciview.in</code> has these set. The orbital cubes come from the FHI-aims export run (<code>aims_export/</code>): <code>exciview-conditional prepare</code> writes the <code>cube</code> requests (<code>cube_cond_snippet.in</code>) that go into that <code>control.in</code>, so run it before step 1 of the workflow.</p>
+</div>
+
+<div class="opt" id="exciview-convert"><h3><a href="#exciview-convert">Convert a finished run</a></h3>
+<p>Collects the per-rank amplitude files, energies and oscillator strengths into one NPZ. Band indices are one based; for LiF with valence bands 4–6 and the first conduction band 7:</p>
+<pre>python3 tools/Formats/libbse_to_exciview.py RUN_DIR --v-start 4 --c-start 7 -o excitons.npz
+    [--spin singlet|triplet|rpa|ipa]   <span class="cm"># channel, default singlet</span>
+    [--bse-mode tda|full]              <span class="cm"># which solution, default tda</span>
+    [--states 0 1 2]                   <span class="cm"># zero-based states to keep; default all</span></pre>
+<p><code>RUN_DIR</code> is the directory holding <code>libbse.in</code>; the output directory is taken from it. The NPZ is what the interactive <code>exciview</code> menus and <code>exciview-report</code> consume for k-point/band weights and dominant transitions (menu 5 needs no cubes).</p>
+</div>
+
+<div class="opt" id="exciview-conditional"><h3><a href="#exciview-conditional">Conditional density</a></h3>
+<p>First check that the cubes and the amplitudes agree (orbital norms, translated Bloch phases), then compute the density:</p>
+<pre>exciview-conditional validate RUN_DIR --orbitals aims_export --producer libbse --json
+exciview-conditional run --source RUN_DIR --orbitals aims_export \
+    --states 0 1 2 --spin singlet --bse-mode tda --v-start 4 --c-start 7 \
+    --fix hole --atom 2 --offset 0.25 0 0 \
+    --output-prefix conditional-tda --write-cube --crop-cells 2 2 2</pre>
+<table>
+  <tr><th>flag</th><th>meaning</th></tr>
+  <tr><td><code>--source</code></td><td>LibBSE run directory or an NPZ from the converter</td></tr>
+  <tr><td><code>--orbitals</code></td><td>directory with the FHI-aims orbital cubes (the export directory)</td></tr>
+  <tr><td><code>--state N</code> / <code>--states N M …</code></td><td>zero-based exciton index; several indices are summed incoherently (use this for degenerate states)</td></tr>
+  <tr><td><code>--spin</code>, <code>--bse-mode</code></td><td>channel and TDA/full, as in the converter</td></tr>
+  <tr><td><code>--v-start</code>, <code>--c-start</code></td><td>one-based first valence and first virtual band of the BSE window</td></tr>
+  <tr><td><code>--fix hole|electron</code></td><td>which particle is fixed; the density of the other is written</td></tr>
+  <tr><td><code>--atom I --offset x y z</code> or <code>--position x y z</code></td><td>fixed position: one-based atom index plus a Cartesian offset in Å, or an absolute position in Å</td></tr>
+  <tr><td><code>--output-prefix</code></td><td>prefix of the NPZ/JSON output (density in Å⁻³ on the full Born–von Kármán cell)</td></tr>
+  <tr><td><code>--write-cube --crop-cells a b c</code></td><td>also write a cube (bohr⁻³) cropped to a×b×c unit cells for visualization</td></tr>
+  <tr><td><code>--cube-unit bohr^-3/2</code></td><td>only if FHI-aims wrote the orbital cubes with <code>cube_content_unit bohr</code></td></tr>
+</table>
+<p>Typical numbers to report from the JSON: the enclosed-probability radius and the RMS electron–hole distance (2.018 Å for the LiF example with states 0–2). Full walkthrough with the FHI-aims control files: <code>examples/09_libbse_exciview_analysis/README.md</code>; ExciView's own docs: <code>tools/ExciView/docs/</code>.</p>
+</div>
 
 </main>
 </div>
