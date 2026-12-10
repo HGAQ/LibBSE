@@ -232,7 +232,7 @@ nm -D $ELPA_PREFIX/lib/libelpa_openmp.so | grep elpa_skew_eigenvectors   <span c
 
 </main>
 </div>
-<!-- easter egg: click the title 5 times or type "meow" -->
+<!-- easter egg: click the paw in the bottom-right corner, click the title 5 times, or type "meow" -->
 <style>
   .egg-runner { position: fixed; bottom: 14px; left: -60px; font-size: 34px; z-index: 9999; pointer-events: none; }
   .egg-squirrel { left: -20px; animation: egg-walk 4s linear forwards, egg-hop 0.5s ease-in-out 8; }
@@ -253,6 +253,8 @@ nm -D $ELPA_PREFIX/lib/libelpa_openmp.so | grep elpa_skew_eigenvectors   <span c
     100% { opacity: 0; transform: translateY(-40px) scale(1); }
   }
   .egg-fade { transition: opacity 0.8s; opacity: 0; }
+  .egg-paw { position: fixed; right: 10px; bottom: 8px; font-size: 18px; opacity: 0.3; cursor: pointer; z-index: 9998; user-select: none; background: none; border: none; padding: 2px; }
+  .egg-paw:hover { opacity: 1; }
   @media (prefers-reduced-motion: reduce) {
     .egg-squirrel, .egg-cat, .egg-acorn { animation: none; left: auto; right: 70px; }
     .egg-acorn { right: 62px; }
@@ -314,14 +316,26 @@ nm -D $ELPA_PREFIX/lib/libelpa_openmp.so | grep elpa_skew_eigenvectors   <span c
     });
   }
 
-  // trigger 2: type "meow" anywhere outside an input field
+  // trigger 2: type "meow" anywhere outside an input field.
+  // event.code is the physical key (KeyM, KeyE, ...), so this also works
+  // when a Chinese input method turns event.key into "Process".
   document.addEventListener("keydown", function (event) {
     var egg_target_tag = event.target && event.target.tagName;
     if (egg_target_tag === "INPUT" || egg_target_tag === "TEXTAREA") return;
-    if (!event.key || event.key.length !== 1) return;
-    egg_typed_keys = (egg_typed_keys + event.key.toLowerCase()).slice(-4);
+    var egg_key_code = event.code || "";
+    if (!/^Key[A-Z]$/.test(egg_key_code)) return;
+    egg_typed_keys = (egg_typed_keys + egg_key_code.charAt(3).toLowerCase()).slice(-4);
     if (egg_typed_keys === "meow") egg_play();
   });
+
+  // trigger 3: the faint paw in the bottom-right corner
+  var egg_paw = document.createElement("button");
+  egg_paw.className = "egg-paw";
+  egg_paw.type = "button";
+  egg_paw.title = "?";
+  egg_paw.textContent = "🐾";
+  egg_paw.addEventListener("click", egg_play);
+  document.body.appendChild(egg_paw);
 })();
 </script>
 </body>
