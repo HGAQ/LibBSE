@@ -469,5 +469,88 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 });
 </script>
+<!-- easter egg: click the title 5 times or type "meow" -->
+<style>
+  .egg-runner { position: fixed; bottom: 14px; left: -60px; font-size: 34px; z-index: 9999; pointer-events: none; }
+  .egg-squirrel { animation: egg-run 3.2s ease-in-out forwards; }
+  .egg-cat { animation: egg-run 3.2s ease-in-out 0.45s forwards; }
+  .egg-heart { position: fixed; bottom: 52px; right: 92px; font-size: 26px; z-index: 9999; opacity: 0; pointer-events: none; animation: egg-pop 1.6s ease-out 3.5s forwards; }
+  @keyframes egg-run {
+    0%   { transform: translateX(0) translateY(0); }
+    20%  { transform: translateX(20vw) translateY(-14px); }
+    40%  { transform: translateX(40vw) translateY(0); }
+    60%  { transform: translateX(60vw) translateY(-14px); }
+    100% { transform: translateX(calc(100vw - 120px)) translateY(0); }
+  }
+  @keyframes egg-pop {
+    0%   { opacity: 0; transform: translateY(0) scale(0.5); }
+    30%  { opacity: 1; transform: translateY(-10px) scale(1.2); }
+    100% { opacity: 0; transform: translateY(-40px) scale(1); }
+  }
+  .egg-fade { transition: opacity 0.8s; opacity: 0; }
+  @media (prefers-reduced-motion: reduce) {
+    .egg-squirrel, .egg-cat { animation: none; left: auto; right: 70px; }
+    .egg-cat { right: 110px; }
+  }
+</style>
+<script>
+(function () {
+  var egg_running = false;
+  var egg_title_clicks = 0;
+  var egg_title_timer = null;
+  var egg_typed_keys = "";
+
+  function egg_play() {
+    if (egg_running) return;
+    egg_running = true;
+    var egg_squirrel = document.createElement("div");
+    egg_squirrel.className = "egg-runner egg-squirrel";
+    egg_squirrel.textContent = "🐿️";
+    var egg_cat = document.createElement("div");
+    egg_cat.className = "egg-runner egg-cat";
+    egg_cat.textContent = "🐱";
+    var egg_heart = document.createElement("div");
+    egg_heart.className = "egg-heart";
+    egg_heart.textContent = "💛";
+    document.body.appendChild(egg_squirrel);
+    document.body.appendChild(egg_cat);
+    document.body.appendChild(egg_heart);
+    // after the chase and the heart, fade both runners out and clean up
+    setTimeout(function () {
+      egg_squirrel.classList.add("egg-fade");
+      egg_cat.classList.add("egg-fade");
+    }, 5200);
+    setTimeout(function () {
+      egg_squirrel.remove();
+      egg_cat.remove();
+      egg_heart.remove();
+      egg_running = false;
+    }, 6200);
+  }
+
+  // trigger 1: five clicks on the page title within 2 seconds
+  var egg_title = document.querySelector("header h1");
+  if (egg_title) {
+    egg_title.addEventListener("click", function () {
+      egg_title_clicks += 1;
+      clearTimeout(egg_title_timer);
+      egg_title_timer = setTimeout(function () { egg_title_clicks = 0; }, 2000);
+      if (egg_title_clicks >= 5) {
+        egg_title_clicks = 0;
+        egg_play();
+      }
+    });
+  }
+
+  // trigger 2: type "meow" anywhere outside an input field
+  document.addEventListener("keydown", function (event) {
+    var egg_target_tag = event.target && event.target.tagName;
+    if (egg_target_tag === "INPUT" || egg_target_tag === "TEXTAREA") return;
+    if (!event.key || event.key.length !== 1) return;
+    egg_typed_keys = (egg_typed_keys + event.key.toLowerCase()).slice(-4);
+    if (egg_typed_keys === "meow") egg_play();
+  });
+})();
+</script>
 </body>
 </html>
