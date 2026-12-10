@@ -472,15 +472,17 @@ document.addEventListener("DOMContentLoaded", function () {
 <!-- easter egg: click the title 5 times or type "meow" -->
 <style>
   .egg-runner { position: fixed; bottom: 14px; left: -60px; font-size: 34px; z-index: 9999; pointer-events: none; }
-  .egg-squirrel { animation: egg-run 3.2s ease-in-out forwards; }
-  .egg-cat { animation: egg-run 3.2s ease-in-out 0.45s forwards; }
-  .egg-heart { position: fixed; bottom: 52px; right: 92px; font-size: 26px; z-index: 9999; opacity: 0; pointer-events: none; animation: egg-pop 1.6s ease-out 3.5s forwards; }
-  @keyframes egg-run {
-    0%   { transform: translateX(0) translateY(0); }
-    20%  { transform: translateX(20vw) translateY(-14px); }
-    40%  { transform: translateX(40vw) translateY(0); }
-    60%  { transform: translateX(60vw) translateY(-14px); }
-    100% { transform: translateX(calc(100vw - 120px)) translateY(0); }
+  .egg-squirrel { left: -20px; animation: egg-walk 4s linear forwards, egg-hop 0.5s ease-in-out 8; }
+  .egg-acorn { left: 8px; bottom: 30px; font-size: 18px; animation: egg-walk 4s linear forwards, egg-hop 0.5s ease-in-out 8; }
+  .egg-cat { left: -70px; animation: egg-walk 4s linear forwards; }
+  .egg-heart { position: fixed; bottom: 52px; right: 92px; font-size: 26px; z-index: 9999; opacity: 0; pointer-events: none; animation: egg-pop 1.6s ease-out 4.1s forwards; }
+  @keyframes egg-walk {
+    0%   { translate: 0 0; }
+    100% { translate: calc(100vw - 140px) 0; }
+  }
+  @keyframes egg-hop {
+    0%, 100% { transform: translateY(0); }
+    50%      { transform: translateY(-16px); }
   }
   @keyframes egg-pop {
     0%   { opacity: 0; transform: translateY(0) scale(0.5); }
@@ -489,7 +491,8 @@ document.addEventListener("DOMContentLoaded", function () {
   }
   .egg-fade { transition: opacity 0.8s; opacity: 0; }
   @media (prefers-reduced-motion: reduce) {
-    .egg-squirrel, .egg-cat { animation: none; left: auto; right: 70px; }
+    .egg-squirrel, .egg-cat, .egg-acorn { animation: none; left: auto; right: 70px; }
+    .egg-acorn { right: 62px; }
     .egg-cat { right: 110px; }
   }
 </style>
@@ -509,23 +512,29 @@ document.addEventListener("DOMContentLoaded", function () {
     var egg_cat = document.createElement("div");
     egg_cat.className = "egg-runner egg-cat";
     egg_cat.textContent = "🐱";
+    var egg_acorn = document.createElement("div");
+    egg_acorn.className = "egg-runner egg-acorn";
+    egg_acorn.textContent = "🌰";
     var egg_heart = document.createElement("div");
     egg_heart.className = "egg-heart";
     egg_heart.textContent = "💛";
     document.body.appendChild(egg_squirrel);
     document.body.appendChild(egg_cat);
+    document.body.appendChild(egg_acorn);
     document.body.appendChild(egg_heart);
-    // after the chase and the heart, fade both runners out and clean up
+    // squirrel (with its acorn) and cat walk across together; after the heart, fade out and clean up
     setTimeout(function () {
       egg_squirrel.classList.add("egg-fade");
       egg_cat.classList.add("egg-fade");
-    }, 5200);
+      egg_acorn.classList.add("egg-fade");
+    }, 5800);
     setTimeout(function () {
       egg_squirrel.remove();
       egg_cat.remove();
+      egg_acorn.remove();
       egg_heart.remove();
       egg_running = false;
-    }, 6200);
+    }, 6800);
   }
 
   // trigger 1: five clicks on the page title within 2 seconds
