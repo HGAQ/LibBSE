@@ -469,7 +469,7 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 });
 </script>
-<!-- easter egg: click the paw in the bottom-right corner, click the title 5 times, or type "meow" -->
+<!-- easter egg: click the paw in the bottom-right corner, click the title 10 times, or type "meow" -->
 <style>
   .egg-runner { position: fixed; bottom: 14px; left: -60px; font-size: 34px; z-index: 9999; pointer-events: none; }
   .egg-squirrel { left: -20px; animation: egg-walk 4s linear forwards, egg-hop 0.5s ease-in-out 8; }
@@ -539,14 +539,14 @@ document.addEventListener("DOMContentLoaded", function () {
     }, 6800);
   }
 
-  // trigger 1: five clicks on the page title within 2 seconds
+  // trigger 1: ten clicks on the page title within 2 seconds of each other
   var egg_title = document.querySelector("header h1");
   if (egg_title) {
     egg_title.addEventListener("click", function () {
       egg_title_clicks += 1;
       clearTimeout(egg_title_timer);
       egg_title_timer = setTimeout(function () { egg_title_clicks = 0; }, 2000);
-      if (egg_title_clicks >= 5) {
+      if (egg_title_clicks >= 10) {
         egg_title_clicks = 0;
         egg_play();
       }
