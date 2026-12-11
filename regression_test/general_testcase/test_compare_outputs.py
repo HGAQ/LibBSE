@@ -31,6 +31,18 @@ class EigenpairComparisonTests(unittest.TestCase):
         candidate_amplitudes[:,[0,3]]=candidate_amplitudes[:,[0,3]]@np.array([[1,1],[-1,1]])/np.sqrt(2)
         self.assertFalse(compare_eigenpairs(self.reference_energies,self.reference_amplitudes,self.reference_energies,candidate_amplitudes)['pass'])
 
+    def test_rotation_limit_scales_with_level_gap(self):
+        # Allowed sine = amplitude_atol + energy_atol / gap (Davis-Kahan): a 1e-3 rotation
+        # passes for levels 1.2e-5 eV apart and fails for levels 0.1 eV apart.
+        rotation_angle=1e-3
+        rotation_matrix=np.array([[np.cos(rotation_angle),-np.sin(rotation_angle)],[np.sin(rotation_angle),np.cos(rotation_angle)]])
+        candidate_amplitudes=self.reference_amplitudes.copy()
+        candidate_amplitudes[:,0:2]=candidate_amplitudes[:,0:2]@rotation_matrix
+        close_level_energies=np.array([1.,1.+1.2e-5,2.,4.])
+        separated_level_energies=np.array([1.,1.1,2.,4.])
+        self.assertTrue(compare_eigenpairs(close_level_energies,self.reference_amplitudes,close_level_energies,candidate_amplitudes)['pass'])
+        self.assertFalse(compare_eigenpairs(separated_level_energies,self.reference_amplitudes,separated_level_energies,candidate_amplitudes)['pass'])
+
     def test_normalization_change_fails(self):
         self.assertFalse(compare_eigenpairs(self.reference_energies,self.reference_amplitudes,self.reference_energies,2*self.reference_amplitudes)['pass'])
 
