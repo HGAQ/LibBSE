@@ -676,6 +676,8 @@
     if (s.dyn === "dyn") rows.push(["static_excitation_" + type_tag + ".dat, dynamical_" + type_tag + ".dat", "Static solution (Ry) and shift (eV)"]);
     html += fileTable(rows);
     html += '<p>Spectrum only (new broadening or grid): set <code>bse_solver spectrum</code>, keep <code>libbse.d</code>, rerun with the same MPI count.</p>';
+    html += '<p>To look at the BSE matrix itself, add <a href="manual.html#out_bse_ab"><code>out_bse_ab true</code></a>. Each MPI rank then writes its part of A (and of B for full BSE) as <code>BSE_A_' + type_tag + '_&lt;rank&gt;.dat</code>, lines <code>row col real imag</code> in Ry. The files are large; use it only for small checks.</p>';
+    html += '<p>The screened part of A is built only for half of the k pairs and the rest is filled by symmetry (<a href="manual.html#bse_screened_a_hermitian"><code>bse_screened_a_hermitian</code></a>, on by default). Set it to <code>false</code> only to compare with an older run.</p>';
     return html;
   }
 
