@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LibBSE manual: libbse.in options</title>
+<meta name="claude:search" content="Reference manual for the LibBSE input file libbse.in. One entry per option with type, default, allowed values and a plain explanation of what it does and when to change it, grouped into data paths, screening, transition space, solver, dynamical kernel, optics, memory and reserved options, followed by the output files. Formulas for the BSE kernels and the chi0 to W reconstruction are typeset.">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"></script>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --ink: #1f2933; --muted: #5f6b7a; --line: #d9dee5;
+    --accent: #1f6feb; --accent-soft: #e8f0fe;
+    --code-bg: #0f172a; --code-ink: #e2e8f0;
+    --mono: "JetBrains Mono", "Fira Code", Consolas, "Courier New", monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg); line-height: 1.55; }
+  header { background: var(--panel); border-bottom: 1px solid var(--line); padding: 16px 28px; display: flex; justify-content: space-between; align-items: baseline; }
+  header h1 { margin: 0; font-size: 20px; }
+  header a { font-size: 14px; }
+  .layout { display: grid; grid-template-columns: 260px 1fr; gap: 20px; padding: 20px 28px 80px; max-width: 1300px; margin: 0 auto; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  nav { position: sticky; top: 16px; align-self: start; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; font-size: 13px; max-height: calc(100vh - 32px); overflow: auto; }
+  nav b { display: block; margin: 8px 0 2px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  nav a { display: block; color: var(--ink); text-decoration: none; padding: 1px 0; font-family: var(--mono); font-size: 12px; }
+  nav a:hover { color: var(--accent); }
+  main { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 28px 28px; }
+  h2 { font-size: 18px; margin: 28px 0 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+  h2:first-child { border-top: none; }
+  .opt { margin: 18px 0 6px; padding-top: 6px; }
+  .opt h3 { margin: 0 0 2px; font-family: var(--mono); font-size: 15px; }
+  .opt h3 a { color: inherit; text-decoration: none; }
+  .opt h3 a:hover { color: var(--accent); }
+  .meta { font-size: 13px; color: var(--muted); margin: 0 0 6px; }
+  .meta b { color: var(--ink); font-weight: 600; }
+  p { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 12.5px; background: #eef1f5; padding: 1px 5px; border-radius: 4px; }
+  pre { background: var(--code-bg); color: var(--code-ink); font-family: var(--mono); font-size: 12.5px; padding: 10px 14px; border-radius: 8px; overflow: auto; margin: 6px 0 10px; }
+  pre .cm { color: #8b9bb4; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; margin: 6px 0 10px; }
+  th, td { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+  th { background: #f0f3f7; font-weight: 600; }
+  td code { white-space: nowrap; }
+  .warn { border-left: 4px solid #f59e0b; background: #fff4e5; color: #8a4b00; padding: 7px 12px; border-radius: 6px; margin: 8px 0; font-size: 13.5px; }
+  .note { border-left: 4px solid var(--accent); background: var(--accent-soft); padding: 7px 12px; border-radius: 6px; margin: 8px 0; font-size: 13.5px; }
+  :target { scroll-margin-top: 12px; }
+  :target h3 { background: #fff3bf; }
+  .katex { font-size: 1.02em; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>LibBSE manual: <code>libbse.in</code> options</h1>
+  <span><a href="build.html">building</a> · <a href="workflow_guide.html">workflow guide</a></span>
+</header>
+
+<div class="layout">
+<nav>
+  <b>General</b>
+  <a href="#syntax">file syntax</a>
+  <a href="#equations">equations</a>
+  <b>Data</b>
+  <a href="#input_dir">input_dir</a>
+  <a href="#input_format">input_format</a>
+  <a href="#output_dir">output_dir</a>
+  <a href="#qp_data">qp_data</a>
+  <a href="#qp_format">qp_format</a>
+  <b>Screening</b>
+  <a href="#screened_dir">screened_dir</a>
+  <a href="#screened_format">screened_format</a>
+  <a href="#chi0_coulomb_metric">chi0_coulomb_metric</a>
+  <a href="#chi0_coulomb_eigensolver">chi0_coulomb_eigensolver</a>
+  <a href="#chi0_headwing">chi0_headwing</a>
+  <a href="#out_screening_matrices">out_screening_matrices</a>
+  <a href="#bse_w_boundary_average">bse_w_boundary_average</a>
+  <b>Transition space</b>
+  <a href="#nocc">nocc</a>
+  <a href="#nvirt">nvirt</a>
+  <a href="#bse_nstates">bse_nstates</a>
+  <a href="#bse_use_fine_kgrid">bse_use_fine_kgrid</a>
+  <b>Solver</b>
+  <a href="#bse_solver">bse_solver</a>
+  <a href="#bse_spin_types">bse_spin_types</a>
+  <a href="#bse_tda">bse_tda</a>
+  <a href="#bse_ri_hartree">bse_ri_hartree</a>
+  <b>Dynamical kernel</b>
+  <a href="#bse_plasma_energy_ev">bse_plasma_energy_ev</a>
+  <b>Optics</b>
+  <a href="#abs_gauge">abs_gauge</a>
+  <a href="#velocity_kgrid">velocity_kgrid</a>
+  <a href="#velocity_file">velocity_file</a>
+  <a href="#wavefunction_gauge">wavefunction_gauge</a>
+  <a href="#spectrum_broadening_ev">spectrum_broadening_ev</a>
+  <a href="#spectrum_energy_step_ev">spectrum_energy_step_ev</a>
+  <a href="#spectrum_energy_min_ev">spectrum_energy_min_ev</a>
+  <a href="#spectrum_energy_max_ev">spectrum_energy_max_ev</a>
+  <b>Memory</b>
+  <a href="#bse_memory_optimized">bse_memory_optimized</a>
+  <a href="#bse_ri_batch_blocks">bse_ri_batch_blocks</a>
+  <a href="#bse_screened_a_hermitian">bse_screened_a_hermitian</a>
+  <a href="#out_bse_eigenvectors">out_bse_eigenvectors</a>
+  <b>Reserved</b>
+  <a href="#bse_continue">bse_continue</a>
+  <a href="#bse_q_approx_mode">bse_q_approx_mode</a>
+  <a href="#out_bse_ab">out_bse_ab</a>
+  <b>Results</b>
+  <a href="#outputs">output files</a>
+  <b>Post-processing</b>
+  <a href="#exciview">ExciView</a>
+  <a href="#exciview-settings">libbse.in for ExciView</a>
+  <a href="#exciview-convert">convert a run</a>
+  <a href="#exciview-conditional">conditional density</a>
+</nav>
+
+<main>
+
+<h2 id="syntax">File syntax</h2>
+<p>LibBSE reads one file, <code>libbse.in</code>, from the directory it is started in. There is no command-line argument for the file name. Relative paths inside the file are relative to that directory.</p>
+<pre>input_dir       aims_export      <span class="cm"># key value</span>
+qp_data = energy_qp              <span class="cm"># key = value also works</span>
+bse_spin_types  singlet triplet  <span class="cm"># lists: separated by spaces or commas</span></pre>
+<ul>
+  <li><code>#</code> and <code>!</code> start a comment.</li>
+  <li>If a key appears twice, the last one wins.</li>
+  <li>A key that LibBSE does not know is an error, so a typo stops the run before anything is read.</li>
+  <li>Keys and enumerated values are case-insensitive; paths are not.</li>
+  <li>Booleans: <code>1/0</code>, <code>true/false</code>, <code>t/f</code>, <code>.true./.false.</code>, <code>yes/no</code>.</li>
+</ul>
+<p>The run starts with <code>mpirun -np N $LIBBSE_EXE</code>. All options are listed back in the log, so you can check what was actually used.</p>
+
+<h2 id="equations">Equations the options refer to</h2>
+<p>For every k-point \(\mathbf{k}\), occupied band \(v\) and empty band \(c\) in the active window, the BSE Hamiltonian in the electron–hole basis is</p>
+\[
+A_{vc\mathbf{k},\,v'c'\mathbf{k}'} = \big(\varepsilon^{\mathrm{QP}}_{c\mathbf{k}} - \varepsilon^{\mathrm{QP}}_{v\mathbf{k}}\big)\,\delta_{vv'}\delta_{cc'}\delta_{\mathbf{k}\mathbf{k}'}
+\;+\; \alpha\, V_{vc\mathbf{k},\,v'c'\mathbf{k}'} \;-\; \beta\, W_{vc\mathbf{k},\,v'c'\mathbf{k}'} ,
+\]
+<p>with \(V\) the bare Coulomb exchange term and \(W\) the statically screened Coulomb interaction. The channel chosen with <a href="#bse_spin_types"><code>bse_spin_types</code></a> fixes \(\alpha\) and \(\beta\):</p>
+<table>
+  <tr><th>channel</th><th>\(\alpha\)</th><th>\(\beta\)</th><th>reads W</th></tr>
+  <tr><td><code>singlet</code></td><td>2</td><td>1</td><td>yes</td></tr>
+  <tr><td><code>triplet</code></td><td>0</td><td>1</td><td>yes</td></tr>
+  <tr><td><code>rpa</code></td><td>2</td><td>0</td><td>no</td></tr>
+  <tr><td><code>ipa</code></td><td>0</td><td>0</td><td>no</td></tr>
+</table>
+<p>In the Tamm–Dancoff approximation (TDA) only \(A\) is diagonalized. The full BSE adds the coupling block \(B\) and solves</p>
+\[
+\begin{pmatrix} A & B \\ -B^{*} & -A^{*} \end{pmatrix}
+\begin{pmatrix} X \\ Y \end{pmatrix}
+= \Omega \begin{pmatrix} X \\ Y \end{pmatrix} .
+\]
+<p>The matrix dimension per channel is \(N = N_{\mathbf{k}}\cdot n_{\mathrm{occ}}\cdot n_{\mathrm{virt}}\). A dense complex \(A\) takes \(16 N^2\) bytes.</p>
+
+<h2>Data</h2>
+
+<div class="opt" id="input_dir"><h3><a href="#input_dir">input_dir</a></h3>
+<p class="meta"><b>string, directory</b> · no default, required</p>
+<p>The directory with the ground-state data: structure, basis, Kohn–Sham eigenvalues and eigenvectors, RI coefficients, Coulomb matrix and the velocity matrix. This is what FHI-aims writes with <code>output librpa</code> (usually <code>aims_export/</code>) or ABACUS with <code>rpa 1</code> (<code>OUT.librpa/</code>).</p>
+<p>Quasiparticle energies and screening are <em>not</em> looked for here; they have their own options (<a href="#qp_data"><code>qp_data</code></a>, <a href="#screened_dir"><code>screened_dir</code></a>). If you change this directory, check that those two still belong to the same structure, basis and k-grid.</p>
+</div>
+
+<div class="opt" id="input_format"><h3><a href="#input_format">input_format</a></h3>
+<p class="meta"><b>string</b> · default <code>auto</code> · values <code>auto</code>, <code>librpa</code>, <code>fhi_aims</code></p>
+<p>How the files in <code>input_dir</code> are named and laid out. <code>auto</code> reads the producer tag in <code>basis_out</code>: tag <code>aims</code> means FHI-aims, anything else means the LibRPA convention (which ABACUS also uses). Set it explicitly if you want the run to fail when the data is not what you expect.</p>
+<p>This option says nothing about where the GW data came from. Example 02 has <code>input_format fhi_aims</code> together with <code>screened_format librpa_wc</code>: KS data from aims, screening from LibRPA.</p>
+</div>
+
+<div class="opt" id="output_dir"><h3><a href="#output_dir">output_dir</a></h3>
+<p class="meta"><b>string, directory</b> · default <code>libbse.d</code></p>
+<p>Where energies, amplitudes, oscillator strengths and spectra are written. Created if missing. With <a href="#bse_solver"><code>bse_solver spectrum</code></a> the existing results are read back from here, so do not reuse one output directory for runs with different settings.</p>
+</div>
+
+<div class="opt" id="qp_data"><h3><a href="#qp_data">qp_data</a></h3>
+<p class="meta"><b>string, file or directory</b> · default: same as <code>input_dir</code></p>
+<p>Where the quasiparticle energies are. Can be a file or a directory. With <a href="#qp_format"><code>qp_format energy_qp</code></a> a file path is used as is and a directory is searched for a file named <code>energy_qp</code>; with <code>fine_band</code> the file <code>GW_band_spin_1.dat</code> is read from the directory.</p>
+<p>The path is <em>not</em> joined to <code>input_dir</code>. Standalone LibRPA writes <code>energy_qp</code> into its own run directory, so examples 01, 02 and 06 use <code>qp_data energy_qp</code>; native aims GW writes it into the GW directory, so 03–05 use <code>aims_gw/energy_qp</code>.</p>
+</div>
+
+<div class="opt" id="qp_format"><h3><a href="#qp_format">qp_format</a></h3>
+<p class="meta"><b>string</b> · default <code>auto</code> · values <code>auto</code>, <code>energy_qp</code>, <code>fine_band</code></p>
+<p><code>energy_qp</code> is the block format written by LibRPA and by the conversion scripts: k-point, occupation, KS energy and QP energy per band, in Hartree. It works for both the coarse grid and a fine grid. <code>fine_band</code> is the older LibRPA table <code>GW_band_spin_1.dat</code> and is kept for old data.</p>
+<p><code>auto</code> only recognizes a file that is literally named <code>energy_qp</code>. If your file has another name, for instance <code>energy_qp_fine</code> in example 07, write <code>qp_format energy_qp</code> or LibBSE will not find it. LibBSE never reads aims <code>GW_band*.out</code> directly; convert them first with <code>band_to_energy_qp.py</code>.</p>
+<p>The k-points in the QP file must cover the grid the BSE runs on.</p>
+</div>
+
+<h2>Screening</h2>
+
+<div class="opt" id="screened_dir"><h3><a href="#screened_dir">screened_dir</a></h3>
+<p class="meta"><b>string, directory</b> · default <code>&lt;parent of input_dir&gt;/librpa.d</code></p>
+<p>Directory with the screening data. What is expected inside depends on <a href="#screened_format"><code>screened_format</code></a>. Only the <code>singlet</code> and <code>triplet</code> channels read it; a run with only <code>rpa</code> or <code>ipa</code> ignores it.</p>
+<p>The default only fits the LibRPA layout of example 01. For aims GW data the files are in the GW run directory (<code>aims_gw</code>), and for the LibRPA zero-frequency χ₀ export in <code>librpa.d/chi0_static</code>, so those runs must set it.</p>
+</div>
+
+<div class="opt" id="screened_format"><h3><a href="#screened_format">screened_format</a></h3>
+<p class="meta"><b>string</b> · default <code>librpa_wc</code> · values <code>librpa_wc</code>, <code>fhi_aims_w</code>, <code>fhi_aims_chi0</code>, <code>librpa_chi0</code>, <code>full_w_binary</code></p>
+<p>What kind of screening is on disk and, with that, how LibBSE turns it into the \(W\) it needs. The screening data comes in three flavours: the correlation part \(W_c = W - V\), the full \(W\), or the bare polarizability \(\chi_0\). The bare Coulomb interaction must be added exactly once, and this option decides who adds it.</p>
+<table>
+  <tr><th>value</th><th>files</th><th>what LibBSE does</th><th>examples</th></tr>
+  <tr><td><code>librpa_wc</code></td><td><code>Wc_Mu_*_Nu_*_iR_*_ifreq_0.mtx</code></td><td>reads \(W_c(\mathbf{R})\) at the lowest frequency index and adds the truncated Coulomb once: \(W = W_c + V_{\mathrm{cut}}\)</td><td>01, 02, 07</td></tr>
+  <tr><td><code>fhi_aims_w</code></td><td><code>periodic_gw_w_q_*_rank_*.dat</code> (+ <code>aims_symmetry_all.dat</code> and <code>aims_delta_q_*.dat</code> with <code>periodic_gw_optimize_kgrid_symmetry all</code>)</td><td>reads the full \(W(\mathbf{q})\) at the lowest \(|i\omega|\) and uses it as is</td><td>03, 08</td></tr>
+  <tr><td><code>fhi_aims_chi0</code></td><td><code>periodic_gw_chi0_q_*_rank_*.dat</code> (+ <code>aims_symmetry_all.dat</code> and <code>aims_delta_q_*.dat</code> with <code>periodic_gw_optimize_kgrid_symmetry all</code>)</td><td>reads \(\chi_0(\mathbf{q})\) and rebuilds \(W\) (see <a href="#chi0_coulomb_metric">below</a>)</td><td>04, 05</td></tr>
+  <tr><td><code>librpa_chi0</code></td><td><code>chi0_rf.info</code> + <code>Chi0_Mu_*</code>, or <code>chi0_q.info</code></td><td>reads LibRPA \(\chi_0\) and rebuilds \(W\)</td><td>06</td></tr>
+  <tr><td><code>full_w_binary</code></td><td>binary full W</td><td>reads a binary \(W\); requires \(\omega = 0\) exactly and all coarse q-points</td><td>—</td></tr>
+</table>
+<div class="warn">Frequency index 0 is the <em>lowest imaginary frequency of the GW grid</em>, not \(\omega = 0\). Only the LibRPA <code>output_chi0_static</code> export (example 06) is strictly static. For the others the "static" BSE uses the lowest-frequency screening as an approximation.</div>
+</div>
+
+<div class="opt" id="chi0_coulomb_metric"><h3><a href="#chi0_coulomb_metric">chi0_coulomb_metric</a></h3>
+<p class="meta"><b>string</b> · default <code>full</code> · values <code>full</code>, <code>single_cut</code> · only for χ₀ input</p>
+<p>When LibBSE gets \(\chi_0\) instead of \(W\), it builds \(W\) itself. Two Coulomb matrices are involved: the full one \(V\) for the dielectric function and the truncated one \(V_{\mathrm{cut}}\) for the interaction outside. With <code>full</code>:</p>
+\[
+\varepsilon(\mathbf{q}) = I - \sqrt{V}\,\chi_0(\mathbf{q})\,\sqrt{V}, \qquad
+W(\mathbf{q}) = \sqrt{V_{\mathrm{cut}}}\;\varepsilon^{-1}(\mathbf{q})\;\sqrt{V_{\mathrm{cut}}} .
+\]
+<p>Square roots and inverses are of the whole auxiliary-basis matrix, not element by element. This is the convention production GW codes use, and what examples 04–06 use.</p>
+<p><code>single_cut</code> replaces \(V\) inside \(\varepsilon\) by \(V_{\mathrm{cut}}\) as well. It is a control model for comparisons and does not reproduce the GW screening. It cannot be combined with <a href="#chi0_headwing"><code>chi0_headwing true</code></a>.</p>
+</div>
+
+<div class="opt" id="chi0_coulomb_eigensolver"><h3><a href="#chi0_coulomb_eigensolver">chi0_coulomb_eigensolver</a></h3>
+<p class="meta"><b>string</b> · default <code>elpa</code> · values <code>elpa</code>, <code>scalapack</code> · only for χ₀ input</p>
+<p>\(\sqrt{V}\) is computed from the eigendecomposition \(V = Z\,\mathrm{diag}(\lambda)\,Z^{\dagger}\), \(\sqrt{V} = Z\,\mathrm{diag}(\sqrt{\lambda})\,Z^{\dagger}\), dropping numerically negative \(\lambda\). <code>elpa</code> uses the two-stage ELPA solver with <code>OMP_NUM_THREADS</code> threads. <code>scalapack</code> is the old <code>pzheev</code> path, essentially single-threaded; at an auxiliary basis of ~17 000 functions it takes more than 2000 s per q-point. Keep <code>elpa</code> unless you are checking the two against each other. Results differ only by rounding.</p>
+</div>
+
+<div class="opt" id="chi0_headwing"><h3><a href="#chi0_headwing">chi0_headwing</a></h3>
+<p class="meta"><b>boolean</b> · default <code>true</code> · only for χ₀ input; needs <code>chi0_coulomb_metric full</code></p>
+<p>At \(\mathbf{q} \to 0\) the Coulomb interaction diverges. The "head" is that singular channel of \(\varepsilon\) and the "wings" are its couplings to the rest. With this on, LibBSE lets LibRPA replace them by their analytic long-wavelength limit (using the velocity matrix) and averages over the small cell around Γ. Turning it off gives a different, generally worse, result and is only for comparison. It does nothing for \(W\) or \(W_c\) input, where the head and wings are already in the data.</p>
+</div>
+
+<div class="opt" id="out_screening_matrices"><h3><a href="#out_screening_matrices">out_screening_matrices</a></h3>
+<p class="meta"><b>boolean</b> · default <code>false</code> · only for χ₀ input</p>
+<p>Writes <code>screening_q_&lt;i&gt;.bin</code> for every coarse q-point: an int32 dimension, four float64 (fractional q and frequency in Hartree), then \(\sqrt{V_{\mathrm{cut}}}\) and \(\varepsilon^{-1}\) as row-major complex128. It is a debugging aid for the \(\chi_0 \to W\) step. The files are binary; <code>np.fromfile</code>, not <code>np.loadtxt</code>.</p>
+</div>
+
+<div class="opt" id="bse_w_boundary_average"><h3><a href="#bse_w_boundary_average">bse_w_boundary_average</a></h3>
+<p class="meta"><b>boolean</b> · default <code>false</code> · static screening only</p>
+<p>On an even k-grid the zone-boundary point \(\mathbf{q} = \pm\tfrac12\mathbf{b}\) is its own image. When \(W\) is interpolated from the coarse to a fine grid, this option averages the two symmetric images at the boundary instead of taking one of them. It is an experimental setting studied for the interpolated runs and is rejected together with <a href="#bse_plasma_energy_ev"><code>bse_plasma_energy_ev</code></a> &gt; 0.</p>
+</div>
+
+<h2>Transition space</h2>
+
+<div class="opt" id="nocc"><h3><a href="#nocc">nocc</a></h3>
+<p class="meta"><b>integer</b> · default <code>4</code></p>
+<p>Number of occupied bands in the BSE, counted downwards from the valence-band maximum. It is not the number of electrons and not the total number of occupied bands. Silicon with an all-electron aims basis has core bands 1–10 and valence bands 11–14, so <code>nocc 4</code> picks 11–14; with an ABACUS pseudopotential the same four bands are 1–4. The GW step must have produced QP energies for all of them.</p>
+</div>
+
+<div class="opt" id="nvirt"><h3><a href="#nvirt">nvirt</a></h3>
+<p class="meta"><b>integer</b> · default <code>4</code></p>
+<p>Number of empty bands, counted upwards from the conduction-band minimum. More bands need more QP energies and wavefunctions from the previous steps; LibBSE cannot compute missing ones. Cutting through a degenerate group of bands makes results depend on how the DFT code happened to rotate the degenerate subspace, so avoid that.</p>
+</div>
+
+<div class="opt" id="bse_nstates"><h3><a href="#bse_nstates">bse_nstates</a></h3>
+<p class="meta"><b>integer</b> · default <code>-1</code> · values <code>-1</code> or 1 … \(N\)</p>
+<p>How many of the lowest excitations to keep. <code>-1</code> keeps all \(N = N_{\mathbf{k}}\, n_{\mathrm{occ}}\, n_{\mathrm{virt}}\). The matrix is still built and diagonalized in full; this only trims the output and the spectrum, so states above the cut no longer contribute to the broadened spectrum.</p>
+</div>
+
+<div class="opt" id="bse_use_fine_kgrid"><h3><a href="#bse_use_fine_kgrid">bse_use_fine_kgrid</a></h3>
+<p class="meta"><b>integer</b> · default <code>1</code> · values <code>0</code>, <code>1</code></p>
+<p><code>0</code>: the BSE runs on the SCF k-grid with the SCF wavefunctions; the QP file must be on the same grid.</p>
+<p><code>1</code>: the BSE runs on a finer grid given by the band data (<code>band_kpath_info</code>, <code>band_KS_eigenvector_k_*</code>). RI coefficients and \(W\) still come from the coarse grid in real space and are Fourier-transformed to the fine k-points; the velocity operator is rebuilt from its local representation.</p>
+<div class="warn">The default is <code>1</code>. A single-grid run that forgets this line fails because the band files do not exist. Examples 01–06 set it to 0, examples 07–08 to 1.</div>
+</div>
+
+<h2>Solver</h2>
+
+<div class="opt" id="bse_solver"><h3><a href="#bse_solver">bse_solver</a></h3>
+<p class="meta"><b>string</b> · default <code>elpa</code> · values <code>elpa</code>, <code>spectrum</code></p>
+<p><code>elpa</code> builds the matrix, diagonalizes it with ELPA and computes the optical quantities. A pure <code>ipa</code> run skips the matrix and lists the transitions directly.</p>
+<p><code>spectrum</code> skips building and diagonalizing. It reads the energies and the per-rank amplitude files from <code>output_dir</code> and redoes only the optics. Use it to change the broadening or the energy grid. It needs the same number of MPI ranks as the run that wrote the amplitudes, and it cannot be combined with a positive <a href="#bse_plasma_energy_ev"><code>bse_plasma_energy_ev</code></a>.</p>
+</div>
+
+<div class="opt" id="bse_spin_types"><h3><a href="#bse_spin_types">bse_spin_types</a></h3>
+<p class="meta"><b>list of strings</b> · default <code>singlet triplet</code> · values any non-empty set of <code>singlet</code>, <code>triplet</code>, <code>rpa</code>, <code>ipa</code></p>
+<p>Which channels to solve; each gets its own matrix and its own output files. The coefficients are in the <a href="#equations">equations</a> table. <code>singlet</code> is the optical one. <code>singlet</code> and <code>rpa</code> need <a href="#bse_ri_hartree"><code>bse_ri_hartree 1</code></a>; <code>singlet</code> and <code>triplet</code> need screening; <code>ipa</code> alone needs <a href="#bse_tda"><code>bse_tda tda</code></a>. The default solves two channels, which doubles the time; the examples set <code>singlet</code> only.</p>
+</div>
+
+<div class="opt" id="bse_tda"><h3><a href="#bse_tda">bse_tda</a></h3>
+<p class="meta"><b>string</b> · default <code>both</code> · values <code>tda</code>, <code>full</code>, <code>both</code></p>
+<p><code>tda</code> diagonalizes \(A\) only. <code>full</code> solves the coupled problem with \(A\) and \(B\) through the ELPA skew-symmetric interface and writes energies and X/Y amplitudes with a <code>full</code> tag in the file name. <code>both</code> does the two in turn for every channel. The full problem is twice the size, so budget \(2 \times 16 N^2\) bytes. The effective dynamical kernel requires <code>tda</code>.</p>
+<div class="warn">The default is <code>both</code>. Write <code>bse_tda tda</code> unless you really want both sets.</div>
+</div>
+
+<div class="opt" id="bse_ri_hartree"><h3><a href="#bse_ri_hartree">bse_ri_hartree</a></h3>
+<p class="meta"><b>boolean</b> · default <code>true</code></p>
+<p>Whether the bare exchange term \(V\) is built from the RI coefficients. <code>singlet</code> and <code>rpa</code> have \(\alpha = 2\) and need it; a run with only <code>triplet</code> or <code>ipa</code> may set it to 0 and save the work. It has no effect on \(W\).</p>
+</div>
+
+<h2>Dynamical kernel</h2>
+
+<div class="opt" id="bse_plasma_energy_ev"><h3><a href="#bse_plasma_energy_ev">bse_plasma_energy_ev</a></h3>
+<p class="meta"><b>real, eV</b> · default <code>0</code> · values finite, ≥ 0</p>
+<p>Zero means the usual static \(W\). A positive value \(P\) switches on a one-shot dynamical correction. It needs \(\chi_0\) input, <code>bse_tda tda</code>, <code>bse_solver elpa</code> and at least one of <code>singlet</code>/<code>triplet</code>.</p>
+<p>LibBSE first solves the static problem and takes its lowest excitation \(\Omega_0\). With the smallest direct QP gap of the active window \(E_g\) the binding energy is \(E_b = E_g - \Omega_0\). Then, in the eigenbasis of the static inverse dielectric matrix, each eigenvalue \(d \in [0,1]\) of \(\varepsilon^{-1}\) is rescaled by</p>
+\[
+f(d) = 1 - \frac{P\,(1-d)}{P + E_b\sqrt{1-d}} ,
+\]
+<p>\(W\) is rebuilt from the rescaled matrix and the BSE is solved once more. All states share this one kernel; there is no state-by-state self-consistency. \(P\) is a material-dependent model parameter (a plasmon energy); the examples use 15 eV only as a demonstration value.</p>
+<p>The usual output files then hold the dynamical result, and <code>static_excitation_*.dat</code> / <code>dynamical_*.dat</code> keep the static energies and the shifts.</p>
+</div>
+
+<h2>Optics</h2>
+
+<div class="opt" id="abs_gauge"><h3><a href="#abs_gauge">abs_gauge</a></h3>
+<p class="meta"><b>string</b> · default <code>velocity</code> · values <code>velocity</code> only</p>
+<p>Transition dipoles are computed in the velocity gauge: the momentum matrix element divided by the KS transition energy, then contracted with the exciton amplitudes. <code>length</code> is not implemented. The optics step always runs, so every run needs a <code>velocity_matrix</code> in <code>input_dir</code> (from <code>rpa_out_vel 1</code> in ABACUS or from <code>mommat.h5</code> through <code>aims_mommat_to_velocity.py</code> for aims).</p>
+</div>
+
+<div class="opt" id="velocity_kgrid"><h3><a href="#velocity_kgrid">velocity_kgrid</a></h3>
+<p class="meta"><b>string</b> · default <code>coarse</code> · values <code>coarse</code>, <code>fine</code></p>
+<p>On which grid the velocity matrix is given. <code>coarse</code>: <code>input_dir/velocity_matrix</code> is on the SCF grid. In a fine-grid run it is transformed in the atomic-orbital basis from k to R and back to the fine k-points. That is exact only if the velocity matrix decays inside the coarse-grid supercell, so be careful with very small coarse grids.</p>
+<p><code>fine</code>: the velocity matrix is already on the fine grid (same k-point order as <code>band_kpath_info</code>) and is read from <a href="#velocity_file"><code>velocity_file</code></a>. Only with <code>bse_use_fine_kgrid 1</code>.</p>
+</div>
+
+<div class="opt" id="velocity_file"><h3><a href="#velocity_file">velocity_file</a></h3>
+<p class="meta"><b>string, file</b> · default: <code>input_dir/velocity_matrix</code></p>
+<p>Path of the fine-grid velocity matrix for <code>velocity_kgrid fine</code>. Same text or binary format as <code>velocity_matrix</code>. The file has no k-coordinates, so LibBSE can only check the number of k-points; the order is your responsibility.</p>
+<div class="warn">The file must be computed with the same eigenvectors as the fine-grid <code>band_KS_eigenvector_k_*</code>. A <code>mommat.h5</code> from a separate aims SCF on the fine grid uses that SCF's eigenvectors; if the band eigenvectors come from another run, the per-state phases differ and the interference terms in the dipoles are wrong. <code>wavefunction_gauge</code> does not fix this. For aims, convert with <code>tools/Formats/aims_mommat_to_velocity.py SCF_DIR --band-gauge-dir BAND_DIR</code>. It moves the velocity onto the band eigenvectors. SCF_DIR needs <code>KS_eigenvector_*.dat</code> with all states; BAND_DIR holds <code>band_KS_eigenvector_k_*.txt</code>.</div>
+</div>
+
+<div class="opt" id="wavefunction_gauge"><h3><a href="#wavefunction_gauge">wavefunction_gauge</a></h3>
+<p class="meta"><b>string</b> · default <code>auto</code> · values <code>auto</code>, <code>native</code>, <code>first_k</code></p>
+<p>Which phase convention the KS eigenvectors are brought to before the optics. <code>native</code> keeps the phases the DFT code wrote, which are the ones the RI coefficients were built with. <code>first_k</code> multiplies every band at every k-point by a scalar so that its overlap with the same band at the first k-point is real positive; this is the convention the older ABACUS path used. <code>auto</code> picks <code>native</code> for aims data and <code>first_k</code> for LibRPA/ABACUS data.</p>
+<p>A scalar phase cannot undo a rotation inside a degenerate group of bands, so <code>first_k</code> is not a general fix for gauge differences.</p>
+</div>
+
+<div class="opt" id="spectrum_broadening_ev"><h3><a href="#spectrum_broadening_ev">spectrum_broadening_ev</a></h3>
+<p class="meta"><b>real, eV</b> · default <code>0.10</code> · values &gt; 0</p>
+<p>Half width at half maximum \(\gamma\) of the Lorentzian used to turn the discrete states into a spectrum,</p>
+\[
+S(E) = \sum_n f_n \,\frac{1}{\pi}\,\frac{\gamma}{(E-\Omega_n)^2 + \gamma^2} .
+\]
+<p>The full width is \(2\gamma\). It changes peak heights and widths, not the excitation energies, and it does not stand in for k-point convergence.</p>
+</div>
+
+<div class="opt" id="spectrum_energy_step_ev"><h3><a href="#spectrum_energy_step_ev">spectrum_energy_step_ev</a></h3>
+<p class="meta"><b>real, eV</b> · default <code>0.01</code> · values &gt; 0</p>
+<p>Spacing of the energy grid the spectrum is written on. Keep it well below \(\gamma\) (the examples use \(\gamma/10\)), otherwise sharp peaks are missed.</p>
+</div>
+
+<div class="opt" id="spectrum_energy_min_ev"><h3><a href="#spectrum_energy_min_ev">spectrum_energy_min_ev</a></h3>
+<p class="meta"><b>real, eV</b> · default <code>0.0</code> · values ≥ 0</p>
+<p>First energy of the spectrum grid.</p>
+</div>
+
+<div class="opt" id="spectrum_energy_max_ev"><h3><a href="#spectrum_energy_max_ev">spectrum_energy_max_ev</a></h3>
+<p class="meta"><b>real, eV</b> · default <code>-1.0</code></p>
+<p>Last energy of the spectrum grid. Any negative number means "highest kept excitation plus \(5\gamma\)". A non-negative value is used as given and must not be below the minimum. The examples set 12.0 to get the same 1201-point grid in every run. It does not limit which states are computed; states above it still contribute through their Lorentzian tails.</p>
+</div>
+
+<h2>Memory and performance</h2>
+
+<div class="opt" id="bse_memory_optimized"><h3><a href="#bse_memory_optimized">bse_memory_optimized</a></h3>
+<p class="meta"><b>boolean</b> · default <code>true</code></p>
+<p>Frees the BSE matrix as soon as it has been diagonalized and builds the RI contractions in batches instead of all at once. Leave it on; <code>false</code> is the old behaviour for comparison.</p>
+</div>
+
+<div class="opt" id="bse_ri_batch_blocks"><h3><a href="#bse_ri_batch_blocks">bse_ri_batch_blocks</a></h3>
+<p class="meta"><b>integer</b> · default <code>64</code> · values ≥ 0</p>
+<p>How many k-pair blocks of the RI contraction each rank receives per batch when <code>bse_memory_optimized</code> is on. Larger batches need more memory per rank and fewer rounds of communication. <code>0</code> switches to the old unbatched path.</p>
+</div>
+
+<div class="opt" id="bse_screened_a_hermitian"><h3><a href="#bse_screened_a_hermitian">bse_screened_a_hermitian</a></h3>
+<p class="meta"><b>boolean</b> · default <code>false</code> · needs <code>bse_memory_optimized true</code> and <code>bse_ri_batch_blocks ≥ 2</code></p>
+<p>The screened part of \(A\) is Hermitian, \(W_{\mathbf{k}\mathbf{k}'} = W_{\mathbf{k}'\mathbf{k}}^{\dagger}\). With this on, only one of each pair of k-blocks is computed and the other is filled by conjugate transposition, roughly halving the time of the \(W\) contraction. It applies to \(A\) only, not to \(B\).</p>
+</div>
+
+<div class="opt" id="out_bse_eigenvectors"><h3><a href="#out_bse_eigenvectors">out_bse_eigenvectors</a></h3>
+<p class="meta"><b>boolean</b> · default <code>true</code></p>
+<p>Writes the distributed amplitude files <code>Excitation_Amplitude_*</code>. They are needed for a later <code>bse_solver spectrum</code> run, for ExciView and for the conditional-density tools. Set it to <code>false</code> only for very large runs where the amplitudes are not wanted (for \(N \approx 10^5\) they are many gigabytes).</p>
+</div>
+
+<h2>Reserved</h2>
+
+<div class="opt" id="bse_continue"><h3><a href="#bse_continue">bse_continue</a></h3>
+<p class="meta"><b>integer</b> · default <code>0</code> · only <code>0</code> accepted</p>
+<p>Old restart switch. Restarting the matrix build is not implemented; any other value is an error. To redo only the optics use <a href="#bse_solver"><code>bse_solver spectrum</code></a>.</p>
+</div>
+
+<div class="opt" id="bse_q_approx_mode"><h3><a href="#bse_q_approx_mode">bse_q_approx_mode</a></h3>
+<p class="meta"><b>integer</b> · default <code>0</code> · only <code>0</code> accepted</p>
+<p>Old switch for approximate momentum-transfer handling. Only the explicit real-space phase path exists; any other value is an error.</p>
+</div>
+
+<div class="opt" id="out_bse_ab"><h3><a href="#out_bse_ab">out_bse_ab</a></h3>
+<p class="meta"><b>boolean</b> · default <code>false</code> · only <code>false</code> accepted</p>
+<p>Would dump the distributed \(A\) and \(B\) matrices. Not implemented; <code>true</code> is rejected. For the screening intermediates use <a href="#out_screening_matrices"><code>out_screening_matrices</code></a>.</p>
+</div>
+
+<h2 id="outputs">Output files</h2>
+<p>All in <a href="#output_dir"><code>output_dir</code></a>. <code>&lt;type&gt;</code> is the channel name; full-BSE files carry an extra <code>full</code> tag.</p>
+<table>
+  <tr><th>file</th><th>content</th></tr>
+  <tr><td><code>Excitation_Energy_&lt;type&gt;.dat</code></td><td>Excitation energies \(\Omega_n\) in <b>Ry</b>, several per line; count the values, not the lines.</td></tr>
+  <tr><td><code>Excitation_Amplitude_&lt;type&gt;_&lt;rank&gt;.dat</code></td><td>Exciton amplitudes, one file per MPI rank. Keep all of them together; a <code>spectrum</code> run needs the same rank count.</td></tr>
+  <tr><td><code>oscillator_strength_&lt;type&gt;_tda.dat</code></td><td>Columns: state, \(E\) in eV, \(f_x\), \(f_y\), \(f_z\), \(f_{\mathrm{iso}}\).</td></tr>
+  <tr><td><code>spectrum_&lt;type&gt;_tda.dat</code></td><td>\(S(E)\) on the energy grid: broadened oscillator-strength density in eV⁻¹. It is not \(\varepsilon_2\); the two differ by a factor that depends on cell volume and energy.</td></tr>
+  <tr><td><code>static_excitation_&lt;type&gt;.dat</code>, <code>dynamical_&lt;type&gt;.dat</code></td><td>Dynamical-kernel runs only: the static energies (Ry) and the shift dynamical − static (eV).</td></tr>
+  <tr><td><code>screening_q_&lt;i&gt;.bin</code></td><td>Only with <code>out_screening_matrices true</code>: binary \(\sqrt{V_{\mathrm{cut}}}\) and \(\varepsilon^{-1}\) per coarse q-point.</td></tr>
+</table>
+<p>A quick check after a run: the number of values in <code>Excitation_Energy_&lt;type&gt;.dat</code> must equal \(N_{\mathbf{k}}\, n_{\mathrm{occ}}\, n_{\mathrm{virt}}\) (or <code>bse_nstates</code>), and the first column of the oscillator-strength file must be those energies converted to eV (1 Ry = 13.6057 eV).</p>
+
+<h2 id="exciview">Post-processing with ExciView</h2>
+<p>ExciView (bundled in <code>tools/ExciView/</code>, BSD 3-Clause) analyzes the exciton amplitudes LibBSE writes. For a LibBSE run it provides k-point and band weights, dominant transitions, and the real-space <em>conditional density</em>: the electron density for a hole fixed at one position (or the hole density for a fixed electron),</p>
+\[
+\rho_{\mathrm{e}}(\mathbf{r}\,|\,\mathbf{r}_{\mathrm{h}}) = \Big|\sum_{vc\mathbf{k}} A^{S}_{vc\mathbf{k}}\;\psi_{c\mathbf{k}}(\mathbf{r})\,\psi^{*}_{v\mathbf{k}}(\mathbf{r}_{\mathrm{h}})\Big|^{2},
+\]
+<p>summed coherently over the retained transitions of state \(S\) (for full BSE with the \(X\) and \(Y\) amplitudes). The sum needs the Bloch orbitals \(\psi_{n\mathbf{k}}(\mathbf{r})\) on a real-space grid, which FHI-aims exports as cube files. The ABACUS route has no orbital export, so the conditional density is an FHI-aims-only feature; the weights and transition reports work for any run.</p>
+<pre>python -m pip install tools/ExciView          <span class="cm"># NumPy only; ".[full]" adds ASE and SciPy</span></pre>
+
+<div class="opt" id="exciview-settings"><h3><a href="#exciview-settings">libbse.in settings for ExciView</a></h3>
+<p>Set these before the BSE run, otherwise the amplitudes are missing or in the wrong gauge:</p>
+<table>
+  <tr><th>option</th><th>value</th><th>why</th></tr>
+  <tr><td><a href="#out_bse_eigenvectors"><code>out_bse_eigenvectors</code></a></td><td><code>true</code> (default)</td><td>writes the amplitude files ExciView reads</td></tr>
+  <tr><td><a href="#wavefunction_gauge"><code>wavefunction_gauge</code></a></td><td><code>native</code></td><td>the amplitudes must carry the same phases as the orbital cubes; <code>first_k</code> breaks the coherent sum</td></tr>
+  <tr><td><a href="#bse_use_fine_kgrid"><code>bse_use_fine_kgrid</code></a></td><td><code>0</code></td><td>cubes exist only on the SCF mesh</td></tr>
+  <tr><td><a href="#bse_tda"><code>bse_tda</code></a></td><td><code>tda</code>, <code>full</code> or <code>both</code></td><td>pick what you want to analyze; <code>--bse-mode</code> below selects it</td></tr>
+  <tr><td><a href="#nocc"><code>nocc</code></a>, <a href="#nvirt"><code>nvirt</code></a></td><td>—</td><td>remember the band window: ExciView needs the one-based index of the first retained valence band (<code>--v-start</code>) and first virtual band (<code>--c-start</code>)</td></tr>
+</table>
+<p>The template <code>examples/09_libbse_exciview_analysis/libbse_exciview.in</code> has these set. The orbital cubes come from the FHI-aims export run (<code>aims_export/</code>): <code>exciview-conditional prepare</code> writes the <code>cube</code> requests (<code>cube_cond_snippet.in</code>) that go into that <code>control.in</code>, so run it before step 1 of the workflow.</p>
+</div>
+
+<div class="opt" id="exciview-convert"><h3><a href="#exciview-convert">Convert a finished run</a></h3>
+<p>Collects the per-rank amplitude files, energies and oscillator strengths into one NPZ. Band indices are one based; for LiF with valence bands 4–6 and the first conduction band 7:</p>
+<pre>python3 tools/Formats/libbse_to_exciview.py RUN_DIR --v-start 4 --c-start 7 -o excitons.npz
+    [--spin singlet|triplet|rpa|ipa]   <span class="cm"># channel, default singlet</span>
+    [--bse-mode tda|full]              <span class="cm"># which solution, default tda</span>
+    [--states 0 1 2]                   <span class="cm"># zero-based states to keep; default all</span></pre>
+<p><code>RUN_DIR</code> is the directory holding <code>libbse.in</code>; the output directory is taken from it. The NPZ is what the interactive <code>exciview</code> menus and <code>exciview-report</code> consume for k-point/band weights and dominant transitions (menu 5 needs no cubes).</p>
+</div>
+
+<div class="opt" id="exciview-conditional"><h3><a href="#exciview-conditional">Conditional density</a></h3>
+<p>First check that the cubes and the amplitudes agree (orbital norms, translated Bloch phases), then compute the density:</p>
+<pre>exciview-conditional validate RUN_DIR --orbitals aims_export --producer libbse --json
+exciview-conditional run --source RUN_DIR --orbitals aims_export \
+    --states 0 1 2 --spin singlet --bse-mode tda --v-start 4 --c-start 7 \
+    --fix hole --atom 2 --offset 0.25 0 0 \
+    --output-prefix conditional-tda --write-cube --crop-cells 2 2 2</pre>
+<table>
+  <tr><th>flag</th><th>meaning</th></tr>
+  <tr><td><code>--source</code></td><td>LibBSE run directory or an NPZ from the converter</td></tr>
+  <tr><td><code>--orbitals</code></td><td>directory with the FHI-aims orbital cubes (the export directory)</td></tr>
+  <tr><td><code>--state N</code> / <code>--states N M …</code></td><td>zero-based exciton index; several indices are summed incoherently (use this for degenerate states)</td></tr>
+  <tr><td><code>--spin</code>, <code>--bse-mode</code></td><td>channel and TDA/full, as in the converter</td></tr>
+  <tr><td><code>--v-start</code>, <code>--c-start</code></td><td>one-based first valence and first virtual band of the BSE window</td></tr>
+  <tr><td><code>--fix hole|electron</code></td><td>which particle is fixed; the density of the other is written</td></tr>
+  <tr><td><code>--atom I --offset x y z</code> or <code>--position x y z</code></td><td>fixed position: one-based atom index plus a Cartesian offset in Å, or an absolute position in Å</td></tr>
+  <tr><td><code>--output-prefix</code></td><td>prefix of the NPZ/JSON output (density in Å⁻³ on the full Born–von Kármán cell)</td></tr>
+  <tr><td><code>--write-cube --crop-cells a b c</code></td><td>also write a cube (bohr⁻³) cropped to a×b×c unit cells for visualization</td></tr>
+  <tr><td><code>--cube-unit bohr^-3/2</code></td><td>only if FHI-aims wrote the orbital cubes with <code>cube_content_unit bohr</code></td></tr>
+</table>
+<p>Typical numbers to report from the JSON: the enclosed-probability radius and the RMS electron–hole distance (2.018 Å for the LiF example with states 0–2). Full walkthrough with the FHI-aims control files: <code>examples/09_libbse_exciview_analysis/README.md</code>; ExciView's own docs: <code>tools/ExciView/docs/</code>.</p>
+</div>
+
+</main>
+</div>
+
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  if (window.renderMathInElement) {
+    renderMathInElement(document.body, {
+      delimiters: [
+        { left: "\\[", right: "\\]", display: true },
+        { left: "\\(", right: "\\)", display: false }
+      ],
+      throwOnError: false
+    });
+  }
+});
+</script>
+<!-- easter egg: click the title 10 times or type "meow" -->
+<style>
+  .egg-runner { position: fixed; bottom: 14px; left: -60px; font-size: 34px; z-index: 9999; pointer-events: none; }
+  .egg-squirrel { left: -20px; animation: egg-walk 4s linear forwards, egg-hop 0.5s ease-in-out 8; }
+  .egg-acorn { left: 8px; bottom: 30px; font-size: 18px; animation: egg-walk 4s linear forwards, egg-hop 0.5s ease-in-out 8; }
+  .egg-cat { left: -70px; animation: egg-walk 4s linear forwards; }
+  .egg-heart { position: fixed; bottom: 52px; right: 92px; font-size: 26px; z-index: 9999; opacity: 0; pointer-events: none; animation: egg-pop 1.6s ease-out 4.1s forwards; }
+  @keyframes egg-walk {
+    0%   { translate: 0 0; }
+    100% { translate: calc(100vw - 140px) 0; }
+  }
+  @keyframes egg-hop {
+    0%, 100% { transform: translateY(0); }
+    50%      { transform: translateY(-16px); }
+  }
+  @keyframes egg-pop {
+    0%   { opacity: 0; transform: translateY(0) scale(0.5); }
+    30%  { opacity: 1; transform: translateY(-10px) scale(1.2); }
+    100% { opacity: 0; transform: translateY(-40px) scale(1); }
+  }
+  .egg-fade { transition: opacity 0.8s; opacity: 0; }
+  @media (prefers-reduced-motion: reduce) {
+    .egg-squirrel, .egg-cat, .egg-acorn { animation: none; left: auto; right: 70px; }
+    .egg-acorn { right: 62px; }
+    .egg-cat { right: 110px; }
+  }
+</style>
+<script>
+(function () {
+  var egg_running = false;
+  var egg_title_clicks = 0;
+  var egg_title_timer = null;
+  var egg_typed_keys = "";
+
+  function egg_play() {
+    if (egg_running) return;
+    egg_running = true;
+    var egg_squirrel = document.createElement("div");
+    egg_squirrel.className = "egg-runner egg-squirrel";
+    egg_squirrel.textContent = "🐿️";
+    var egg_cat = document.createElement("div");
+    egg_cat.className = "egg-runner egg-cat";
+    egg_cat.textContent = "🐱";
+    var egg_acorn = document.createElement("div");
+    egg_acorn.className = "egg-runner egg-acorn";
+    egg_acorn.textContent = "🌰";
+    var egg_heart = document.createElement("div");
+    egg_heart.className = "egg-heart";
+    egg_heart.textContent = "💛";
+    document.body.appendChild(egg_squirrel);
+    document.body.appendChild(egg_cat);
+    document.body.appendChild(egg_acorn);
+    document.body.appendChild(egg_heart);
+    // squirrel (with its acorn) and cat walk across together; after the heart, fade out and clean up
+    setTimeout(function () {
+      egg_squirrel.classList.add("egg-fade");
+      egg_cat.classList.add("egg-fade");
+      egg_acorn.classList.add("egg-fade");
+    }, 5800);
+    setTimeout(function () {
+      egg_squirrel.remove();
+      egg_cat.remove();
+      egg_acorn.remove();
+      egg_heart.remove();
+      egg_running = false;
+    }, 6800);
+  }
+
+  // trigger 1: ten clicks on the page title within 2 seconds of each other
+  var egg_title = document.querySelector("header h1");
+  if (egg_title) {
+    egg_title.addEventListener("click", function () {
+      egg_title_clicks += 1;
+      clearTimeout(egg_title_timer);
+      egg_title_timer = setTimeout(function () { egg_title_clicks = 0; }, 2000);
+      if (egg_title_clicks >= 10) {
+        egg_title_clicks = 0;
+        egg_play();
+      }
+    });
+  }
+
+  // trigger 2: type "meow" anywhere outside an input field.
+  // event.code is the physical key (KeyM, KeyE, ...), so this also works
+  // when a Chinese input method turns event.key into "Process".
+  document.addEventListener("keydown", function (event) {
+    var egg_target_tag = event.target && event.target.tagName;
+    if (egg_target_tag === "INPUT" || egg_target_tag === "TEXTAREA") return;
+    var egg_key_code = event.code || "";
+    if (!/^Key[A-Z]$/.test(egg_key_code)) return;
+    egg_typed_keys = (egg_typed_keys + egg_key_code.charAt(3).toLowerCase()).slice(-4);
+    if (egg_typed_keys === "meow") egg_play();
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building LibBSE</title>
+<meta name="claude:search" content="Step-by-step build instructions for LibBSE: what has to be installed, which source trees are needed, the environment variables, the cmake commands for LibBSE and the standalone LibRPA driver, how to run the tests, an optional section on compiling OpenBLAS, ScaLAPACK and ELPA from source, and a table of common errors with fixes.">
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --ink: #1f2933; --muted: #5f6b7a; --line: #d9dee5;
+    --accent: #1f6feb; --accent-soft: #e8f0fe;
+    --code-bg: #0f172a; --code-ink: #e2e8f0;
+    --mono: "JetBrains Mono", "Fira Code", Consolas, "Courier New", monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg); line-height: 1.55; }
+  header { background: var(--panel); border-bottom: 1px solid var(--line); padding: 16px 28px; display: flex; justify-content: space-between; align-items: baseline; }
+  header h1 { margin: 0; font-size: 20px; }
+  header span a { font-size: 14px; margin-left: 14px; }
+  .layout { display: grid; grid-template-columns: 220px 1fr; gap: 20px; padding: 20px 28px 80px; max-width: 1200px; margin: 0 auto; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  nav { position: sticky; top: 16px; align-self: start; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; font-size: 13px; }
+  nav a { display: block; color: var(--ink); text-decoration: none; padding: 2px 0; }
+  nav a:hover { color: var(--accent); }
+  main { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 28px 28px; }
+  h2 { font-size: 18px; margin: 28px 0 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+  h2:first-of-type { border-top: none; }
+  h3 { font-size: 14px; margin: 16px 0 6px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  p { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 12.5px; background: #eef1f5; padding: 1px 5px; border-radius: 4px; }
+  pre { background: var(--code-bg); color: var(--code-ink); font-family: var(--mono); font-size: 12.5px; padding: 10px 14px; border-radius: 8px; overflow: auto; margin: 6px 0 10px; }
+  pre .cm { color: #8b9bb4; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; margin: 6px 0 10px; }
+  th, td { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+  th { background: #f0f3f7; font-weight: 600; }
+  td code { white-space: nowrap; }
+  .warn { border-left: 4px solid #f59e0b; background: #fff4e5; color: #8a4b00; padding: 7px 12px; border-radius: 6px; margin: 8px 0; font-size: 13.5px; }
+  .note { border-left: 4px solid var(--accent); background: var(--accent-soft); padding: 7px 12px; border-radius: 6px; margin: 8px 0; font-size: 13.5px; }
+  details { margin: 10px 0; }
+  summary { cursor: pointer; font-weight: 600; }
+  :target { scroll-margin-top: 12px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Building LibBSE</h1>
+  <span><a href="workflow_guide.html">workflow guide</a><a href="manual.html">option manual</a></span>
+</header>
+
+<div class="layout">
+<nav>
+  <a href="#need">1. What you need</a>
+  <a href="#sources">2. Source trees</a>
+  <a href="#env">3. Environment</a>
+  <a href="#libbse">4. Build LibBSE</a>
+  <a href="#librpa">5. Build the LibRPA driver</a>
+  <a href="#test">6. Run the tests</a>
+  <a href="#deps">7. Math libraries from source</a>
+  <a href="#errors">8. Common errors</a>
+</nav>
+
+<main>
+
+<h2 id="need">1. What you need</h2>
+<table>
+  <tr><th>Package</th><th>Why</th><th>How to check</th></tr>
+  <tr><td>GCC with C, C++17 and Fortran</td><td>LibBSE and LibRPA are C++; GreenX (bundled with LibRPA) is Fortran</td><td><code>g++ --version</code>, <code>gfortran --version</code></td></tr>
+  <tr><td>CMake ≥ 3.16, Make</td><td>Build system</td><td><code>cmake --version</code></td></tr>
+  <tr><td>MPI (OpenMPI tested)</td><td>Process parallelism; gives <code>mpicxx</code>, <code>mpifort</code>, <code>mpirun</code></td><td><code>mpicxx --showme:command</code></td></tr>
+  <tr><td>OpenMP</td><td>Threads inside one MPI rank; comes with GCC</td><td>CMake reports "Found OpenMP"</td></tr>
+  <tr><td>BLAS + LAPACK</td><td>Dense linear algebra. Use the <b>OpenMP</b> build of OpenBLAS (<code>libopenblaso.so</code>), the serial one ignores thread settings</td><td><code>ls /usr/lib64/libopenblaso.so</code></td></tr>
+  <tr><td>ScaLAPACK + BLACS</td><td>Distributed matrices; must be built against the same MPI</td><td><code>ldd libscalapack.so</code> shows your MPI</td></tr>
+  <tr><td>ELPA with skew-symmetric support</td><td>Eigensolver for TDA and full BSE. The full-BSE solver links the skew interface even if you only run TDA</td><td><code>nm -D libelpa_openmp.so | grep elpa_skew_eigenvectors</code></td></tr>
+  <tr><td>Python 3 + NumPy + h5py</td><td>Converters (<code>aims_mommat_to_velocity.py</code>) and tests</td><td><code>python3 -c 'import numpy, h5py'</code></td></tr>
+</table>
+<p>FHI-aims and ABACUS produce the input data; they are not linked into LibBSE.</p>
+
+<h2 id="sources">2. Source trees</h2>
+<p>LibBSE compiles LibRPA as a sub-project, so it needs the LibRPA <em>source</em> next to it, not an installed copy. LibRI, LibComm and cereal are header-only and come along with the two trees.</p>
+<pre>workspace/
+├── LibBSE/                       <span class="cm"># this repository</span>
+│   └── thirdparty/LibRI/include  <span class="cm"># LibRI headers, shared by both builds</span>
+└── LibRPA/                       <span class="cm"># HGAQ/LibRPA_LibBSE fork, branch aesm-outputchi-20261001</span>
+    ├── include/librpa_file_reader.hpp
+    └── thirdparty/{LibComm,cereal-1.3.0,greenX}</pre>
+<pre>cd workspace
+git clone https://github.com/HGAQ/LibBSE.git
+git clone --branch aesm-outputchi-20261001 https://github.com/HGAQ/LibRPA_LibBSE.git LibRPA
+git -C LibRPA checkout &lt;commit confirmed by the maintainers&gt;</pre>
+<div class="warn">The upstream LibRPA is not interchangeable: LibBSE needs the reader API (<code>librpa::FileReaderOptions</code>, <code>read_dataset_from_files</code>) that only the fork has. A compatible commit pair is not pinned yet; ask the maintainers which revision matches your LibBSE.</div>
+
+<h2 id="env">3. Environment</h2>
+<p>Set these once per shell. Module names are from the local cluster; replace them with yours.</p>
+<pre>export LIBBSE_SRC=/path/to/workspace/LibBSE
+export LIBRPA_SRC=/path/to/workspace/LibRPA
+export LIBRI_INC=$LIBBSE_SRC/thirdparty/LibRI/include
+export ELPA_PREFIX=/path/to/elpa/install          <span class="cm"># contains include/ and lib/</span>
+export BLAS_LIB=/usr/lib64/libopenblaso.so        <span class="cm"># OpenMP OpenBLAS, provides BLAS and LAPACK</span>
+export SCALAPACK_LIB=/path/to/lib/libscalapack.so
+
+module purge
+module load gcc/15.2.0 openmpi/5.0.9/gcc_15.2.0 aocl/5.2.0 hdf5/2.1.1/gcc_15.2.0
+export LD_LIBRARY_PATH=$ELPA_PREFIX/lib:$(dirname $SCALAPACK_LIB):$LD_LIBRARY_PATH
+export OMPI_MCA_coll='^hcoll'</pre>
+<p>Quick check that everything is where the variables say:</p>
+<pre>test -f $LIBRPA_SRC/include/librpa_file_reader.hpp
+test -f $LIBRI_INC/RI/ri/RI_Tools.h
+test -f $ELPA_PREFIX/lib/libelpa_openmp.so
+test -f $BLAS_LIB &amp;&amp; test -f $SCALAPACK_LIB
+python3 -c 'import numpy, h5py; print("python ok")'</pre>
+<div class="note">If <code>MKLROOT</code> is set from another toolchain, unset it. LibRPA's CMake picks the MKL branch when it sees it.</div>
+
+<h2 id="libbse">4. Build LibBSE</h2>
+<pre>cmake -S $LIBBSE_SRC -B $LIBBSE_SRC/build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER=mpicxx \
+  -DCMAKE_Fortran_COMPILER=mpifort \
+  -DCMAKE_CXX_EXTENSIONS=OFF \
+  -DCEREAL_INCLUDE_DIR=$LIBRPA_SRC/thirdparty/cereal-1.3.0/include \
+  -DLIBRPA_INCLUDE_DIR=$LIBRPA_SRC/include \
+  -DLIBRI_INCLUDE_DIR=$LIBRI_INC \
+  -DLIBCOMM_INCLUDE_DIR=$LIBRPA_SRC/thirdparty/LibComm/include \
+  -DEXTERNAL_ELPA_DIR=$ELPA_PREFIX \
+  -DBLAS_LIBRARIES=$BLAS_LIB \
+  -DLAPACK_LIBRARIES=$BLAS_LIB \
+  -DScaLAPACK_LIBRARY=$SCALAPACK_LIB \
+  -DLIBBSE_BUILD_TESTING=ON
+cmake --build $LIBBSE_SRC/build -j 8
+export LIBBSE_EXE=$LIBBSE_SRC/build/LibBSE
+ldd $LIBBSE_EXE | grep -i 'not found'      <span class="cm"># must print nothing</span></pre>
+<table>
+  <tr><th>Flag</th><th>Meaning</th></tr>
+  <tr><td><code>-S</code>, <code>-B</code></td><td>Source and build directory. Use a fresh build directory whenever you change compiler, MPI or math libraries.</td></tr>
+  <tr><td><code>CMAKE_CXX_COMPILER=mpicxx</code></td><td>MPI wrapper around g++; same for Fortran.</td></tr>
+  <tr><td><code>CMAKE_CXX_EXTENSIONS=OFF</code></td><td>Strict C++17. GNU extensions define a macro <code>I</code> that collides with variable names in the sources.</td></tr>
+  <tr><td>the four <code>*_INCLUDE_DIR</code></td><td>Header roots of LibRPA, LibRI, LibComm, cereal. <code>LIBRPA_INCLUDE_DIR</code> must be inside the source tree because LibRPA is built as a sub-project.</td></tr>
+  <tr><td><code>EXTERNAL_ELPA_DIR</code></td><td>The ELPA install prefix, not its source directory.</td></tr>
+  <tr><td><code>BLAS_LIBRARIES</code>, <code>LAPACK_LIBRARIES</code></td><td>Both point at OpenBLAS; list it first so every <code>zgemm</code> binds to the threaded build.</td></tr>
+  <tr><td><code>ScaLAPACK_LIBRARY</code></td><td>Exact library file. Note the capitalisation and the singular.</td></tr>
+  <tr><td><code>LIBBSE_BUILD_TESTING=ON</code></td><td>Builds the test programs for step 6.</td></tr>
+</table>
+<p>No <code>make install</code> is needed; run <code>build/LibBSE</code> by its absolute path. The build disables LibRPA's own driver, which is why step 5 builds it separately.</p>
+
+<h2 id="librpa">5. Build the standalone LibRPA driver</h2>
+<p>Needed for the LibRPA GW routes of the <a href="workflow_guide.html">workflow guide</a> (examples 01, 02, 06, 07). Same LibRI and math libraries as above.</p>
+<pre>cmake -S $LIBRPA_SRC -B $LIBRPA_SRC/build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER=mpicxx \
+  -DCMAKE_Fortran_COMPILER=mpifort \
+  -DCMAKE_CXX_EXTENSIONS=OFF \
+  -DCMAKE_CXX_FLAGS=-std=c++17 \
+  -DCEREAL_INCLUDE_DIR=$LIBRPA_SRC/thirdparty/cereal-1.3.0/include \
+  -DLIBCOMM_INCLUDE_DIR=$LIBRPA_SRC/thirdparty/LibComm/include \
+  -DLIBRI_INCLUDE_DIR=$LIBRI_INC \
+  -DLIBRPA_USE_LIBRI=ON \
+  -DLIBRPA_USE_EXTERNAL_ELPA=ON \
+  -DLIBRPA_USE_BUNDLED_ELPA=OFF \
+  -DEXTERNAL_ELPA_DIR=$ELPA_PREFIX \
+  -DBLAS_LIBRARIES=$BLAS_LIB \
+  -DLAPACK_LIBRARIES=$BLAS_LIB \
+  -DScaLAPACK_LIBRARY=$SCALAPACK_LIB \
+  -DLIBRPA_ENABLE_DRIVER=ON \
+  -DLIBRPA_ENABLE_TEST=OFF \
+  -DLIBRPA_ENABLE_FORTRAN_BIND=OFF
+cmake --build $LIBRPA_SRC/build --target rpa_exe -j 8
+export LIBRPA_EXE=$LIBRPA_SRC/build/chi0_main.exe   <span class="cm"># target is rpa_exe, file is chi0_main.exe</span></pre>
+
+<h2 id="test">6. Run the tests</h2>
+<p>The tests start MPI, so run them on a compute node or inside an allocation.</p>
+<pre>export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
+ctest --test-dir $LIBBSE_SRC/build -LE 'integration|real_si' --output-on-failure   <span class="cm"># 24 fast tests, ~1 min</span>
+ctest --test-dir $LIBBSE_SRC/build -L real_si --output-on-failure                  <span class="cm"># bundled Si 2x2x2 run</span></pre>
+<p>All tests must pass. What each one checks is listed in <code>regression_test/doc/UNIT_TESTS.md</code>.</p>
+<h3>Run-time thread settings</h3>
+<pre>export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4
+export OMP_MAX_ACTIVE_LEVELS=1 OMP_PROC_BIND=close OMP_PLACES=cores
+mpirun -np 4 $LIBBSE_EXE</pre>
+<p>OpenBLAS-OpenMP runs single-threaded when called from inside an OpenMP region, so these settings do not oversubscribe.</p>
+
+<h2 id="deps">7. Math libraries from source (optional)</h2>
+<p>Only if the cluster has no usable OpenBLAS, ScaLAPACK or ELPA. Everything installs under <code>$DEP_PREFIX</code> in your home; no root needed. GCC, MPI and CMake still come from modules.</p>
+<details>
+<summary>OpenBLAS</summary>
+<pre>export DEP_PREFIX=$HOME/libbse-deps
+cmake -S OpenBLAS -B openblas-build \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc -DCMAKE_Fortran_COMPILER=gfortran \
+  -DCMAKE_INSTALL_PREFIX=$DEP_PREFIX/openblas -DCMAKE_INSTALL_LIBDIR=lib \
+  -DBUILD_SHARED_LIBS=ON -DBUILD_WITHOUT_LAPACK=OFF \
+  -DINTERFACE64=OFF -DDYNAMIC_ARCH=ON -DUSE_OPENMP=ON -DBUILD_TESTING=OFF
+cmake --build openblas-build -j 8 &amp;&amp; cmake --install openblas-build
+export BLAS_LIB=$DEP_PREFIX/openblas/lib/libopenblas.so</pre>
+<p><code>BUILD_WITHOUT_LAPACK=OFF</code> keeps LAPACK inside the same library. <code>INTERFACE64=OFF</code> is the 32-bit integer interface (LP64) that ScaLAPACK and ELPA expect here. <code>USE_OPENMP=ON</code> makes it the threaded build.</p>
+</details>
+<details>
+<summary>ScaLAPACK</summary>
+<pre>cmake -S scalapack -B scalapack-build \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=mpicc -DCMAKE_Fortran_COMPILER=mpifort \
+  -DCMAKE_INSTALL_PREFIX=$DEP_PREFIX/scalapack -DBUILD_SHARED_LIBS=ON \
+  -DBLAS_LIBRARIES=$BLAS_LIB -DLAPACK_LIBRARIES=$BLAS_LIB
+cmake --build scalapack-build -j 8 &amp;&amp; cmake --install scalapack-build
+export SCALAPACK_LIB=$DEP_PREFIX/scalapack/lib/libscalapack.so
+export LD_LIBRARY_PATH=$DEP_PREFIX/openblas/lib:$DEP_PREFIX/scalapack/lib:$LD_LIBRARY_PATH</pre>
+</details>
+<details>
+<summary>ELPA</summary>
+<pre>export ELPA_PREFIX=$DEP_PREFIX/elpa
+mkdir elpa-build &amp;&amp; cd elpa-build
+../elpa-2024.05.001/configure --prefix=$ELPA_PREFIX \
+  --with-mpi=yes --enable-openmp --enable-skew-symmetric-support --disable-avx512 \
+  CC=mpicc CXX=mpicxx FC=mpifort CFLAGS=-O2 CXXFLAGS=-O2 FCFLAGS=-O2 \
+  LDFLAGS="-Wl,-rpath,$DEP_PREFIX/scalapack/lib -Wl,-rpath,$DEP_PREFIX/openblas/lib" \
+  LIBS="$SCALAPACK_LIB $BLAS_LIB -lm"
+make -j 8 &amp;&amp; make install
+nm -D $ELPA_PREFIX/lib/libelpa_openmp.so | grep elpa_skew_eigenvectors   <span class="cm"># must find it</span></pre>
+<p><code>--enable-skew-symmetric-support</code> is required for the full-BSE solver. <code>--disable-avx512</code> is a portability choice for mixed nodes; drop it if all your nodes have AVX-512.</p>
+</details>
+
+<h2 id="errors">8. Common errors</h2>
+<table>
+  <tr><th>Symptom</th><th>Cause and fix</th></tr>
+  <tr><td>CMake: <code>librpa_file_reader.hpp</code> not found</td><td><code>LIBRPA_INCLUDE_DIR</code> points at upstream LibRPA or at an installed copy. Use the fork's source <code>include/</code>.</td></tr>
+  <tr><td>Link error with <code>elpa_skew_eigenvectors</code></td><td>ELPA built without <code>--enable-skew-symmetric-support</code>. Rebuild ELPA.</td></tr>
+  <tr><td>CMake picks MKL / wrong BLAS</td><td><code>MKLROOT</code> is set. <code>unset MKLROOT</code>, delete the build directory, configure again.</td></tr>
+  <tr><td><code>ldd</code> shows <code>not found</code></td><td><code>LD_LIBRARY_PATH</code> is missing the ELPA or ScaLAPACK lib directory.</td></tr>
+  <tr><td>Fortran compiler errors in <code>greenX</code></td><td>GreenX is built with LibRPA; <code>CMAKE_Fortran_COMPILER=mpifort</code> is required even though LibBSE is C++.</td></tr>
+  <tr><td>Error mentioning macro <code>I</code></td><td>GNU C++ extensions are on. Add <code>-DCMAKE_CXX_EXTENSIONS=OFF</code>.</td></tr>
+  <tr><td>Tests hang on the login node</td><td>MPI cannot start there. Run <code>ctest</code> inside a Slurm allocation.</td></tr>
+  <tr><td>Run is slow and only one core is busy</td><td>Linked against the serial <code>libopenblas.so</code>. Use <code>libopenblaso.so</code> and set <code>OPENBLAS_NUM_THREADS</code>.</td></tr>
+  <tr><td>LibRPA "Failed to open file" for <code>mommat_ks_kpt_*</code> with ABACUS data</td><td>Not a build problem: <code>librpa.in</code> is missing <code>input_preset = abacus-legacy</code> as its first line.</td></tr>
+</table>
+
+</main>
+</div>
+<!-- easter egg: click the title 10 times or type "meow" -->
+<style>
+  .egg-runner { position: fixed; bottom: 14px; left: -60px; font-size: 34px; z-index: 9999; pointer-events: none; }
+  .egg-squirrel { left: -20px; animation: egg-walk 4s linear forwards, egg-hop 0.5s ease-in-out 8; }
+  .egg-acorn { left: 8px; bottom: 30px; font-size: 18px; animation: egg-walk 4s linear forwards, egg-hop 0.5s ease-in-out 8; }
+  .egg-cat { left: -70px; animation: egg-walk 4s linear forwards; }
+  .egg-heart { position: fixed; bottom: 52px; right: 92px; font-size: 26px; z-index: 9999; opacity: 0; pointer-events: none; animation: egg-pop 1.6s ease-out 4.1s forwards; }
+  @keyframes egg-walk {
+    0%   { translate: 0 0; }
+    100% { translate: calc(100vw - 140px) 0; }
+  }
+  @keyframes egg-hop {
+    0%, 100% { transform: translateY(0); }
+    50%      { transform: translateY(-16px); }
+  }
+  @keyframes egg-pop {
+    0%   { opacity: 0; transform: translateY(0) scale(0.5); }
+    30%  { opacity: 1; transform: translateY(-10px) scale(1.2); }
+    100% { opacity: 0; transform: translateY(-40px) scale(1); }
+  }
+  .egg-fade { transition: opacity 0.8s; opacity: 0; }
+  @media (prefers-reduced-motion: reduce) {
+    .egg-squirrel, .egg-cat, .egg-acorn { animation: none; left: auto; right: 70px; }
+    .egg-acorn { right: 62px; }
+    .egg-cat { right: 110px; }
+  }
+</style>
+<script>
+(function () {
+  var egg_running = false;
+  var egg_title_clicks = 0;
+  var egg_title_timer = null;
+  var egg_typed_keys = "";
+
+  function egg_play() {
+    if (egg_running) return;
+    egg_running = true;
+    var egg_squirrel = document.createElement("div");
+    egg_squirrel.className = "egg-runner egg-squirrel";
+    egg_squirrel.textContent = "🐿️";
+    var egg_cat = document.createElement("div");
+    egg_cat.className = "egg-runner egg-cat";
+    egg_cat.textContent = "🐱";
+    var egg_acorn = document.createElement("div");
+    egg_acorn.className = "egg-runner egg-acorn";
+    egg_acorn.textContent = "🌰";
+    var egg_heart = document.createElement("div");
+    egg_heart.className = "egg-heart";
+    egg_heart.textContent = "💛";
+    document.body.appendChild(egg_squirrel);
+    document.body.appendChild(egg_cat);
+    document.body.appendChild(egg_acorn);
+    document.body.appendChild(egg_heart);
+    // squirrel (with its acorn) and cat walk across together; after the heart, fade out and clean up
+    setTimeout(function () {
+      egg_squirrel.classList.add("egg-fade");
+      egg_cat.classList.add("egg-fade");
+      egg_acorn.classList.add("egg-fade");
+    }, 5800);
+    setTimeout(function () {
+      egg_squirrel.remove();
+      egg_cat.remove();
+      egg_acorn.remove();
+      egg_heart.remove();
+      egg_running = false;
+    }, 6800);
+  }
+
+  // trigger 1: ten clicks on the page title within 2 seconds of each other
+  var egg_title = document.querySelector("header h1");
+  if (egg_title) {
+    egg_title.addEventListener("click", function () {
+      egg_title_clicks += 1;
+      clearTimeout(egg_title_timer);
+      egg_title_timer = setTimeout(function () { egg_title_clicks = 0; }, 2000);
+      if (egg_title_clicks >= 10) {
+        egg_title_clicks = 0;
+        egg_play();
+      }
+    });
+  }
+
+  // trigger 2: type "meow" anywhere outside an input field.
+  // event.code is the physical key (KeyM, KeyE, ...), so this also works
+  // when a Chinese input method turns event.key into "Process".
+  document.addEventListener("keydown", function (event) {
+    var egg_target_tag = event.target && event.target.tagName;
+    if (egg_target_tag === "INPUT" || egg_target_tag === "TEXTAREA") return;
+    var egg_key_code = event.code || "";
+    if (!/^Key[A-Z]$/.test(egg_key_code)) return;
+    egg_typed_keys = (egg_typed_keys + egg_key_code.charAt(3).toLowerCase()).slice(-4);
+    if (egg_typed_keys === "meow") egg_play();
+  });
+})();
+</script>
+</body>
+</html>

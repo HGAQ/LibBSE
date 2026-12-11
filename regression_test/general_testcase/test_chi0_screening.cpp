@@ -137,6 +137,39 @@ int main(int argc,char **argv){
                     throw std::runtime_error("restored chi0 must screen with target Coulomb");
             }
         }
+        // Current aims writes one manifest for W and chi0 (aims_symmetry_all.dat)
+        // and only the nonzero Delta elements. The result must not change.
+        MPI_Barrier(MPI_COMM_WORLD);
+        if (rank==0) {
+            std::filesystem::remove(dir/"aims_symmetry_chi0.dat");
+            std::ofstream aims_shared_manifest(dir/"aims_symmetry_all.dat");
+            aims_shared_manifest<<"AIMS_SYMMETRY_ALL 1\n2 1\nFULL_W D_W_DAGGER\n1 1 1 0 0 0 0 0 0 0 aims_delta.dat\n";
+            std::ofstream aims_sparse_delta(dir/"aims_delta.dat");
+            aims_sparse_delta<<"AIMS_DELTA 1\n2 1 1\n1 1 0 1\n2 2 1 0\n";
+        }
+        MPI_Barrier(MPI_COMM_WORLD);
+        {
+            Dataset shared_manifest_dataset(MPI_COMM_WORLD);
+            shared_manifest_dataset.basis_aux=AtomicBasis(std::vector<std::size_t>{2});
+            shared_manifest_dataset.pbc.set_latvec({1,0,0,0,1,0,0,0,1});
+            shared_manifest_dataset.pbc.set_period(1,1,1);
+            if (rank==0) {
+                auto shared_manifest_coulomb=std::make_shared<ComplexMatrix>(2,2);
+                for(int i=0;i<2;++i)for(int j=0;j<2;++j)(*shared_manifest_coulomb)(i,j)=v(i,j);
+                shared_manifest_dataset.vq_cut[0][0][{0,0,0}]=shared_manifest_coulomb;
+            }
+            InputParameters shared_manifest_options;
+            shared_manifest_options.screened_dir=dir.string();
+            shared_manifest_options.chi0_headwing=false;
+            shared_manifest_options.chi0_coulomb_metric="single_cut";
+            shared_manifest_options.input_format="fhi_aims";
+            shared_manifest_options.screened_format="fhi_aims_chi0";
+            const auto aims_shared_manifest_w=read_aims_screened_interaction(shared_manifest_options,shared_manifest_dataset,{0},{0});
+            for(int i=0;i<2;++i)for(int j=0;j<2;++j) {
+                if (std::abs(aims_shared_manifest_w.at(0).at({0,{0,0,0}})(i,j)-w(i,j))>1.e-12)
+                    throw std::runtime_error("chi0 with shared manifest and sparse Delta differs");
+            }
+        }
         MPI_Barrier(MPI_COMM_WORLD);if(rank==0)std::filesystem::remove_all(dir);
         LibRPA_API::finalize();
     }catch(const std::exception &e){std::cerr<<e.what()<<'\n';MPI_Abort(MPI_COMM_WORLD,1);}

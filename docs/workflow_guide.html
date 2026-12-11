@@ -1,0 +1,1066 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LibBSE workflow guide: DFT → GW → BSE</title>
+<meta name="claude:search" content="Interactive workflow guide for LibBSE. The reader picks the DFT code (FHI-aims or ABACUS) and k-grid strategy, the GW source (LibRPA or native FHI-aims W/chi0) and the BSE mode (singlet/triplet/rpa/ipa, TDA/full, static or effective dynamical kernel); the page then shows the input file for each step, the files it produces and the final libbse.in with a copy button, every option linked to the manual page. A configuration wizard or input-file generator.">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"></script>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --ink: #1f2933; --muted: #5f6b7a; --line: #d9dee5;
+    --accent: #1f6feb; --accent-soft: #e8f0fe;
+    --code-bg: #0f172a; --code-ink: #e2e8f0;
+    --mono: "JetBrains Mono", "Fira Code", Consolas, "Courier New", monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg); line-height: 1.5; }
+  header { background: var(--panel); border-bottom: 1px solid var(--line); padding: 16px 28px; }
+  header h1 { margin: 0; font-size: 20px; }
+
+  .layout { display: grid; grid-template-columns: 300px 1fr; gap: 20px; padding: 20px 28px 60px; max-width: 1400px; margin: 0 auto; }
+  @media (max-width: 980px) { .layout { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+  .sidebar { position: sticky; top: 16px; align-self: start; }
+  fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 12px; padding: 8px 12px 6px; }
+  legend { font-size: 13px; font-weight: 600; padding: 0 6px; }
+  .lbl { font-size: 12px; color: var(--muted); margin: 6px 0 2px; }
+  .choice { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
+  .choice label { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 13px; cursor: pointer; background: #fafbfc; user-select: none; }
+  .choice label.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .choice label.disabled { opacity: 0.4; cursor: not-allowed; }
+  .choice input { display: none; }
+  .example { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font-size: 13px; background: #fafbfc; }
+  .example .lbl { margin: 0 0 2px; }
+  .example a { color: var(--accent); text-decoration: none; font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
+  .example a:hover { text-decoration: underline; }
+  .example .none { color: var(--muted); }
+  pre.code a { color: #7dd3fc; text-decoration: none; border-bottom: 1px dotted #7dd3fc; }
+  pre.code a:hover { color: #fff; border-bottom-style: solid; }
+  header a { font-size: 14px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; }
+  .katex { font-size: 1.02em; }
+
+  .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+  .step { border: 2px solid var(--line); border-radius: 10px; padding: 10px 14px; cursor: pointer; background: var(--panel); font-weight: 600; }
+  .step.active { border-color: var(--accent); color: var(--accent); }
+
+  section.stage { display: none; }
+  section.stage.show { display: block; }
+  .stage h2 { font-size: 18px; margin: 0 0 8px; }
+  .stage h3 { font-size: 14px; margin: 16px 0 6px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .stage p { margin: 6px 0; }
+
+  pre.code { background: var(--code-bg); color: var(--code-ink); font-family: var(--mono); font-size: 12.5px; padding: 12px 14px; border-radius: 8px; overflow: auto; margin: 6px 0 10px; white-space: pre; }
+  pre.code .cm { color: #8b9bb4; }
+  .codebox { position: relative; }
+  .copy { position: absolute; top: 8px; right: 8px; font-size: 12px; padding: 3px 9px; border: 1px solid #475569; background: #1e293b; color: #e2e8f0; border-radius: 6px; cursor: pointer; }
+  .copy:hover { background: #334155; }
+
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; margin: 6px 0 10px; }
+  th, td { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+  th { background: #f0f3f7; font-weight: 600; }
+  code { font-family: var(--mono); font-size: 12.5px; background: #eef1f5; padding: 1px 5px; border-radius: 4px; }
+  td code { white-space: nowrap; }
+
+  .note { border-left: 4px solid var(--accent); background: var(--accent-soft); padding: 7px 12px; border-radius: 6px; margin: 8px 0; font-size: 13.5px; }
+  .warn { border-left: 4px solid #f59e0b; background: #fff4e5; color: #8a4b00; padding: 7px 12px; border-radius: 6px; margin: 8px 0; font-size: 13.5px; }
+  .err  { border-left: 4px solid #c62828; background: #fdecea; color: #7f1d1d; padding: 7px 12px; border-radius: 6px; margin: 8px 0; font-size: 13.5px; }
+
+  details { margin: 10px 0; }
+  summary { cursor: pointer; font-weight: 600; }
+  .nav { display: flex; justify-content: space-between; margin-top: 18px; }
+  .nav button { padding: 7px 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); cursor: pointer; font-size: 14px; }
+  .nav button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  ul { margin: 4px 0 8px; padding-left: 22px; }
+  li { margin: 2px 0; }
+</style>
+</head>
+<body>
+
+<header><h1>LibBSE workflow guide: DFT → GW → BSE</h1><span><a href="build.html">building</a> · <a href="manual.html">option manual</a></span></header>
+
+<div class="layout">
+
+<aside class="panel sidebar">
+  <fieldset>
+    <legend>1. DFT</legend>
+    <div class="lbl">Code</div>
+    <div class="choice" data-group="dft">
+      <label data-v="aims"><input type="radio" name="dft" value="aims" checked>FHI-aims</label>
+      <label data-v="abacus"><input type="radio" name="dft" value="abacus">ABACUS</label>
+    </div>
+    <div class="lbl">BSE k-grid</div>
+    <div class="choice" data-group="grid">
+      <label data-v="single"><input type="radio" name="grid" value="single" checked>Same as SCF</label>
+      <label data-v="fine"><input type="radio" name="grid" value="fine">Interpolate to finer grid</label>
+    </div>
+    <div class="lbl">Velocity matrix on the fine grid</div>
+    <div class="choice" data-group="vel">
+      <label data-v="coarse"><input type="radio" name="vel" value="coarse" checked>Interpolate from SCF grid</label>
+      <label data-v="fine"><input type="radio" name="vel" value="fine">Computed on the fine grid</label>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>2. GW</legend>
+    <div class="choice" data-group="gw">
+      <label data-v="librpa_wc"><input type="radio" name="gw" value="librpa_wc" checked>LibRPA, Wc</label>
+      <label data-v="librpa_chi0"><input type="radio" name="gw" value="librpa_chi0">LibRPA, χ₀(ω=0)</label>
+      <label data-v="aims_w"><input type="radio" name="gw" value="aims_w">FHI-aims, W</label>
+      <label data-v="aims_chi0"><input type="radio" name="gw" value="aims_chi0">FHI-aims, χ₀</label>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>3. BSE</legend>
+    <div class="lbl">Channels</div>
+    <div class="choice" data-group="spin">
+      <label data-v="singlet" class="on"><input type="checkbox" name="spin" value="singlet" checked>singlet</label>
+      <label data-v="triplet"><input type="checkbox" name="spin" value="triplet">triplet</label>
+      <label data-v="rpa"><input type="checkbox" name="spin" value="rpa">rpa</label>
+      <label data-v="ipa"><input type="checkbox" name="spin" value="ipa">ipa</label>
+    </div>
+    <div class="lbl">Matrix</div>
+    <div class="choice" data-group="tda">
+      <label data-v="tda"><input type="radio" name="tda" value="tda" checked>TDA</label>
+      <label data-v="full"><input type="radio" name="tda" value="full">full</label>
+      <label data-v="both"><input type="radio" name="tda" value="both">both</label>
+    </div>
+    <div class="lbl">Kernel</div>
+    <div class="choice" data-group="dyn">
+      <label data-v="static"><input type="radio" name="dyn" value="static" checked>static</label>
+      <label data-v="dyn"><input type="radio" name="dyn" value="dyn">dynamical</label>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>4. Post-processing</legend>
+    <div class="lbl">Tick any number</div>
+    <div class="choice" data-group="post">
+      <label data-v="spectrum"><input type="checkbox" name="post" value="spectrum">Re-plot spectrum</label>
+      <label data-v="report"><input type="checkbox" name="post" value="report">k-point / band weights</label>
+      <label data-v="mulliken"><input type="checkbox" name="post" value="mulliken">Atom / orbital character</label>
+      <label data-v="average"><input type="checkbox" name="post" value="average">Average e/h density</label>
+      <label data-v="conditional"><input type="checkbox" name="post" value="conditional">Electron around fixed hole</label>
+    </div>
+    <div class="lbl" id="post-why"></div>
+  </fieldset>
+
+  <div class="example" id="example"></div>
+</aside>
+
+<main>
+  <div class="steps">
+    <div class="step active" data-stage="dft">1. DFT</div>
+    <div class="step" data-stage="gw">2. GW</div>
+    <div class="step" data-stage="bse">3. BSE</div>
+    <div class="step" data-stage="post">4. Post-processing</div>
+  </div>
+
+  <section class="stage show panel" id="stage-dft">
+    <h2>Step 1: ground state and interface export</h2>
+    <div id="dft-body"></div>
+    <div class="nav"><span></span><button class="primary" data-go="gw">Next: GW →</button></div>
+  </section>
+
+  <section class="stage panel" id="stage-gw">
+    <h2>Step 2: quasiparticle energies and screening</h2>
+    <div id="gw-body"></div>
+    <div class="nav"><button data-go="dft">← DFT</button><button class="primary" data-go="bse">Next: BSE →</button></div>
+  </section>
+
+  <section class="stage panel" id="stage-bse">
+    <h2>Step 3: BSE excitations and spectrum</h2>
+    <div id="bse-body"></div>
+    <div class="nav"><button data-go="gw">← GW</button><button class="primary" data-go="post">Next: Post-processing →</button></div>
+  </section>
+
+  <section class="stage panel" id="stage-post">
+    <h2>Step 4: post-processing</h2>
+    <div id="post-body"></div>
+    <div class="nav"><button data-go="bse">← BSE</button><span></span></div>
+  </section>
+
+</main>
+</div>
+
+<script>
+(function () {
+  var guide_state = { dft: "aims", grid: "single", vel: "coarse", gw: "librpa_wc", spin: ["singlet"], tda: "tda", dyn: "static", post: [] };
+
+  function esc(text) {
+    return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  function codeblock(text, id) {
+    var body = esc(text).replace(/(#[^\n]*)/g, '<span class="cm">$1</span>');
+    return '<div class="codebox"><pre class="code" id="' + id + '">' + body + '</pre>'
+      + '<button class="copy" data-copy="' + id + '">Copy</button></div>';
+  }
+  // libbse.in block: every option key links to its entry in manual.html
+  function codeblockLinked(text, id) {
+    var body = text.split("\n").map(function (line) {
+      var match = line.match(/^([a-z_0-9]+)(\s+.*)$/);
+      if (!match) return esc(line).replace(/(#[^\n]*)/g, '<span class="cm">$1</span>');
+      return '<a href="manual.html#' + match[1] + '">' + match[1] + '</a>'
+        + esc(match[2]).replace(/(#[^\n]*)/g, '<span class="cm">$1</span>');
+    }).join("\n");
+    return '<div class="codebox"><pre class="code" id="' + id + '">' + body + '</pre>'
+      + '<button class="copy" data-copy="' + id + '">Copy</button></div>';
+  }
+  function fileTable(rows) {
+    var html = '<table><tr><th style="width:38%">File</th><th>Content</th></tr>';
+    rows.forEach(function (row) {
+      html += '<tr><td><code>' + esc(row[0]) + '</code></td><td>' + row[1] + '</td></tr>';
+    });
+    return html + '</table>';
+  }
+
+  function readChoices() {
+    guide_state.dft = document.querySelector('input[name=dft]:checked').value;
+    guide_state.grid = document.querySelector('input[name=grid]:checked').value;
+    guide_state.vel = document.querySelector('input[name=vel]:checked').value;
+    guide_state.post = Array.prototype.map.call(document.querySelectorAll('input[name=post]:checked'), function (el) { return el.value; });
+    guide_state.gw = document.querySelector('input[name=gw]:checked').value;
+    guide_state.spin = Array.prototype.map.call(document.querySelectorAll('input[name=spin]:checked'), function (el) { return el.value; });
+    guide_state.tda = document.querySelector('input[name=tda]:checked').value;
+    guide_state.dyn = document.querySelector('input[name=dyn]:checked').value;
+  }
+
+  function setDisabled(group, value, disabled) {
+    var label = document.querySelector('.choice[data-group=' + group + '] label[data-v=' + value + ']');
+    label.classList.toggle("disabled", disabled);
+    label.querySelector("input").disabled = disabled;
+  }
+  function select(name, value) {
+    document.querySelector('input[name=' + name + '][value=' + value + ']').checked = true;
+  }
+
+  function applyConstraints() {
+    // ABACUS has no native GW export
+    var abacus = guide_state.dft === "abacus";
+    setDisabled("gw", "aims_w", abacus);
+    setDisabled("gw", "aims_chi0", abacus);
+    if (abacus && (guide_state.gw === "aims_w" || guide_state.gw === "aims_chi0")) select("gw", "librpa_wc");
+    // at least one channel
+    if (guide_state.spin.length === 0) select("spin", "singlet");
+    // ipa only -> TDA
+    var only_ipa = guide_state.spin.length === 1 && guide_state.spin[0] === "ipa";
+    setDisabled("tda", "full", only_ipa);
+    setDisabled("tda", "both", only_ipa);
+    if (only_ipa && guide_state.tda !== "tda") select("tda", "tda");
+    readChoices();
+    // post-processing options that cannot work with the current choices
+    var post_reasons = [];
+    var post_abacus = guide_state.dft === "abacus";
+    var post_full_only = guide_state.tda === "full";
+    var post_fine = guide_state.grid === "fine";
+    var post_block = {
+      spectrum: guide_state.dyn === "dyn" ? "Re-plot spectrum: not with the dynamical kernel" : "",
+      report: post_full_only ? "k-point / band weights: TDA only" : "",
+      mulliken: post_abacus ? "Atom / orbital character: needs FHI-aims" : (post_full_only ? "Atom / orbital character: TDA only" : ""),
+      average: post_abacus ? "Average density: needs FHI-aims" : (post_full_only ? "Average density: TDA only" : (post_fine ? "Average density: SCF k-grid only" : "")),
+      conditional: post_abacus ? "Fixed hole: needs FHI-aims cubes" : (post_fine ? "Fixed hole: SCF k-grid only" : "")
+    };
+    ["spectrum", "report", "mulliken", "average", "conditional"].forEach(function (post_option) {
+      var post_disabled = post_block[post_option] !== "";
+      setDisabled("post", post_option, post_disabled);
+      if (post_disabled) {
+        document.querySelector('input[name=post][value=' + post_option + ']').checked = false;
+        post_reasons.push(post_block[post_option]);
+      }
+    });
+    document.getElementById("post-why").innerHTML = post_reasons.length ? "Greyed out: " + post_reasons.join("; ") : "";
+    readChoices();
+    // velocity-matrix choice only matters on a fine grid
+    var single_grid = guide_state.grid === "single";
+    setDisabled("vel", "coarse", single_grid);
+    setDisabled("vel", "fine", single_grid);
+    if (single_grid && guide_state.vel === "fine") select("vel", "coarse");
+    // dynamical kernel needs a chi0 route and TDA
+    var chi0_route = guide_state.gw === "librpa_chi0" || guide_state.gw === "aims_chi0";
+    var dyn_ok = chi0_route && guide_state.tda === "tda";
+    setDisabled("dyn", "dyn", !dyn_ok);
+    if (!dyn_ok && guide_state.dyn === "dyn") select("dyn", "static");
+    readChoices();
+    Array.prototype.forEach.call(document.querySelectorAll('.choice label'), function (label) {
+      label.classList.toggle("on", label.querySelector("input").checked);
+    });
+  }
+
+  var SCREENED_FORMAT = { librpa_wc: "librpa_wc", librpa_chi0: "librpa_chi0", aims_w: "fhi_aims_w", aims_chi0: "fhi_aims_chi0" };
+
+  // ---------------- Step 1 ----------------
+  function dftHtml() {
+    var html = "";
+    var fine = guide_state.grid === "fine";
+    if (guide_state.dft === "aims") {
+      html += '<p>FHI-aims SCF with the LibRPA interface export and the momentum matrix. The export directory is the <code>input_dir</code> of LibBSE.</p>';
+      html += '<h3>Required input files</h3>';
+      html += fileTable([
+        ["geometry.in", "Lattice vectors and atoms"],
+        ["control.in", "SCF settings, species block with <code>for_aux</code> auxiliary basis" + (fine ? ", plus the <code>output band</code> lines for the fine grid" : "")],
+        ["aims_mommat_to_velocity.py", "Converter <code>mommat.h5 → velocity_matrix</code> (shipped with the examples)"]
+      ]);
+      html += '<h3>control.in</h3>';
+      html += codeblock(
+"xc                      pbe\n" +
+"relativistic            atomic_zora scalar\n" +
+"k_grid                  " + (fine ? "3 3 3           # coarse grid: RI and W" : "2 2 2           # SCF grid = BSE grid") + "\n" +
+"output librpa version:1                 # interface export\n" +
+"compute_momentummatrix  0 100 0         # mommat.h5\n" +
+(hasPost("conditional") ?
+"# --- orbital cubes for ExciView: contents of cube_cond_snippet.in (see below) ---\n" +
+"force_complex_eigenvectors .true.      # the snippet adds this on small meshes\n" +
+"output cube eigenstate 11\n" +
+"  cube origin   2.6122 2.6122 2.6122\n" +
+"  cube filename cube_0001_eigenstate_00011_spin_1_k_point_0001.cube\n" +
+"  cube kpoint   1\n" +
+"  cube edge 24 0 0.11357 0.11357\n" +
+"  cube edge 24 0.11357 0 0.11357\n" +
+"  cube edge 24 0.11357 0.11357 0\n" +
+"output cube eigenstate_imag 11\n" +
+"  ...                                   # one real + one imaginary cube per band and k-point\n" : "") +
+(fine ?
+"# fine 4x4x4 grid as band segments (generate_band.py -> bands_444.in, 16 lines)\n" +
+"output band 0.00 0.00 0.00  0.00 0.00 0.75  4\n" +
+"output band 0.00 0.25 0.00  0.00 0.25 0.75  4\n" +
+"...\n" : "") +
+"species Si\n" +
+"  ...                                   # basis, for_aux auxiliary basis", "code-dft");
+      html += codeblock(
+"mpirun -np 1 $AIMS_EXPORT_EXE > aims.out\n" +
+"python aims_mommat_to_velocity.py aims_export aims_export/velocity_matrix", "code-dft-run");
+      if (hasPost("conditional")) {
+        html += '<h3>Orbital cubes for ExciView</h3>';
+        html += '<p>To draw an exciton in real space, ExciView needs the wavefunction of every band in the BSE window at every k-point, saved as cube files. ExciView writes the list of cube requests for you. Run this before the SCF, next to <code>geometry.in</code>:</p>';
+        html += codeblock(
+"python -m pip install tools/ExciView\n" +
+"exciview-conditional prepare --geometry geometry.in --kmesh " + (fine ? "3 3 3" : "2 2 2") + " \\\n" +
+"    --nv 4 --nc 3 --v-start 11 --c-start 15 --grid 24 24 24\n" +
+"# -> cube_cond_snippet.in : paste it into control.in before the species blocks", "code-dft-cubes");
+        html += '<table><tr><th style="width:38%">prepare flag</th><th>meaning</th></tr>'
+          + '<tr><td><code>--kmesh</code></td><td>the SCF k-grid; one set of cubes is written for every k-point</td></tr>'
+          + '<tr><td><code>--nv</code>, <code>--nc</code>, <code>--v-start</code>, <code>--c-start</code></td><td>same window as <code>nocc</code>/<code>nvirt</code> in step 3; one-based band indices (all-electron Si: valence 11–14, conduction 15–17)</td></tr>'
+          + '<tr><td><code>--grid</code></td><td>number of grid points along each cell vector; 24 is enough for a first look</td></tr>'
+          + '<tr><td><code>--origin x y z</code></td><td>optional first voxel in Å</td></tr>'
+          + '<tr><td><code>--charge</code></td><td>only for charged closed-shell cells</td></tr></table>';
+        html += '<p>How many files: each band at each k-point gives two cubes (real part and imaginary part). Si, 2×2×2 grid, 7 bands: 2 × 7 × 8 = 112 cubes, plus 3 extra cubes used only for the check in step 4. About 0.3 MB each at 24³. If the snippet contains <code>force_complex_eigenvectors .true.</code>, copy that line into the GW <code>control.in</code> of step 2 too.</p>';
+        html += '<div class="warn">Write the cubes in this same SCF run. Do not make them in a separate run: the wavefunctions of another run can differ by a sign or phase, and the exciton picture then comes out wrong without any error message.</div>';
+      }
+      html += '<h3>Output files: aims_export/</h3>';
+      html += fileTable([
+        ["basis_out, band_out", "Basis and band metadata (producer tag <code>aims</code>)"],
+        ["KS_eigenvalue_*, KS_eigenvector_*", "Kohn–Sham energies and coefficients on the SCF grid"],
+        ["Cs_data_*", "RI coefficients C<sup>μ</sup><sub>st</sub>(R)"],
+        ["coulomb_mat_*", "Auxiliary-basis Coulomb matrix"],
+        ["mommat.h5 → velocity_matrix", "Momentum matrix converted by <code>aims_mommat_to_velocity.py</code>"]
+      ].concat(hasPost("conditional") ? [
+        ["cube_*_eigenstate_000nn_spin_1_k_point_kkkk.cube", "Real part of \\(\\psi_{n\\mathbf k}\\) on the 24³ grid (one per band and k-point)"],
+        ["cube_*_eigenstate_imag_000nn_spin_1_k_point_kkkk.cube", "Imaginary part"],
+        ["cube_*_eigenstate_density_*.cube", "A few densities used by <code>exciview-conditional validate</code>"]
+      ] : []));
+      if (fine) {
+        html += '<h3>Output files: fine grid (example 08)</h3>';
+        html += '<p>The <code>output band</code> segments cover the fine k-grid and add:</p>';
+        html += fileTable([
+          ["band_kpath_info", "Fine k-point list"],
+          ["band_KS_eigenvector_k_*", "Fine-grid KS coefficients"],
+          ["GW_band*.out → energy_qp", "Converted by <code>band_to_energy_qp.py aims aims_gw aims_gw/energy_qp</code>"]
+        ]);
+        if (guide_state.vel === "fine") {
+          html += '<h3>Velocity matrix on the fine grid</h3>';
+          html += '<p>A separate SCF with <code>k_grid</code> equal to the fine grid and <code>compute_momentummatrix</code> gives <code>mommat.h5</code> on the fine k-points; convert it the same way:</p>';
+          html += codeblock(
+"# aims_fine_scf/control.in: same as above but k_grid 4 4 4, no output band\n" +
+"python aims_mommat_to_velocity.py aims_fine_scf aims_fine_scf/velocity_matrix", "code-dft-vel-fine");
+          html += '<div class="warn">The fine-grid velocity matrix and the fine-grid <code>band_KS_eigenvector_k_*</code> must come from the same eigenvectors. A <code>mommat.h5</code> from the fine SCF uses that SCF\'s eigenvectors; the band eigenvectors from the coarse SCF\'s <code>output band</code> can carry different phases, and then the dipole interference terms are wrong. Safest: take <code>band_KS_eigenvector_k_*</code> from the fine SCF as well.</div>';
+        } else {
+          html += '<div class="note">The velocity matrix stays on the coarse grid and LibBSE interpolates it (AO basis, k → R → k). Exact only if the operator decays inside the coarse supercell; switch to "Computed on the fine grid" when the coarse grid is very small.</div>';
+        }
+      }
+    } else {
+      html += '<p>ABACUS LCAO SCF with the LibRPA interface export. <code>rpa_outdir</code> is the <code>input_dir</code> of LibBSE.'
+        + (fine ? ' A second NSCF run on the fine grid supplies the fine-grid KS data.' : '') + '</p>';
+      html += '<h3>Required input files</h3>';
+      var abacus_inputs = [
+        ["STRU", "Structure; names the pseudopotential, orbital and auxiliary-basis files"],
+        ["Si_ONCV_PBE-1.0.upf", "Pseudopotential"],
+        ["Si_gga_8au_100Ry_3s3p2d.orb", "LCAO orbitals"],
+        ["Si_3s3p2d1f1g_pca1e-6.abfs", "Auxiliary basis for RI"]
+      ];
+      if (fine) {
+        abacus_inputs.push(["INPUT_scf, KPT_scf", "SCF on the coarse grid (copied to INPUT, KPT)"]);
+        abacus_inputs.push(["INPUT_nscf, KPT_nscf", "NSCF on the fine grid (copied to INPUT, KPT)"]);
+        abacus_inputs.push(["preprocess_abacus_for_librpa_band.py, band_to_energy_qp.py", "Converters for the fine-grid KS and QP data"]);
+      } else {
+        abacus_inputs.push(["INPUT", "SCF settings"]);
+        abacus_inputs.push(["KPT", "SCF grid = BSE grid"]);
+      }
+      html += fileTable(abacus_inputs);
+      html += '<h3>' + (fine ? 'INPUT_scf' : 'INPUT') + '</h3>';
+      html += codeblock(
+"INPUT_PARAMETERS\n" +
+"suffix              scf\n" +
+"calculation         scf\n" +
+"basis_type          lcao\n" +
+"nbands              44                 # enough empty bands for GW\n" +
+"out_chg             1\n" +
+"out_mat_xc          1                  # OUT.scf/vxc_out.dat for LibRPA\n" +
+"out_unshrinked_v    1\n" +
+"rpa                 1                  # interface export\n" +
+"rpa_ccp_rmesh_times 5\n" +
+"rpa_out_vel         1                  # velocity_matrix\n" +
+"rpa_outdir          ./OUT.librpa/", "code-dft");
+      if (fine) {
+        html += '<h3>KPT_scf</h3>';
+        html += codeblock("K_POINTS\n0\nGamma\n3 3 3 0 0 0            # coarse grid: RI and W", "code-kpt-scf");
+        html += '<h3>INPUT_nscf</h3>';
+        html += codeblock(
+"INPUT_PARAMETERS\n" +
+"suffix              nscf\n" +
+"read_file_dir       OUT.scf           # charge density from the SCF run\n" +
+"calculation         nscf\n" +
+"basis_type          lcao\n" +
+"nbands              44\n" +
+"symmetry            -1\n" +
+"init_chg            file\n" +
+"out_chg             -1\n" +
+"out_mat_xc          1\n" +
+"out_wfc_lcao        1                 # fine-grid KS coefficients\n" +
+"rpa                 0", "code-input-nscf");
+        html += '<h3>KPT_nscf</h3>';
+        html += codeblock("K_POINTS\n0\nGamma\n4 4 4 0 0 0            # fine grid: BSE", "code-kpt-nscf");
+        html += codeblock(
+"cp INPUT_scf INPUT;  cp KPT_scf KPT;   mpirun abacus\n" +
+"cp INPUT_nscf INPUT; cp KPT_nscf KPT;  mpirun abacus\n" +
+"python preprocess_abacus_for_librpa_band.py ...   # band_kpath_info, band_KS_eigenvector_k_*", "code-dft-fine");
+      } else {
+        html += '<h3>KPT</h3>';
+        html += codeblock("K_POINTS\n0\nGamma\n2 2 2 0 0 0", "code-kpt");
+      }
+      html += '<h3>Output files</h3>';
+      var abacus_outputs = [
+        ["OUT.librpa/", "KS energies and coefficients, RI coefficients, Coulomb matrix, <code>velocity_matrix</code>"],
+        ["OUT.scf/vxc_out.dat", "KS-basis V<sub>xc</sub> matrix elements for LibRPA"]
+      ];
+      if (fine) {
+        abacus_outputs.push(["OUT.nscf/", "Fine-grid KS energies and LCAO coefficients"]);
+        abacus_outputs.push(["band_kpath_info, band_KS_eigenvector_k_*", "Fine-grid data in LibRPA band format (from <code>preprocess_abacus_for_librpa_band.py</code>)"]);
+      }
+      html += fileTable(abacus_outputs);
+    }
+    return html;
+  }
+
+  // ---------------- Step 2 ----------------
+  function gwHtml() {
+    var html = "";
+    var dft = guide_state.dft;
+    var gw = guide_state.gw;
+    if (gw === "librpa_wc" || gw === "librpa_chi0") {
+      html += '<p>Standalone LibRPA G0W0 on the exported data. It writes <code>energy_qp</code> and '
+        + (gw === "librpa_wc" ? 'the correlation part Wc(R) at the lowest imaginary frequency.' : 'χ₀ at exactly ω = 0.') + '</p>';
+      html += '<h3>Required input files</h3>';
+      var librpa_inputs = [
+        ["librpa.in", "LibRPA settings (below)"],
+        [dft === "aims" ? "aims_export/" : "OUT.librpa/", "Interface export from step 1 (<code>input_dir</code>)"]
+      ];
+      if (dft === "abacus") librpa_inputs.push(["OUT.scf/vxc_out.dat", "V<sub>xc</sub> matrix elements (<code>fn_vxc_scf</code>)"]);
+      if (dft === "abacus" && gw === "librpa_chi0") librpa_inputs.push(["OUT.librpa_chi0/", "Export with one matching auxiliary basis (<code>prepare_chi0_input.py</code>)"]);
+      if (guide_state.grid === "fine") librpa_inputs.push(["band_kpath_info, band_KS_eigenvector_k_*", "Fine-grid KS data for the QP energies on the fine grid"]);
+      html += fileTable(librpa_inputs);
+      html += '<h3>librpa.in</h3>';
+      var lines = "";
+      if (dft === "abacus") lines += "input_preset = abacus-legacy      # must be the first line\n";
+      lines += "task = g0w0\n";
+      lines += "input_dir = " + (dft === "aims" ? "aims_export" : (gw === "librpa_chi0" ? "OUT.librpa_chi0" : "OUT.librpa")) + "\n";
+      if (dft === "abacus") lines += "fn_vxc_scf = ../OUT.scf/vxc_out.dat\n";
+      lines += "output_dir = librpa.d\n";
+      lines += (dft === "aims"
+        ? "i_state_low = 10                  # zero-based, half-open: bands 11-18\ni_state_high = 18\n"
+        : "i_state_low = 0                   # zero-based, half-open: bands 1-8\ni_state_high = 8\n");
+      lines += "nfreq = 16\ntfgrids_type = minimax\nparallel_routing = libri\n";
+      lines += (gw === "librpa_wc" && dft === "aims") ? "option_dielect_func = 0\n" : "option_dielect_func = 3\n";
+      lines += "replace_w_head = t\n";
+      if (dft === "abacus") lines += "use_scalapack_gw_wc = t\n";
+      lines += "vq_threshold = 0\nuse_shrink_abfs = f\nuse_shrink_chi = f\n";
+      lines += "output_energy_qp = t\n";
+      if (gw === "librpa_wc") {
+        lines += "output_wc_rf = t\nifreq_output_wc_end = 1\n";
+      } else {
+        lines += "output_wc_rf = f\nuse_symmetry_rpa = f\nuse_symmetry_gw = f\nuse_symmetry_exx = f\n";
+        lines += "output_chi0_rf = f\noutput_chi0_static = t\n";
+      }
+      html += codeblock(lines, "code-gw");
+      html += '<h3>Output files</h3>';
+      html += fileTable(gw === "librpa_wc" ? [
+        ["energy_qp", "QP energies (Hartree), block format, in the LibRPA run directory"],
+        ["librpa.d/Wc_Mu_*_Nu_*_iR_*_ifreq_0.mtx", "Real-space Wc; ifreq_0 is the lowest imaginary frequency, not ω = 0"]
+      ] : [
+        ["energy_qp", "QP energies (Hartree), block format, in the LibRPA run directory"],
+        ["librpa.d/chi0_static/chi0_rf.info, Chi0_Mu_*", "χ₀(R) at ω = 0"]
+      ]);
+      if (dft === "abacus") html += '<div class="warn">Without <code>input_preset = abacus-legacy</code> LibRPA looks for aims <code>mommat_ks_kpt_*</code>, prints "Failed to open file" and continues with a wrong head/wing (QP errors up to ~2 eV).</div>';
+    } else {
+      html += '<p>Native periodic GW in FHI-aims, run in a separate <code>aims_gw/</code> directory. It writes <code>energy_qp</code> and '
+        + (gw === "aims_w" ? 'the full W(q), used by LibBSE as is.' : 'χ₀(q), from which LibBSE rebuilds W.') + '</p>';
+      html += '<h3>Required input files</h3>';
+      html += fileTable([
+        ["aims_gw/geometry.in", "Same structure as step 1"],
+        ["aims_gw/control.in", "Copy of <code>control_gw.in</code> (below); same species block and k_grid as step 1"]
+      ]);
+      html += '<h3>control_gw.in</h3>';
+      html += codeblock(
+"k_grid                  2 2 2\n" +
+"qpe_calc                gw_expt\n" +
+"frequency_points        16\n" +
+"anacon_type             0\n" +
+"periodic_gw_optimize_kgrid_symmetry inverse\n" +
+"state_lower_limit       11              # bands 11-18\n" +
+"state_upper_limit       18\n" +
+"read_write_qpe          w\n" +
+"output gw_regular_kgrid                 # energy_qp\n" +
+"output k_eigenvalue     8               # >= number of k-points (2x2x2 = 8, 4x4x4 = 64)\n" +
+(hasPost("conditional") ? "force_complex_eigenvectors .true.      # same as the export run when its cube snippet set it\n" : "") +
+(gw === "aims_w" ? "periodic_gw_output_w    .true." : "periodic_gw_output_chi0 .true."), "code-gw");
+      html += '<h3>Output files: aims_gw/</h3>';
+      html += fileTable(gw === "aims_w" ? [
+        ["energy_qp", "QP energies (Hartree)"],
+        ["periodic_gw_w_q_*_rank_*.dat", "Full W(q); LibBSE takes the lowest |iω|"],
+        ["aims_symmetry_all.dat", "Only with <code>periodic_gw_optimize_kgrid_symmetry all</code>: maps every q to its representative q and its Δ file"],
+        ["aims_delta_q_*.dat", "Only with <code>periodic_gw_optimize_kgrid_symmetry all</code>: Δ(q), the auxiliary-basis rotation; LibBSE rebuilds W(q) = Δ(q) W(q<sub>rep</sub>) Δ(q)<sup>†</sup> (W<sup>*</sup> in place of W when the map includes time reversal)"]
+      ] : [
+        ["energy_qp", "QP energies (Hartree)"],
+        ["periodic_gw_chi0_q_*_rank_*.dat", "χ₀(q)"],
+        ["aims_symmetry_all.dat", "Only with <code>periodic_gw_optimize_kgrid_symmetry all</code>: maps every q to its representative q and its Δ file"],
+        ["aims_delta_q_*.dat", "Only with <code>periodic_gw_optimize_kgrid_symmetry all</code>: Δ(q), the auxiliary-basis rotation; LibBSE rebuilds χ₀(q) = Δ(q) χ₀(q<sub>rep</sub>) Δ(q)<sup>†</sup> (χ₀<sup>*</sup> in place of χ₀ when the map includes time reversal)"]
+      ]);
+      html += '<div class="note">The template uses <code>inverse</code>, which needs no manifest or Δ files. With <code>all</code>, aims writes W/χ₀ only at the representative q; put the manifest and every <code>aims_delta_q_*.dat</code> from the same run in <code>screened_dir</code>. The aims executable must contain the Δ exporter (FHI-aims <code>libBSE_develop</code>, commit <code>ad4645ea2</code> or later).</div>';
+      html += '<div class="warn">Run <code>python3 agentwiki/tools/preflight.py &lt;jobdir&gt;</code> before sbatch; <code>output k_eigenvalue</code> must be ≥ the total number of k-points.</div>';
+    }
+    return html;
+  }
+
+  // ---------------- Step 3 ----------------
+  function bseInput() {
+    var s = guide_state;
+    var chi0_route = s.gw === "librpa_chi0" || s.gw === "aims_chi0";
+    var native_aims_gw = s.gw === "aims_w" || s.gw === "aims_chi0";
+    var lines = [];
+    var cm = function (text) { return "   # " + text; };
+
+    lines.push("# data");
+    if (s.dft === "aims") {
+      lines.push("input_dir                  aims_export");
+      lines.push("input_format               fhi_aims");
+    } else {
+      lines.push("input_dir                  " + (s.gw === "librpa_chi0" ? "OUT.librpa_chi0" : "OUT.librpa"));
+      lines.push("input_format               librpa");
+    }
+    var qp_path = native_aims_gw ? "aims_gw/energy_qp" : (s.grid === "fine" ? "energy_qp_fine" : "energy_qp");
+    lines.push("qp_data                    " + qp_path);
+    lines.push("qp_format                  energy_qp");
+    lines.push("screened_format            " + SCREENED_FORMAT[s.gw]);
+    lines.push("screened_dir               " + (s.gw === "librpa_wc" ? "librpa.d" : s.gw === "librpa_chi0" ? "librpa.d/chi0_static" : "aims_gw"));
+    lines.push("output_dir                 libbse.d");
+    lines.push("");
+    lines.push("# transition space");
+    lines.push("nocc                       4");
+    lines.push("nvirt                      " + (s.dft === "aims" ? "3" : "4"));
+    lines.push("bse_nstates                -1");
+    lines.push("bse_use_fine_kgrid         " + (s.grid === "fine" ? "1" : "0" + cm("default is 1")));
+    lines.push("");
+    lines.push("# solver");
+    lines.push("bse_solver                 elpa");
+    lines.push("bse_spin_types             " + s.spin.join(" "));
+    lines.push("bse_tda                    " + s.tda + cm("default is both"));
+    lines.push("bse_ri_hartree             1");
+    if (s.post.length > 0) lines.push("out_bse_eigenvectors       true" + cm("default; step 4 reads the amplitude files"));
+    if (chi0_route) {
+      lines.push("");
+      lines.push("# chi0 -> W");
+      lines.push("chi0_coulomb_metric        full");
+      lines.push("chi0_headwing              true");
+    }
+    if (s.dyn === "dyn") {
+      lines.push("");
+      lines.push("# effective dynamical kernel");
+      lines.push("bse_plasma_energy_ev       15" + cm("plasma energy P in eV; 15 is the template value"));
+    }
+    lines.push("");
+    lines.push("# optics");
+    lines.push("abs_gauge                  velocity");
+    if (s.grid === "fine" && s.vel === "coarse") {
+      lines.push("velocity_kgrid             coarse" + cm("interpolate input_dir/velocity_matrix to the fine grid"));
+    }
+    if (s.grid === "fine" && s.vel === "fine") {
+      lines.push("velocity_kgrid             fine");
+      lines.push("velocity_file              " + (s.dft === "aims" ? "../aims_fine_scf/velocity_matrix" : "velocity_matrix_fine") + cm("same k order as band_kpath_info"));
+    }
+    lines.push("wavefunction_gauge         " + (s.dft === "aims" ? "native" : "first_k"));
+    lines.push("spectrum_broadening_ev     0.10");
+    lines.push("spectrum_energy_step_ev    0.01");
+    lines.push("spectrum_energy_min_ev     0.0");
+    lines.push("spectrum_energy_max_ev     12.0");
+    return lines.join("\n");
+  }
+
+  function bseHtml() {
+    var s = guide_state;
+    var html = "";
+    var needs_w = s.spin.indexOf("singlet") >= 0 || s.spin.indexOf("triplet") >= 0;
+    var only_ipa = s.spin.length === 1 && s.spin[0] === "ipa";
+
+    html += '<h3>Mode</h3><ul>';
+    s.spin.forEach(function (channel) {
+      html += "<li>" + {
+        singlet: "<b>singlet</b>: optical excitations, kernel \\(2V - W\\)",
+        triplet: "<b>triplet</b>: kernel \\(-W\\)",
+        rpa: "<b>rpa</b>: exchange \\(2V\\) only, \\(W\\) is not read",
+        ipa: "<b>ipa</b>: independent QP transitions \\(\\varepsilon^{\\mathrm{QP}}_{c\\mathbf{k}} - \\varepsilon^{\\mathrm{QP}}_{v\\mathbf{k}}\\), no interaction matrix"
+      }[channel] + "</li>";
+    });
+    html += "<li>" + {
+      tda: "<b>TDA</b>: diagonalize the resonant block \\(A\\)",
+      full: "<b>full BSE</b>: \\(A\\) and the coupling block \\(B\\) (ELPA skew solver); outputs carry a <code>full</code> tag",
+      both: "<b>both</b>: TDA and full for every channel"
+    }[s.tda] + "</li>";
+    html += "<li>" + (s.dyn === "dyn"
+      ? "<b>dynamical kernel</b>: solve the static problem, \\(E_b = E_g^{\\mathrm{direct}} - \\Omega_0\\), rescale the eigenvalues \\(d\\) of \\(\\varepsilon^{-1}\\) with \\(f(d) = 1 - \\dfrac{P(1-d)}{P + E_b\\sqrt{1-d}}\\), solve once more"
+      : "<b>static kernel</b>: \\(W(\\omega)\\) at the lowest (or zero) frequency") + "</li>";
+    html += "<li>" + (s.grid === "fine"
+      ? "<b>fine grid</b>: KS/QP from the band data, RI and \\(W\\) from the coarse grid in real space, velocity matrix " + (s.vel === "fine" ? "read on the fine grid from <code>velocity_file</code>" : "interpolated from the coarse grid")
+      : "<b>single grid</b>: BSE on the SCF k-grid") + "</li></ul>";
+
+    if (!needs_w) html += '<div class="note">rpa/ipa only: screening data is not read.</div>';
+    if (only_ipa) html += '<div class="note">Pure IPA requires <code>bse_tda tda</code>.</div>';
+    if (s.dyn === "dyn" && !needs_w) html += '<div class="err">The dynamical kernel needs at least one singlet or triplet channel.</div>';
+    if (s.tda !== "tda") html += '<div class="warn">full/both doubles the matrix: memory ≈ 2 × (Nk·nocc·nvirt)² complex numbers.</div>';
+
+    html += '<h3>Required input files</h3>';
+    var native_aims_gw = s.gw === "aims_w" || s.gw === "aims_chi0";
+    var bse_inputs = [
+      ["libbse.in", "LibBSE settings (below), read from the run directory"],
+      [s.dft === "aims" ? "aims_export/" : (s.gw === "librpa_chi0" ? "OUT.librpa_chi0/" : "OUT.librpa/"), "<code>input_dir</code>: KS data, RI coefficients, Coulomb matrix, <code>velocity_matrix</code>"],
+      [native_aims_gw ? "aims_gw/energy_qp" : (s.grid === "fine" ? "energy_qp_fine" : "energy_qp"), "<code>qp_data</code>: QP energies from step 2"]
+    ];
+    if (needs_w) {
+      bse_inputs.push({
+        librpa_wc: ["librpa.d/Wc_Mu_*_Nu_*_iR_*_ifreq_0.mtx", "<code>screened_dir</code>: Wc(R)"],
+        librpa_chi0: ["librpa.d/chi0_static/", "<code>screened_dir</code>: χ₀(R) at ω = 0"],
+        aims_w: ["aims_gw/periodic_gw_w_q_*_rank_*.dat", "<code>screened_dir</code>: full W(q)"],
+        aims_chi0: ["aims_gw/periodic_gw_chi0_q_*_rank_*.dat", "<code>screened_dir</code>: χ₀(q)"]
+      }[s.gw]);
+    }
+    if (s.grid === "fine") bse_inputs.push(["band_kpath_info, band_KS_eigenvector_k_*", "Fine-grid KS data in <code>input_dir</code>"]);
+    if (s.grid === "fine" && s.vel === "fine") bse_inputs.push([s.dft === "aims" ? "../aims_fine_scf/velocity_matrix" : "velocity_matrix_fine", "<code>velocity_file</code>: velocity matrix on the fine grid, same eigenvectors as the band files"]);
+    html += fileTable(bse_inputs);
+    html += '<h3>libbse.in</h3>';
+    html += codeblockLinked(bseInput(), "code-libbse");
+
+    html += '<h3>Run</h3>';
+    html += codeblock(
+"cd <rundir>                                  # directory of libbse.in\n" +
+"python3 /work/users/l/s/lsr/agentwiki/tools/preflight.py .\n" +
+"export OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 OMP_PROC_BIND=close OMP_PLACES=cores\n" +
+"mpirun -np 4 $LIBBSE_EXE > libbse.out", "code-run");
+    html += '<h3>Output files: libbse.d/</h3>';
+    var type_tag = s.spin[0];
+    var rows = [
+      ["Excitation_Energy_" + type_tag + ".dat", "Excitation energies in Ry; Nk·nocc·nvirt values"],
+      ["Excitation_Amplitude_" + type_tag + "_<rank>.dat", "Amplitudes, one file per MPI rank"],
+      ["oscillator_strength_" + type_tag + "_tda.dat", "state  E_eV  f_x  f_y  f_z  f_iso"],
+      ["spectrum_" + type_tag + "_tda.dat", "Broadened oscillator-strength density (eV⁻¹)"]
+    ];
+    if (s.dyn === "dyn") rows.push(["static_excitation_" + type_tag + ".dat, dynamical_" + type_tag + ".dat", "Static solution (Ry) and shift (eV)"]);
+    html += fileTable(rows);
+    html += '<p>Spectrum only (new broadening or grid): set <code>bse_solver spectrum</code>, keep <code>libbse.d</code>, rerun with the same MPI count.</p>';
+    return html;
+  }
+
+  // ---------------- Step 4 ----------------
+  function hasPost(option) {
+    return guide_state.post.indexOf(option) >= 0;
+  }
+
+  // one block per selected option: what it gives, required files, commands, output files
+  function postHtml() {
+    var s = guide_state;
+    var html = "";
+    if (s.post.length === 0) {
+      html += '<p>Nothing selected. The spectrum and oscillator strengths of step 3 are the final result. Tick one or more analyses under "4. Post-processing" in the sidebar.</p>';
+      return html;
+    }
+    var aims = s.dft === "aims";
+    var v_start = aims ? 11 : 1;
+    var c_start = aims ? 15 : 5;
+    var band_flags = "--v-start " + v_start + " --c-start " + c_start;
+    var bse_mode = s.tda === "full" ? "full" : "tda";
+    var channel = s.spin[0];
+    var nk = s.grid === "fine" ? 64 : 8;
+    var energy_file = "libbse.d/Excitation_Energy_" + channel + (bse_mode === "full" ? "_full" : "") + ".dat";
+    var amplitude_file = "libbse.d/Excitation_Amplitude_" + channel + (bse_mode === "full" ? "_full" : "") + "_<rank>.dat";
+    var uses_exciview = hasPost("report") || hasPost("mulliken") || hasPost("average") || hasPost("conditional");
+    var section_number = 0;
+
+    if (uses_exciview) {
+      html += '<h3>Install ExciView (once)</h3>';
+      html += codeblock(
+"python -m pip install tools/ExciView            # NumPy only: report, Mulliken, conditional density\n" +
+"python -m pip install \"tools/ExciView[full]\"    # adds ASE and SciPy: needed for the average density", "code-post-install");
+      html += '<p>The interactive program <code>exciview .</code> (run in the directory with <code>libbse.in</code>) asks four things first: the exciton number (0 = lowest), the channel (<code>' + channel + '</code>), <code>tda</code> or <code>full</code>, and the first conduction band (press Enter to read it from <code>libbse.in</code>). Then it shows a menu; the sections below say which menu entry to use.</p>';
+    }
+
+    // ---- re-plot spectrum ----
+    if (hasPost("spectrum")) {
+      section_number += 1;
+      html += '<h2 style="font-size:16px;margin-top:22px">4.' + section_number + ' Re-plot the spectrum</h2>';
+      html += '<p>Change the broadening or the energy range without solving the BSE again. LibBSE reads the old energies and amplitudes and only redoes the optics.</p>';
+      if (s.dyn === "dyn") html += '<div class="err">Not possible with the dynamical kernel: LibBSE refuses <code>bse_solver spectrum</code> when <code>bse_plasma_energy_ev</code> &gt; 0. Rerun step 3 instead.</div>';
+      html += '<h3>Required files</h3>';
+      html += fileTable([
+        ["libbse.in", "the same file as in step 3, with the changes below"],
+        ["libbse.d/Excitation_Energy_*.dat", "energies from step 3"],
+        ["libbse.d/Excitation_Amplitude_*_<rank>.dat", "<b>all</b> rank files from step 3"],
+        ["input_dir (" + (aims ? "aims_export/" : "OUT.librpa/") + ")", "unchanged; the velocity matrix is read again"]
+      ]);
+      html += '<h3>Commands</h3>';
+      html += codeblock(
+"# in libbse.in change only these lines\n" +
+"bse_solver               spectrum\n" +
+"spectrum_broadening_ev   0.05\n" +
+"spectrum_energy_max_ev   8.0\n" +
+"\n" +
+"mpirun -np 4 $LIBBSE_EXE > libbse_spectrum.out     # same number of MPI ranks as step 3", "code-post-spectrum");
+      html += '<div class="warn">Use the same number of MPI ranks as in step 3: every rank reads back the amplitude file it wrote.</div>';
+      html += '<h3>Output files</h3>';
+      html += fileTable([
+        ["libbse.d/spectrum_" + channel + "_tda.dat", "new spectrum (overwrites the old one; copy it first if you want to keep it)"],
+        ["libbse.d/oscillator_strength_" + channel + "_tda.dat", "written again, same values"]
+      ]);
+    }
+
+    // ---- k-point / band report ----
+    if (hasPost("report")) {
+      section_number += 1;
+      html += '<h2 style="font-size:16px;margin-top:22px">4.' + section_number + ' Which k-points and bands make up an exciton</h2>';
+      html += '<p>For one exciton: how much of it sits at each k-point and on each valence/conduction band pair, and the largest transitions. Works for aims and ABACUS, on any k-grid.</p>';
+      html += '<h3>Required files</h3>';
+      html += fileTable([
+        ["libbse.in", "ExciView reads the output directory, channel and band window from it"],
+        [energy_file, "energies"],
+        [amplitude_file, "all rank files (<code>out_bse_eigenvectors true</code> in step 3)"]
+      ]);
+      html += '<h3>Commands</h3>';
+      html += codeblock(
+"python3 tools/Formats/libbse_to_exciview.py . " + band_flags + " \\\n" +
+"    --spin " + channel + " --bse-mode tda -o excitons.npz\n" +
+"exciview-report excitons.npz 0 state-0 --retained-mass 0.99     # exciton 0\n" +
+"exciview excitons.npz                                            # or interactive, menu 5", "code-post-report");
+      html += '<p>Band numbers count from 1 and must match <code>nocc</code>/<code>nvirt</code>: <code>--v-start</code> = first valence band in the BSE, <code>--c-start</code> = first conduction band'
+        + (aims ? ' (all-electron Si: 11 and 15).' : ' (pseudopotential Si: 1 and 5).')
+        + ' <code>--retained-mass 0.99</code> lists the largest transitions until they cover 99 % of the exciton.</p>';
+      html += '<h3>Output files</h3>';
+      html += fileTable([
+        ["excitons.npz", "energies and amplitudes of the channel in one file; the other ExciView commands can read it instead of the run directory"],
+        ["state-0.json, state-0.npz", "weight per k-point, weight per band pair, largest transitions, energy"]
+      ]);
+    }
+
+    // ---- Mulliken ----
+    if (hasPost("mulliken")) {
+      section_number += 1;
+      html += '<h2 style="font-size:16px;margin-top:22px">4.' + section_number + ' Which atoms and orbitals the hole and electron sit on</h2>';
+      html += '<p>Mulliken populations of the hole and the electron, per atom and per s/p/d/f. ExciView picks the k-points that matter most for the exciton; one extra aims run computes the band populations there.</p>';
+      html += '<h3>Required files</h3>';
+      html += fileTable([
+        ["libbse.in, " + energy_file + ", " + amplitude_file, "the BSE result (TDA)"],
+        ["mulliken_snippet.in", "written by ExciView (menu 1): one <code>output band_mulliken</code> line per selected k-point"],
+        ["aims_mulliken/geometry.in, aims_mulliken/control.in", "a new aims run: same structure, functional and species blocks as step 1, plus the snippet lines"],
+        ["aims_mulliken/bandmlk*.out", "written by that aims run; ExciView reads them in menu 2"]
+      ]);
+      html += '<h3>Commands</h3>';
+      html += codeblock(
+"exciview .                                    # exciton 0, menu 1, retained mass 99 -> mulliken_snippet.in\n" +
+"\n" +
+"mkdir aims_mulliken\n" +
+"cp geometry.in aims_mulliken/\n" +
+"cp aims_export/control.in aims_mulliken/      # then delete the lines 'output librpa ...' and 'compute_momentummatrix ...'\n" +
+"cat mulliken_snippet.in >> aims_mulliken/control.in\n" +
+"(cd aims_mulliken && mpirun -np 4 $AIMS_EXE > aims.out)\n" +
+"\n" +
+"exciview .                                    # same exciton, menu 2\n" +
+"#   Pattern: aims_mulliken/bandmlk{}.out\n" +
+"#   Offset:  1001                             # number of the first bandmlk file aims wrote", "code-post-mulliken");
+      html += '<p>This aims run may be separate from step 1, because Mulliken populations do not depend on the wavefunction phase. The band numbering must be the same, so keep the same species and basis settings.</p>';
+      html += '<h3>Output files</h3>';
+      html += fileTable([
+        ["exciton_analysis_state_0.dat", "readable table: hole and electron population per atom and per s/p/d/f"],
+        ["mulliken_state_0.json, mulliken_state_0.npz", "the same numbers for scripts"]
+      ]);
+    }
+
+    // ---- average density ----
+    if (hasPost("average")) {
+      section_number += 1;
+      html += '<h2 style="font-size:16px;margin-top:22px">4.' + section_number + ' Average electron and hole density</h2>';
+      html += '<p>Two 3D pictures: where the hole is on average and where the electron is on average, each a weighted sum of band densities \\(|\\psi_{n\\mathbf k}|^2\\). Simpler than the fixed-hole picture, but it does not show how electron and hole are correlated.</p>';
+      html += '<h3>Required files</h3>';
+      html += fileTable([
+        ["libbse.in, " + energy_file + ", " + amplitude_file, "the BSE result (TDA)"],
+        ["cube_snippet.in", "written by ExciView (menu 3): one <code>output cube eigenstate_density</code> request per band and k-point that matters"],
+        ["aims_density/control.in", "a new aims run with the <b>same k_grid</b> as step 1 and the snippet lines; you add the cube grid under every request (below)"],
+        ["aims_density/cube_*_eigenstate_density_*.cube", "written by that aims run; ExciView sums them in menu 4"]
+      ]);
+      html += '<h3>Commands</h3>';
+      html += codeblock(
+"exciview .                                    # exciton 0, menu 3, retained mass 99 -> cube_snippet.in\n" +
+"\n" +
+"mkdir aims_density\n" +
+"cp geometry.in aims_density/\n" +
+"cp aims_export/control.in aims_density/       # delete 'output librpa ...' and 'compute_momentummatrix ...'\n" +
+"cat cube_snippet.in >> aims_density/control.in\n" +
+"# under EVERY 'output cube eigenstate_density' line add the same grid, e.g.\n" +
+"#   cube origin 2.6122 2.6122 2.6122\n" +
+"#   cube edge 24 0 0.11357 0.11357\n" +
+"#   cube edge 24 0.11357 0 0.11357\n" +
+"#   cube edge 24 0.11357 0.11357 0\n" +
+"(cd aims_density && mpirun -np 4 $AIMS_EXE > aims.out)\n" +
+"\n" +
+"exciview .                                    # same exciton, menu 4\n" +
+"#   Pattern: aims_density/cube_*_eigenstate_density_{:05d}_spin_1_k_point_{:04d}.cube\n" +
+"#   Unit:    angstrom^-3                      # bohr^-3 if you set cube_content_unit bohr", "code-post-average");
+      html += '<p>ExciView does not choose the grid for you: all cubes must have the same origin and edges. The values above are a 24³ grid for the Si cell; for another cell, run <code>exciview-conditional prepare</code> once and copy the <code>cube origin</code> and <code>cube edge</code> lines it writes. In the pattern, the first <code>{}</code> is the band, the second the k-point. This run may be separate from step 1, because densities do not depend on the phase.</p>';
+      html += '<h3>Output files</h3>';
+      html += fileTable([
+        ["avg_hole_state_0.cube, avg_elec_state_0.cube", "average hole and electron density, open in VESTA"],
+        ["average_density_state_0.json, .npz", "units, weights and integrals"]
+      ]);
+    }
+
+    // ---- conditional density ----
+    if (hasPost("conditional")) {
+      section_number += 1;
+      html += '<h2 style="font-size:16px;margin-top:22px">4.' + section_number + ' Electron around a fixed hole</h2>';
+      html += '<p>Put the hole at a point you choose and see where the electron is (or the other way round):</p>';
+      html += '\\[\\rho_{\\mathrm e}(\\mathbf r\\,|\\,\\mathbf r_{\\mathrm h}) = \\Big|\\sum_{vc\\mathbf k} A_{vc\\mathbf k}\\,\\psi_{c\\mathbf k}(\\mathbf r)\\,\\psi^{*}_{v\\mathbf k}(\\mathbf r_{\\mathrm h})\\Big|^{2}\\]';
+      html += '<p>This is the picture that shows the size and shape of the exciton. It needs the wavefunction cubes written in step 1 (the cube block appears there once this option is ticked).</p>';
+      html += '<h3>Required files</h3>';
+      html += fileTable([
+        ["libbse.in, " + energy_file + ", " + amplitude_file, "the BSE result (TDA or full)"],
+        ["aims_export/cube_*_eigenstate_*.cube, cube_*_eigenstate_imag_*.cube", "2 × 7 bands × " + nk + " k-points, from the step-1 SCF run"],
+        ["aims_export/cube_*_eigenstate_density_*.cube", "3 extra cubes for the check"],
+        ["aims_export/geometry.in, KS_eigenvector_*", "structure and the eigenvectors the check compares with"]
+      ]);
+      html += '<div class="note">Keep <code>wavefunction_gauge native</code> from step 3. With <code>first_k</code> LibBSE changes the phases of the wavefunctions, they no longer match the cubes, and the picture is wrong.</div>';
+      html += '<h3>Commands</h3>';
+      html += codeblock(
+"exciview-conditional validate . --orbitals aims_export --producer libbse --json\n" +
+"exciview-conditional run --source . --orbitals aims_export \\\n" +
+"    --states 0 1 2 --spin " + channel + " --bse-mode " + bse_mode + " " + band_flags + " \\\n" +
+"    --fix hole --atom 1 --offset 0.25 0 0 \\\n" +
+"    --output-prefix conditional-" + bse_mode + " --write-cube --crop-cells 2 2 2", "code-post-cond");
+      html += '<p><code>validate</code> checks that all cube files are there and that they belong to the same wavefunctions as the BSE result. If it fails, fix the inputs; do not switch the check off with <code>--allow-unverified-gauge</code>.</p>';
+      html += '<table><tr><th style="width:34%">flag</th><th>meaning</th></tr>'
+        + '<tr><td><code>--states 0 1 2</code> / <code>--state 0</code></td><td>several excitons added up (use this for a degenerate set) or one exciton</td></tr>'
+        + '<tr><td><code>--fix hole</code> | <code>electron</code></td><td>which particle is fixed; the picture shows the other one</td></tr>'
+        + '<tr><td><code>--atom 1 --offset dx dy dz</code></td><td>put the fixed particle at atom 1 (counting from 1 in <code>geometry.in</code>) shifted by (dx, dy, dz) Å. Shift it a little off the nucleus; exactly on a point where the wavefunction is zero the picture is empty</td></tr>'
+        + '<tr><td><code>--position x y z</code></td><td>fixed position in Å instead of atom + shift</td></tr>'
+        + '<tr><td><code>--bse-mode full</code></td><td>use the full-BSE solution instead of TDA</td></tr>'
+        + '<tr><td><code>--write-cube --crop-cells 2 2 2</code></td><td>also write a cube file showing 2×2×2 unit cells, for VESTA</td></tr>'
+        + '<tr><td><code>--cube-unit bohr^-3/2</code></td><td>only if the aims run had <code>cube_content_unit bohr</code></td></tr></table>';
+      html += '<p>The picture covers ' + (s.grid === "fine" ? "4×4×4" : "2×2×2") + ' unit cells, the same as the k-grid. An exciton larger than that is cut off, so for a converged picture use a denser SCF k-grid.</p>';
+      html += '<h3>Output files</h3>';
+      html += fileTable([
+        ["conditional-" + bse_mode + ".npz", "the 3D density (Å⁻³)"],
+        ["conditional-" + bse_mode + ".json", "summary: average electron–hole distance, radius that holds most of the electron, fixed position"],
+        ["conditional-" + bse_mode + ".cube", "the cropped picture for VESTA (bohr⁻³)"]
+      ]);
+    }
+
+    html += '<p style="margin-top:18px">All flags: <a href="manual.html#exciview">manual, ExciView section</a>. Worked LiF example: <a href="' + EXAMPLES_URL + '09_libbse_exciview_analysis" target="_blank" rel="noopener">examples/09_libbse_exciview_analysis</a>.</p>';
+    return html;
+  }
+
+  var EXAMPLES_URL = "https://github.com/HGAQ/LibBSE/tree/main/examples/";
+
+  // closest shipped example for the current choices: {name, exact}
+  function matchExample() {
+    var s = guide_state;
+    var exact = s.spin.length === 1 && s.spin[0] === "singlet" && s.tda === "tda";
+    var name;
+    if (s.grid === "fine") name = s.dft === "abacus" ? "07_abacus_librpa_libbse_interpolate_333_444" : "08_fhiaims_fhiaims_libbse_interpolate_333_444";
+    else if (s.dft === "abacus") name = (s.gw === "librpa_chi0" && s.dyn === "dyn") ? "06_abacus_librpa_libbse_dynamics" : "01_abacus_librpa_libbse";
+    else if (s.gw === "librpa_wc") name = "02_fhiaims_librpa_libbse";
+    else if (s.gw === "aims_w") name = "03_fhiaims_fhiaims_libbse_Wmatrix";
+    else if (s.gw === "aims_chi0") name = s.dyn === "dyn" ? "05_fhiaims_fhiaims_libbse_dynamics" : "04_fhiaims_fhiaims_libbse_chi0";
+    else { name = "02_fhiaims_librpa_libbse"; exact = false; }
+    if (s.dyn === "dyn" && name !== "05_fhiaims_fhiaims_libbse_dynamics" && name !== "06_abacus_librpa_libbse_dynamics") exact = false;
+    return { name: name, exact: exact };
+  }
+
+  function exampleHtml() {
+    var example = matchExample();
+    var link = '<a href="' + EXAMPLES_URL + example.name + '" target="_blank" rel="noopener">' + esc(example.name) + '</a>';
+    if (example.exact) return '<div class="lbl">Recommended reference</div>' + link;
+    return '<div class="lbl">Closest reference</div>' + link
+      + '<div class="none">no shipped example matches this channel / matrix / kernel choice exactly</div>';
+  }
+
+  function render() {
+    readChoices();
+    applyConstraints();
+    document.getElementById("dft-body").innerHTML = dftHtml();
+    document.getElementById("gw-body").innerHTML = gwHtml();
+    document.getElementById("bse-body").innerHTML = bseHtml();
+    document.getElementById("post-body").innerHTML = postHtml();
+    document.getElementById("example").innerHTML = exampleHtml();
+    if (window.renderMathInElement) {
+      renderMathInElement(document.querySelector("main"), {
+        delimiters: [{ left: "\\(", right: "\\)", display: false }, { left: "\\[", right: "\\]", display: true }],
+        throwOnError: false
+      });
+    }
+  }
+
+  function showStage(stage) {
+    Array.prototype.forEach.call(document.querySelectorAll("section.stage"), function (section) {
+      section.classList.toggle("show", section.id === "stage-" + stage);
+    });
+    Array.prototype.forEach.call(document.querySelectorAll(".step"), function (step) {
+      step.classList.toggle("active", step.getAttribute("data-stage") === stage);
+    });
+    if (location.hash !== "#" + stage) {
+      try { history.replaceState(null, "", "#" + stage); } catch (e) {}
+    }
+  }
+
+  document.addEventListener("change", function (event) {
+    if (event.target.matches(".choice input")) render();
+  });
+  document.addEventListener("click", function (event) {
+    var go = event.target.closest("[data-go]");
+    if (go) { showStage(go.getAttribute("data-go")); window.scrollTo(0, 0); return; }
+    var step = event.target.closest(".step[data-stage]");
+    if (step) { showStage(step.getAttribute("data-stage")); return; }
+    var copy = event.target.closest(".copy");
+    if (copy) {
+      var text = document.getElementById(copy.getAttribute("data-copy")).textContent;
+      try {
+        navigator.clipboard.writeText(text).then(function () {
+          copy.textContent = "Copied"; setTimeout(function () { copy.textContent = "Copy"; }, 1200);
+        }, function () { copy.textContent = "Select and copy"; });
+      } catch (e) { copy.textContent = "Select and copy"; }
+    }
+  });
+  window.addEventListener("hashchange", function () {
+    var stage = location.hash.replace("#", "");
+    if (stage === "dft" || stage === "gw" || stage === "bse" || stage === "post") showStage(stage);
+  });
+
+  render();
+  window.addEventListener("load", render);   // KaTeX loads deferred; typeset once it is there
+  var initial = location.hash.replace("#", "");
+  showStage(initial === "gw" || initial === "bse" || initial === "post" ? initial : "dft");
+})();
+</script>
+<!-- easter egg: click the title 10 times or type "meow" -->
+<style>
+  .egg-runner { position: fixed; bottom: 14px; left: -60px; font-size: 34px; z-index: 9999; pointer-events: none; }
+  .egg-squirrel { left: -20px; animation: egg-walk 4s linear forwards, egg-hop 0.5s ease-in-out 8; }
+  .egg-acorn { left: 8px; bottom: 30px; font-size: 18px; animation: egg-walk 4s linear forwards, egg-hop 0.5s ease-in-out 8; }
+  .egg-cat { left: -70px; animation: egg-walk 4s linear forwards; }
+  .egg-heart { position: fixed; bottom: 52px; right: 92px; font-size: 26px; z-index: 9999; opacity: 0; pointer-events: none; animation: egg-pop 1.6s ease-out 4.1s forwards; }
+  @keyframes egg-walk {
+    0%   { translate: 0 0; }
+    100% { translate: calc(100vw - 140px) 0; }
+  }
+  @keyframes egg-hop {
+    0%, 100% { transform: translateY(0); }
+    50%      { transform: translateY(-16px); }
+  }
+  @keyframes egg-pop {
+    0%   { opacity: 0; transform: translateY(0) scale(0.5); }
+    30%  { opacity: 1; transform: translateY(-10px) scale(1.2); }
+    100% { opacity: 0; transform: translateY(-40px) scale(1); }
+  }
+  .egg-fade { transition: opacity 0.8s; opacity: 0; }
+  @media (prefers-reduced-motion: reduce) {
+    .egg-squirrel, .egg-cat, .egg-acorn { animation: none; left: auto; right: 70px; }
+    .egg-acorn { right: 62px; }
+    .egg-cat { right: 110px; }
+  }
+</style>
+<script>
+(function () {
+  var egg_running = false;
+  var egg_title_clicks = 0;
+  var egg_title_timer = null;
+  var egg_typed_keys = "";
+
+  function egg_play() {
+    if (egg_running) return;
+    egg_running = true;
+    var egg_squirrel = document.createElement("div");
+    egg_squirrel.className = "egg-runner egg-squirrel";
+    egg_squirrel.textContent = "🐿️";
+    var egg_cat = document.createElement("div");
+    egg_cat.className = "egg-runner egg-cat";
+    egg_cat.textContent = "🐱";
+    var egg_acorn = document.createElement("div");
+    egg_acorn.className = "egg-runner egg-acorn";
+    egg_acorn.textContent = "🌰";
+    var egg_heart = document.createElement("div");
+    egg_heart.className = "egg-heart";
+    egg_heart.textContent = "💛";
+    document.body.appendChild(egg_squirrel);
+    document.body.appendChild(egg_cat);
+    document.body.appendChild(egg_acorn);
+    document.body.appendChild(egg_heart);
+    // squirrel (with its acorn) and cat walk across together; after the heart, fade out and clean up
+    setTimeout(function () {
+      egg_squirrel.classList.add("egg-fade");
+      egg_cat.classList.add("egg-fade");
+      egg_acorn.classList.add("egg-fade");
+    }, 5800);
+    setTimeout(function () {
+      egg_squirrel.remove();
+      egg_cat.remove();
+      egg_acorn.remove();
+      egg_heart.remove();
+      egg_running = false;
+    }, 6800);
+  }
+
+  // trigger 1: ten clicks on the page title within 2 seconds of each other
+  var egg_title = document.querySelector("header h1");
+  if (egg_title) {
+    egg_title.addEventListener("click", function () {
+      egg_title_clicks += 1;
+      clearTimeout(egg_title_timer);
+      egg_title_timer = setTimeout(function () { egg_title_clicks = 0; }, 2000);
+      if (egg_title_clicks >= 10) {
+        egg_title_clicks = 0;
+        egg_play();
+      }
+    });
+  }
+
+  // trigger 2: type "meow" anywhere outside an input field.
+  // event.code is the physical key (KeyM, KeyE, ...), so this also works
+  // when a Chinese input method turns event.key into "Process".
+  document.addEventListener("keydown", function (event) {
+    var egg_target_tag = event.target && event.target.tagName;
+    if (egg_target_tag === "INPUT" || egg_target_tag === "TEXTAREA") return;
+    var egg_key_code = event.code || "";
+    if (!/^Key[A-Z]$/.test(egg_key_code)) return;
+    egg_typed_keys = (egg_typed_keys + egg_key_code.charAt(3).toLowerCase()).slice(-4);
+    if (egg_typed_keys === "meow") egg_play();
+  });
+})();
+</script>
+</body>
+</html>

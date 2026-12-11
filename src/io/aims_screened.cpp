@@ -356,9 +356,13 @@ TensorMap<Complex> read_aims_screened_interaction(const InputParameters &options
 
     // An explicit Delta manifest takes precedence over q/-q inference.
     // Its coordinates, not aims file IDs, are matched to the consumer mesh.
+    // W and chi0 rotate the same way, so aims writes one manifest, aims_symmetry_all.dat.
+    // Older aims runs wrote a separate aims_symmetry_chi0.dat; use it when present.
+    const fs::path symmetry_manifest_all = fs::path(options.screened_dir) / "aims_symmetry_all.dat";
+    const fs::path symmetry_manifest_chi0 = fs::path(options.screened_dir) / "aims_symmetry_chi0.dat";
+    const bool use_legacy_chi0_manifest = quantity == "chi0" && fs::exists(symmetry_manifest_chi0);
     const fs::path symmetry_manifest =
-        fs::path(options.screened_dir) /
-        (quantity == "chi0" ? "aims_symmetry_chi0.dat" : "aims_symmetry_all.dat");
+        use_legacy_chi0_manifest ? symmetry_manifest_chi0 : symmetry_manifest_all;
     const bool use_symmetry_all = fs::exists(symmetry_manifest);
     AimsSymmetryAll symmetry_metadata;
     std::map<int, std::vector<const AimsSymmetryQMapping *>> symmetry_targets;
@@ -369,7 +373,7 @@ TensorMap<Complex> read_aims_screened_interaction(const InputParameters &options
     {
         symmetry_metadata =
             read_aims_symmetry_all(symmetry_manifest, dataset.basis_aux.nb_total, grid.size(),
-                                   quantity == "chi0" ? "BARE_CHI0" : "FULL_W");
+                                   use_legacy_chi0_manifest ? "BARE_CHI0" : "FULL_W");
         std::vector<bool> symmetry_q_seen(grid.size(), false);
         for (const auto &q_mapping : symmetry_metadata.q_mappings)
         {
