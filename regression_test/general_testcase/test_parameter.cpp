@@ -30,7 +30,6 @@ nvirt 3
 bse_solver spectrum
 bse_spin_types singlet triplet rpa ipa
 bse_tda full
-bse_ri_hartree 1
 bse_use_fine_kgrid 1
 out_bse_ab 0
 out_bse_eigenvectors false
@@ -79,7 +78,6 @@ void test_librpa_style_assignments_and_last_value_wins()
 input_dir = first
 input_dir = second # the last assignment must win
 bse_tda = tda
-bse_ri_hartree = true
 out_bse_ab = false
 )", "/tmp");
 
@@ -88,7 +86,10 @@ out_bse_ab = false
     require(parameter.inp.output_dir == "/tmp/libbse.d",
             "default output_dir was not resolved against libbse.in");
     require(parameter.inp.out_bse_eigenvectors, "legacy eigenvector-output default changed");
-    require(!parameter.inp.bse_screened_a_hermitian, "experimental Hermitian default changed");
+    require(parameter.inp.bse_memory_optimized, "memory-optimized default changed");
+    require(parameter.inp.bse_ri_batch_blocks == 64, "RI batch default changed");
+    require(parameter.inp.bse_screened_a_hermitian, "Hermitian screened-A default is not on");
+    require(!parameter.inp.out_bse_ab, "out_bse_ab default is not off");
     require(parameter.inp.qp_data == "/tmp/second"
                 && parameter.inp.screened_dir == "/tmp/librpa.d",
             "default QP or screened-interaction path is incorrect");
@@ -97,6 +98,30 @@ out_bse_ab = false
     require(parameter.inp.bse_spin_types
                 == std::vector<std::string>({"singlet", "triplet"}),
             "bse_spin_types defaults were not applied");
+}
+
+// out_bse_ab is accepted for a matrix build; the Hermitian screened-A
+// default switches itself off where its batched path is not available.
+void test_out_bse_ab_and_hermitian_default()
+{
+    libbse::Parameter bse_ab_parameter;
+    bse_ab_parameter.parse("input_dir data\nbse_tda both\nout_bse_ab true\n", "/tmp");
+    require(bse_ab_parameter.inp.out_bse_ab, "out_bse_ab true was not parsed");
+
+    libbse::Parameter hermitian_unbatched_parameter;
+    hermitian_unbatched_parameter.parse("input_dir data\nbse_ri_batch_blocks 1\n", "/tmp");
+    require(!hermitian_unbatched_parameter.inp.bse_screened_a_hermitian,
+            "default Hermitian build was not switched off for bse_ri_batch_blocks 1");
+
+    libbse::Parameter hermitian_legacy_parameter;
+    hermitian_legacy_parameter.parse("input_dir data\nbse_memory_optimized false\n", "/tmp");
+    require(!hermitian_legacy_parameter.inp.bse_screened_a_hermitian,
+            "default Hermitian build was not switched off on the legacy path");
+
+    libbse::Parameter hermitian_off_parameter;
+    hermitian_off_parameter.parse("input_dir data\nbse_screened_a_hermitian false\n", "/tmp");
+    require(!hermitian_off_parameter.inp.bse_screened_a_hermitian,
+            "bse_screened_a_hermitian false was not honoured");
 }
 
 void test_coarse_kgrid_mode()
@@ -170,8 +195,14 @@ void test_invalid_or_unsupported_parameters_are_rejected()
             "duplicate spin types were not rejected");
     require(rejected("bse_spin_types ipa\nbse_tda full\n"),
             "full-BSE pure IPA was not rejected");
-    require(rejected("bse_spin_types rpa\nbse_ri_hartree 0\n"),
-            "RPA without the available LibRI Hartree path was not rejected");
+    for (const std::string &removed_legacy_option : {"bse_ri_hartree 1",
+             "bse_continue 0", "bse_q_approx_mode 0", "abs_gauge velocity"})
+        require(rejected(removed_legacy_option + "\n"),
+                "removed legacy option was accepted: " + removed_legacy_option);
+    require(rejected("bse_solver spectrum\nout_bse_ab true\n"),
+            "out_bse_ab was accepted for a spectrum-only restart");
+    require(rejected("bse_spin_types ipa\nbse_tda tda\nout_bse_ab true\n"),
+            "out_bse_ab was accepted for an IPA-only run");
     require(rejected("unknown_parameter 1\n"), "unknown parameter was not rejected");
     for (const std::string &removed_option : {"bse_head_treatment none",
              "bse_head_fine_reference_file cache", "bse_head_direction_file charge",
@@ -223,6 +254,7 @@ int main()
     {
         test_whitespace_separated_parameters();
         test_librpa_style_assignments_and_last_value_wins();
+        test_out_bse_ab_and_hermitian_default();
         test_coarse_kgrid_mode();
         test_velocity_kgrid_options();
         test_invalid_or_unsupported_parameters_are_rejected();

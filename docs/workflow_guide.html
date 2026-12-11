@@ -577,7 +577,6 @@
     lines.push("bse_solver                 elpa");
     lines.push("bse_spin_types             " + s.spin.join(" "));
     lines.push("bse_tda                    " + s.tda + cm("default is both"));
-    lines.push("bse_ri_hartree             1");
     if (s.post.length > 0) lines.push("out_bse_eigenvectors       true" + cm("default; step 4 reads the amplitude files"));
     if (chi0_route) {
       lines.push("");
@@ -592,7 +591,6 @@
     }
     lines.push("");
     lines.push("# optics");
-    lines.push("abs_gauge                  velocity");
     if (s.grid === "fine" && s.vel === "coarse") {
       lines.push("velocity_kgrid             coarse" + cm("interpolate input_dir/velocity_matrix to the fine grid"));
     }

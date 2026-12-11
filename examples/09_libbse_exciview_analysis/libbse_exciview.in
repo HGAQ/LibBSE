@@ -13,7 +13,6 @@ bse_nstates                -1
 bse_solver                 elpa
 bse_spin_types             singlet
 bse_tda                    both
-bse_ri_hartree             1
 bse_use_fine_kgrid         0
 wavefunction_gauge         native
 out_bse_eigenvectors       true

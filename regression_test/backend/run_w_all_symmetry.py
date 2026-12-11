@@ -105,7 +105,7 @@ def main():
         'qp_data': str(fixture_root / 'aims_none/energy_qp'), 'qp_format': 'energy_qp',
         'screened_format': 'fhi_aims_w', 'output_dir': 'libbse.d',
         'nocc': '4', 'nvirt': '3', 'bse_nstates': '-1', 'bse_solver': 'elpa',
-        'bse_spin_types': 'singlet', 'bse_tda': 'tda', 'bse_ri_hartree': '1',
+        'bse_spin_types': 'singlet', 'bse_tda': 'tda',
         'bse_use_fine_kgrid': '0', 'wavefunction_gauge': 'native',
         'out_bse_eigenvectors': 'true', 'bse_plasma_energy_ev': '0',
         'spectrum_broadening_ev': '0.10', 'spectrum_energy_step_ev': '0.01',

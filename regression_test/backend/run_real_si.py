@@ -49,7 +49,7 @@ def options_for(fixture, definition):
         'qp_data': str(fixture / 'energy_qp'), 'qp_format': 'energy_qp',
         'screened_dir': str(fixture / 'screening'), 'output_dir': 'libbse.d',
         'nocc': '2', 'nvirt': '2', 'bse_nstates': '-1', 'bse_solver': 'elpa',
-        'bse_spin_types': 'singlet', 'bse_tda': 'tda', 'bse_ri_hartree': '1',
+        'bse_spin_types': 'singlet', 'bse_tda': 'tda',
         'bse_use_fine_kgrid': '0',
         'wavefunction_gauge': 'native', 'chi0_coulomb_metric': 'full',
         'bse_memory_optimized': 'true', 'bse_ri_batch_blocks': '1',
@@ -77,6 +77,67 @@ def print_eigenstate_matches(title, eigenpair_metrics):
               f"{100*state['match_squared']:15.9f} {state['subspace_sine']:13.5e}   {group}", flush=True)
     print(f"Eigenpair check: {'PASS' if eigenpair_metrics['pass'] else 'FAIL'}; "
           f"max |Delta E| = {eigenpair_metrics['max_energy_error_eV']:.7e} eV", flush=True)
+
+
+RY_TO_EV = 13.605693122994
+
+
+def read_bse_matrix(output, matrix_name, spin_type, dimension):
+    """Assemble one out_bse_ab matrix from the per-rank files; every element must appear once."""
+    bse_matrix_paths = sorted(output.glob(f'BSE_{matrix_name}_{spin_type}_*.dat'))
+    if not bse_matrix_paths:
+        raise ValueError(f'out_bse_ab wrote no BSE_{matrix_name}_{spin_type}_*.dat files')
+    bse_matrix_assembled = np.zeros((dimension, dimension), dtype=complex)
+    bse_matrix_element_count = np.zeros((dimension, dimension), dtype=int)
+    for bse_matrix_path in bse_matrix_paths:
+        bse_matrix_rows = np.loadtxt(bse_matrix_path, comments='#', ndmin=2)
+        bse_matrix_row_index = bse_matrix_rows[:, 0].astype(int)
+        bse_matrix_column_index = bse_matrix_rows[:, 1].astype(int)
+        bse_matrix_assembled[bse_matrix_row_index, bse_matrix_column_index] = (
+            bse_matrix_rows[:, 2] + 1j * bse_matrix_rows[:, 3])
+        np.add.at(bse_matrix_element_count, (bse_matrix_row_index, bse_matrix_column_index), 1)
+    if not np.all(bse_matrix_element_count == 1):
+        raise ValueError(f'BSE_{matrix_name} files do not cover every element exactly once')
+    return bse_matrix_assembled, len(bse_matrix_paths)
+
+
+def check_bse_ab_output(output, dimension, ranks):
+    """Rebuild A and B from the out_bse_ab files and re-solve them with numpy (energies in Ry)."""
+    bse_a_matrix, bse_a_file_count = read_bse_matrix(output, 'A', 'singlet', dimension)
+    bse_b_matrix, bse_b_file_count = read_bse_matrix(output, 'B', 'singlet', dimension)
+    if bse_a_file_count != ranks or bse_b_file_count != ranks:
+        raise ValueError('out_bse_ab must write one A and one B file per MPI rank')
+    bse_a_hermitian_error = float(np.max(np.abs(bse_a_matrix - bse_a_matrix.conj().T)))
+    bse_b_symmetric_error = float(np.max(np.abs(bse_b_matrix - bse_b_matrix.T)))
+
+    # TDA: A X = E X, compared with Excitation_Energy_singlet.dat
+    bse_tda_energies_numpy = np.linalg.eigvalsh(0.5 * (bse_a_matrix + bse_a_matrix.conj().T))
+    bse_tda_energies_libbse = np.loadtxt(output / 'Excitation_Energy_singlet.dat', ndmin=1)
+    bse_tda_energy_error_ev = float(np.max(np.abs(
+        np.sort(bse_tda_energies_numpy) - np.sort(bse_tda_energies_libbse))) * RY_TO_EV)
+
+    # Full BSE: [[A, B], [-B^*, -A^*]] (X, Y) = E (X, Y); keep the positive half
+    bse_full_hamiltonian = np.block([[bse_a_matrix, bse_b_matrix],
+                                     [-bse_b_matrix.conj(), -bse_a_matrix.conj()]])
+    bse_full_eigenvalues_numpy = np.linalg.eigvals(bse_full_hamiltonian)
+    bse_full_energies_numpy = np.sort(bse_full_eigenvalues_numpy.real)[dimension:]
+    bse_full_imaginary_part = float(np.max(np.abs(bse_full_eigenvalues_numpy.imag)))
+    bse_full_energies_libbse = np.loadtxt(output / 'Excitation_Energy_full_singlet.dat', ndmin=1)
+    bse_full_energy_error_ev = float(np.max(np.abs(
+        bse_full_energies_numpy - np.sort(bse_full_energies_libbse))) * RY_TO_EV)
+
+    bse_ab_metrics = {
+        'A_hermitian_max_error_Ry': bse_a_hermitian_error,
+        'B_symmetric_max_error_Ry': bse_b_symmetric_error,
+        'tda_energy_max_error_eV': bse_tda_energy_error_ev,
+        'full_energy_max_error_eV': bse_full_energy_error_ev,
+        'full_eigenvalue_max_imaginary_Ry': bse_full_imaginary_part,
+    }
+    bse_ab_metrics['pass'] = (bse_a_hermitian_error <= 1e-6 and bse_b_symmetric_error <= 1e-6
+                              and bse_tda_energy_error_ev <= 1e-6
+                              and bse_full_energy_error_ev <= 1e-6)
+    print('out_bse_ab check: ' + ('PASS' if bse_ab_metrics['pass'] else 'FAIL'), bse_ab_metrics, flush=True)
+    return bse_ab_metrics
 
 
 def main():
@@ -119,6 +180,9 @@ def main():
                            max(np.linalg.norm(reference_spectrum[:, 1:]), 1e-30))
     metrics['spectrum_relative_error'] = spectrum_error
     metrics['pass'] &= spectrum_error <= 2e-5
+    if options.get('out_bse_ab', 'false').lower() in ('1', 't', 'true', '.true.', 'yes'):
+        metrics['bse_ab'] = check_bse_ab_output(output, dimension, definition['ranks'])
+        metrics['pass'] &= metrics['bse_ab']['pass']
     if symmetry_metrics is not None:
         geometry_path = work / 'fixture/provenance/gw/geometry.in'
         # The old archive has eigenpairs and a broadened spectrum, but no per-state

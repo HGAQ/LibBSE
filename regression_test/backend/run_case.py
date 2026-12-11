@@ -110,6 +110,15 @@ def main():
         case_work=case_work.with_name(case_work.name+'_'+str(time.time_ns()))
     case_work.mkdir(parents=True,exist_ok=args.resume)
     input_options=parse_input(fixture_root/'libbse.in')
+    # Historical fixture inputs still carry keys removed from LibBSE. They only
+    # accepted their default value, so dropping them keeps the reference run identical.
+    removed_legacy_defaults={'bse_continue':('0',),'bse_q_approx_mode':('0',),'abs_gauge':('velocity',),
+                             'bse_ri_hartree':('1','t','true','.true.','yes')}
+    for removed_legacy_key,removed_legacy_values in removed_legacy_defaults.items():
+        if removed_legacy_key in input_options:
+            removed_legacy_value=input_options.pop(removed_legacy_key)
+            if removed_legacy_value.lower() not in removed_legacy_values:
+                raise ValueError(f'Fixture sets removed key {removed_legacy_key} to a non-default value: {removed_legacy_value}')
     for input_key in ('input_dir','qp_data','screened_dir'):
         input_options[input_key]=str((fixture_root/input_options[input_key]).resolve())
     input_options.update(case_definition['overrides'])

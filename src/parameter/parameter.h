@@ -51,16 +51,21 @@ struct InputParameters
     // Storage/scheduling controls only: do not change the transition space.
     bool bse_memory_optimized = true;
     int bse_ri_batch_blocks = 64; // maximum returned k-pair blocks/rank; 0 = legacy
-    // Experimental reconstruction of reverse screened-A k pairs.
-    bool bse_screened_a_hermitian = false;
+    // Build each screened-A k-pair block once and fill its partner by
+    // A(k2,k1) = A(k1,k2)^H. On by default; it needs the batched path with
+    // bse_ri_batch_blocks >= 2. If the key is not given and that path is off,
+    // the parser turns it off (an explicit true is an error there).
+    bool bse_screened_a_hermitian = true;
     int bse_nstates = -1;
     int nocc = 4;
     int nvirt = 4;
     std::string bse_solver = "elpa";
     std::vector<std::string> bse_spin_types{"singlet", "triplet"};
     std::string bse_tda = "both";
-    bool bse_ri_hartree = true;
     int bse_use_fine_kgrid = 1;
+    // Write the assembled BSE matrices A (and B for the full BSE) of every
+    // spin channel: one text file per MPI rank with its local block-cyclic
+    // elements, global pair indices and values in Ry.
     bool out_bse_ab = false;
     // Disable only text eigenvector output; all states are still solved and
     // contracted for spectra. Existing spectrum-only restarts need these files.

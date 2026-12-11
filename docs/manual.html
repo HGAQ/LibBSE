@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LibBSE manual: libbse.in options</title>
-<meta name="claude:search" content="Reference manual for the LibBSE input file libbse.in. One entry per option with type, default, allowed values and a plain explanation of what it does and when to change it, grouped into data paths, screening, transition space, solver, dynamical kernel, optics, memory and reserved options, followed by the output files. Formulas for the BSE kernels and the chi0 to W reconstruction are typeset.">
+<meta name="claude:search" content="Reference manual for the LibBSE input file libbse.in. One entry per option with type, default, allowed values and a plain explanation of what it does and when to change it, grouped into data paths, screening, transition space, solver, dynamical kernel, optics, memory and output options, followed by the output files. Formulas for the BSE kernels and the chi0 to W reconstruction are typeset.">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js"></script>
@@ -85,11 +85,9 @@
   <a href="#bse_solver">bse_solver</a>
   <a href="#bse_spin_types">bse_spin_types</a>
   <a href="#bse_tda">bse_tda</a>
-  <a href="#bse_ri_hartree">bse_ri_hartree</a>
   <b>Dynamical kernel</b>
   <a href="#bse_plasma_energy_ev">bse_plasma_energy_ev</a>
   <b>Optics</b>
-  <a href="#abs_gauge">abs_gauge</a>
   <a href="#velocity_kgrid">velocity_kgrid</a>
   <a href="#velocity_file">velocity_file</a>
   <a href="#wavefunction_gauge">wavefunction_gauge</a>
@@ -102,9 +100,6 @@
   <a href="#bse_ri_batch_blocks">bse_ri_batch_blocks</a>
   <a href="#bse_screened_a_hermitian">bse_screened_a_hermitian</a>
   <a href="#out_bse_eigenvectors">out_bse_eigenvectors</a>
-  <b>Reserved</b>
-  <a href="#bse_continue">bse_continue</a>
-  <a href="#bse_q_approx_mode">bse_q_approx_mode</a>
   <a href="#out_bse_ab">out_bse_ab</a>
   <b>Results</b>
   <a href="#outputs">output files</a>
@@ -272,18 +267,13 @@ W(\mathbf{q}) = \sqrt{V_{\mathrm{cut}}}\;\varepsilon^{-1}(\mathbf{q})\;\sqrt{V_{
 
 <div class="opt" id="bse_spin_types"><h3><a href="#bse_spin_types">bse_spin_types</a></h3>
 <p class="meta"><b>list of strings</b> · default <code>singlet triplet</code> · values any non-empty set of <code>singlet</code>, <code>triplet</code>, <code>rpa</code>, <code>ipa</code></p>
-<p>Which channels to solve; each gets its own matrix and its own output files. The coefficients are in the <a href="#equations">equations</a> table. <code>singlet</code> is the optical one. <code>singlet</code> and <code>rpa</code> need <a href="#bse_ri_hartree"><code>bse_ri_hartree 1</code></a>; <code>singlet</code> and <code>triplet</code> need screening; <code>ipa</code> alone needs <a href="#bse_tda"><code>bse_tda tda</code></a>. The default solves two channels, which doubles the time; the examples set <code>singlet</code> only.</p>
+<p>Which channels to solve; each gets its own matrix and its own output files. The coefficients are in the <a href="#equations">equations</a> table. <code>singlet</code> is the optical one. <code>singlet</code> and <code>rpa</code> use the bare exchange term \(V\), built from the RI coefficients; <code>singlet</code> and <code>triplet</code> need screening; <code>ipa</code> alone needs <a href="#bse_tda"><code>bse_tda tda</code></a>. The default solves two channels, which doubles the time; the examples set <code>singlet</code> only.</p>
 </div>
 
 <div class="opt" id="bse_tda"><h3><a href="#bse_tda">bse_tda</a></h3>
 <p class="meta"><b>string</b> · default <code>both</code> · values <code>tda</code>, <code>full</code>, <code>both</code></p>
 <p><code>tda</code> diagonalizes \(A\) only. <code>full</code> solves the coupled problem with \(A\) and \(B\) through the ELPA skew-symmetric interface and writes energies and X/Y amplitudes with a <code>full</code> tag in the file name. <code>both</code> does the two in turn for every channel. The full problem is twice the size, so budget \(2 \times 16 N^2\) bytes. The effective dynamical kernel requires <code>tda</code>.</p>
 <div class="warn">The default is <code>both</code>. Write <code>bse_tda tda</code> unless you really want both sets.</div>
-</div>
-
-<div class="opt" id="bse_ri_hartree"><h3><a href="#bse_ri_hartree">bse_ri_hartree</a></h3>
-<p class="meta"><b>boolean</b> · default <code>true</code></p>
-<p>Whether the bare exchange term \(V\) is built from the RI coefficients. <code>singlet</code> and <code>rpa</code> have \(\alpha = 2\) and need it; a run with only <code>triplet</code> or <code>ipa</code> may set it to 0 and save the work. It has no effect on \(W\).</p>
 </div>
 
 <h2>Dynamical kernel</h2>
@@ -301,10 +291,7 @@ f(d) = 1 - \frac{P\,(1-d)}{P + E_b\sqrt{1-d}} ,
 
 <h2>Optics</h2>
 
-<div class="opt" id="abs_gauge"><h3><a href="#abs_gauge">abs_gauge</a></h3>
-<p class="meta"><b>string</b> · default <code>velocity</code> · values <code>velocity</code> only</p>
-<p>Transition dipoles are computed in the velocity gauge: the momentum matrix element divided by the KS transition energy, then contracted with the exciton amplitudes. <code>length</code> is not implemented. The optics step always runs, so every run needs a <code>velocity_matrix</code> in <code>input_dir</code> (from <code>rpa_out_vel 1</code> in ABACUS or from <code>mommat.h5</code> through <code>aims_mommat_to_velocity.py</code> for aims).</p>
-</div>
+<p>Transition dipoles are always computed in the velocity gauge: the momentum matrix element divided by the KS transition energy, then contracted with the exciton amplitudes. There is no length gauge and no option for it. The optics step always runs, so every run needs a <code>velocity_matrix</code> in <code>input_dir</code> (from <code>rpa_out_vel 1</code> in ABACUS or from <code>mommat.h5</code> through <code>aims_mommat_to_velocity.py</code> for aims).</p>
 
 <div class="opt" id="velocity_kgrid"><h3><a href="#velocity_kgrid">velocity_kgrid</a></h3>
 <p class="meta"><b>string</b> · default <code>coarse</code> · values <code>coarse</code>, <code>fine</code></p>
@@ -361,8 +348,9 @@ S(E) = \sum_n f_n \,\frac{1}{\pi}\,\frac{\gamma}{(E-\Omega_n)^2 + \gamma^2} .
 </div>
 
 <div class="opt" id="bse_screened_a_hermitian"><h3><a href="#bse_screened_a_hermitian">bse_screened_a_hermitian</a></h3>
-<p class="meta"><b>boolean</b> · default <code>false</code> · needs <code>bse_memory_optimized true</code> and <code>bse_ri_batch_blocks ≥ 2</code></p>
-<p>The screened part of \(A\) is Hermitian, \(W_{\mathbf{k}\mathbf{k}'} = W_{\mathbf{k}'\mathbf{k}}^{\dagger}\). With this on, only one of each pair of k-blocks is computed and the other is filled by conjugate transposition, roughly halving the time of the \(W\) contraction. It applies to \(A\) only, not to \(B\).</p>
+<p class="meta"><b>boolean</b> · default <code>true</code> · needs <code>bse_memory_optimized true</code> and <code>bse_ri_batch_blocks ≥ 2</code></p>
+<p>The screened part of \(A\) is Hermitian, \(W_{\mathbf{k}\mathbf{k}'} = W_{\mathbf{k}'\mathbf{k}}^{\dagger}\). With this on, only one of each pair of k-blocks is computed and the other is filled by conjugate transposition, roughly halving the time of the \(W\) contraction. It applies to \(A\) only, not to \(B\). On Si 7×7×7 the energies agree with the full build to about \(10^{-7}\) eV.</p>
+<p>If you do not write this key and the batched path is off (<code>bse_memory_optimized false</code> or <code>bse_ri_batch_blocks</code> 0 or 1), LibBSE turns it off by itself. If you write <code>true</code> there, the run stops with an error.</p>
 </div>
 
 <div class="opt" id="out_bse_eigenvectors"><h3><a href="#out_bse_eigenvectors">out_bse_eigenvectors</a></h3>
@@ -370,21 +358,12 @@ S(E) = \sum_n f_n \,\frac{1}{\pi}\,\frac{\gamma}{(E-\Omega_n)^2 + \gamma^2} .
 <p>Writes the distributed amplitude files <code>Excitation_Amplitude_*</code>. They are needed for a later <code>bse_solver spectrum</code> run, for ExciView and for the conditional-density tools. Set it to <code>false</code> only for very large runs where the amplitudes are not wanted (for \(N \approx 10^5\) they are many gigabytes).</p>
 </div>
 
-<h2>Reserved</h2>
-
-<div class="opt" id="bse_continue"><h3><a href="#bse_continue">bse_continue</a></h3>
-<p class="meta"><b>integer</b> · default <code>0</code> · only <code>0</code> accepted</p>
-<p>Old restart switch. Restarting the matrix build is not implemented; any other value is an error. To redo only the optics use <a href="#bse_solver"><code>bse_solver spectrum</code></a>.</p>
-</div>
-
-<div class="opt" id="bse_q_approx_mode"><h3><a href="#bse_q_approx_mode">bse_q_approx_mode</a></h3>
-<p class="meta"><b>integer</b> · default <code>0</code> · only <code>0</code> accepted</p>
-<p>Old switch for approximate momentum-transfer handling. Only the explicit real-space phase path exists; any other value is an error.</p>
-</div>
-
 <div class="opt" id="out_bse_ab"><h3><a href="#out_bse_ab">out_bse_ab</a></h3>
-<p class="meta"><b>boolean</b> · default <code>false</code> · only <code>false</code> accepted</p>
-<p>Would dump the distributed \(A\) and \(B\) matrices. Not implemented; <code>true</code> is rejected. For the screening intermediates use <a href="#out_screening_matrices"><code>out_screening_matrices</code></a>.</p>
+<p class="meta"><b>boolean</b> · default <code>false</code> · not with <code>bse_solver spectrum</code> or an <code>ipa</code>-only run</p>
+<p>Writes the BSE matrix of every channel to text files: \(A\) always, and \(B\) when the full BSE is solved. The matrix is the one that is diagonalized, with the QP transition energies on the diagonal and the channel coefficients already applied. With a positive <a href="#bse_plasma_energy_ev"><code>bse_plasma_energy_ev</code></a> it is the dynamical \(A\).</p>
+<p>Each MPI rank writes the part of the matrix it holds, so nothing is collected on one rank. Read all files of a matrix together to get the whole matrix. Each element is in exactly one file. File names: <code>BSE_A_&lt;type&gt;_&lt;rank&gt;.dat</code> and <code>BSE_B_&lt;type&gt;_&lt;rank&gt;.dat</code>.</p>
+<p>Each line is <code>row col real imag</code>, in Ry. Indices start at 0. The pair index is \(p = i_{\mathbf{k}}\, n_{\mathrm{occ}} n_{\mathrm{virt}} + i\, n_{\mathrm{virt}} + a\), where \(i\) and \(a\) count the occupied and empty bands of the window from the lowest. The header gives the dimension, the band counts and the channel coefficients. The full problem is \(\begin{pmatrix} A & B \\ -B^{*} & -A^{*} \end{pmatrix}\).</p>
+<div class="warn">The files hold every element of a dense \(N \times N\) matrix, about 60 bytes per element. For \(N = 10^4\) that is 6 GB per matrix. Use it for small systems and checks.</div>
 </div>
 
 <h2 id="outputs">Output files</h2>
@@ -396,6 +375,7 @@ S(E) = \sum_n f_n \,\frac{1}{\pi}\,\frac{\gamma}{(E-\Omega_n)^2 + \gamma^2} .
   <tr><td><code>oscillator_strength_&lt;type&gt;_tda.dat</code></td><td>Columns: state, \(E\) in eV, \(f_x\), \(f_y\), \(f_z\), \(f_{\mathrm{iso}}\).</td></tr>
   <tr><td><code>spectrum_&lt;type&gt;_tda.dat</code></td><td>\(S(E)\) on the energy grid: broadened oscillator-strength density in eV⁻¹. It is not \(\varepsilon_2\); the two differ by a factor that depends on cell volume and energy.</td></tr>
   <tr><td><code>static_excitation_&lt;type&gt;.dat</code>, <code>dynamical_&lt;type&gt;.dat</code></td><td>Dynamical-kernel runs only: the static energies (Ry) and the shift dynamical − static (eV).</td></tr>
+  <tr><td><code>BSE_A_&lt;type&gt;_&lt;rank&gt;.dat</code>, <code>BSE_B_&lt;type&gt;_&lt;rank&gt;.dat</code></td><td>Only with <a href="#out_bse_ab"><code>out_bse_ab true</code></a>: the BSE matrices, one file per MPI rank, lines <code>row col real imag</code> in Ry.</td></tr>
   <tr><td><code>screening_q_&lt;i&gt;.bin</code></td><td>Only with <code>out_screening_matrices true</code>: binary \(\sqrt{V_{\mathrm{cut}}}\) and \(\varepsilon^{-1}\) per coarse q-point.</td></tr>
 </table>
 <p>A quick check after a run: the number of values in <code>Excitation_Energy_&lt;type&gt;.dat</code> must equal \(N_{\mathbf{k}}\, n_{\mathrm{occ}}\, n_{\mathrm{virt}}\) (or <code>bse_nstates</code>), and the first column of the oscillator-strength file must be those energies converted to eV (1 Ry = 13.6057 eV).</p>

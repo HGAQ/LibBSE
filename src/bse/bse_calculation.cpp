@@ -97,6 +97,79 @@ fs::path amplitude_file(const InputParameters &options,
               + std::to_string(rank) + ".dat");
 }
 
+fs::path bse_matrix_file(const InputParameters &options,
+                         const std::string &matrix_name,
+                         const std::string &spin_type,
+                         int rank)
+{
+    return fs::path(options.output_dir)
+           / ("BSE_" + matrix_name + "_" + spin_type + "_"
+              + std::to_string(rank) + ".dat");
+}
+
+// out_bse_ab: each rank writes the elements of its block-cyclic part of the
+// channel matrix A or B, with global pair indices, so that the files of all
+// ranks together hold the full matrix. No data are gathered on one rank.
+//   pair index p = ik * nocc * nvirt + i * nvirt + a  (0-based)
+//   A(p,q) = delta_pq (e_a(k) - e_i(k)) + c_H * Hartree(p,q) + c_W * screened(p,q)
+//   B(p,q) = c_H * Hartree_B(p,q) + c_W * screened_B(p,q)
+//   full BSE: [[A, B], [-B^*, -A^*]] (X, Y) = E (X, Y)
+void write_bse_matrix_local(const fs::path &file,
+                            const std::string &matrix_name,
+                            const std::string &spin_type,
+                            const InteractionCoefficients &coefficients,
+                            const std::vector<Complex> &bse_channel_matrix,
+                            const librpa_int::ArrayDesc &descriptor,
+                            const QuasiparticleBands &qp,
+                            const InputParameters &options,
+                            int rank, int nranks)
+{
+    const std::size_t bse_channel_local_size =
+        static_cast<std::size_t>(descriptor.lld()) * descriptor.n_loc();
+    if (bse_channel_matrix.size() != bse_channel_local_size)
+        throw std::runtime_error("out_bse_ab: invalid local storage of BSE matrix "
+                                 + matrix_name);
+
+    std::ofstream output(file);
+    if (!output) throw std::runtime_error("cannot write " + file.string());
+
+    const long long local_element_count =
+        static_cast<long long>(descriptor.m_loc()) * descriptor.n_loc();
+    output << "# LibBSE BSE matrix " << matrix_name
+           << ", spin channel " << spin_type << '\n'
+           << "# dimension " << descriptor.m()
+           << " nk " << qp.nk
+           << " nocc " << options.nocc
+           << " nvirt " << options.nvirt
+           << " mpi_rank " << rank << " of " << nranks
+           << " local_elements " << local_element_count << '\n'
+           << "# pair index p = ik*nocc*nvirt + i*nvirt + a (0-based);"
+              " i, a count the occupied and empty bands of the BSE window"
+              " from the lowest\n"
+           << "# kernel coefficients: hartree " << coefficients.hartree
+           << " screened " << coefficients.screened << '\n'
+           << "# full BSE: [[A, B], [-conj(B), -conj(A)]]\n"
+           << "# columns: row col real imag (Ry)\n";
+    output << std::scientific << std::setprecision(16);
+
+    for (int local_column = 0; local_column < descriptor.n_loc(); ++local_column)
+    {
+        const int global_column = descriptor.indx_l2g_c(local_column);
+        for (int local_row = 0; local_row < descriptor.m_loc(); ++local_row)
+        {
+            const int global_row = descriptor.indx_l2g_r(local_row);
+            const std::size_t local_index =
+                static_cast<std::size_t>(local_column) * descriptor.lld()
+                + local_row;
+            const Complex bse_matrix_element = bse_channel_matrix[local_index];
+            output << global_row << ' ' << global_column << ' '
+                   << bse_matrix_element.real() << ' '
+                   << bse_matrix_element.imag() << '\n';
+        }
+    }
+    if (!output) throw std::runtime_error("failed while writing " + file.string());
+}
+
 void assemble_channel_matrix(
     std::vector<Complex> &matrix,
     const librpa_int::ArrayDesc &descriptor,
@@ -175,6 +248,8 @@ void run_bse(const InputParameters &options,
     ScopedTimer run_timer(global::profiler, "run_bse", "BSE calculation", dataset->comm_h.comm);
     int rank = 0;
     MPI_Comm_rank(dataset->comm_h.comm, &rank);
+    int nranks = 1;
+    MPI_Comm_size(dataset->comm_h.comm, &nranks);
     fs::create_directories(options.output_dir);
 
     // Read quasiparticle bands from the dataset and report the gaps.
@@ -527,6 +602,16 @@ void run_bse(const InputParameters &options,
                     PARAM.constants.matrix_symmetry_threshold);
             }
 
+            if (options.out_bse_ab)
+            {
+                ScopedTimer timer(global::profiler, "write_bse_a_matrix",
+                                  "Write BSE A matrix (out_bse_ab)", dataset->comm_h.comm);
+                write_bse_matrix_local(
+                    bse_matrix_file(options, "A", spin_type, rank), "A",
+                    spin_type, channel_coefficients, matrix, descriptor, qp,
+                    options, rank, nranks);
+            }
+
             if (rank == 0)
                 std::cout << "Diagonalizing " << spin_type
                           << " TDA matrix with ELPA...\n";
@@ -562,6 +647,13 @@ void run_bse(const InputParameters &options,
                 assemble_channel_matrix(matrix, descriptor, qp, options,
                     channel_coefficients, hartree_a, effective_a);
                 check_hermitian(matrix, descriptor, PARAM.constants.matrix_symmetry_threshold);
+                // The written A is the one whose eigenvalues are reported:
+                // here the effective (dynamical) kernel replaces the static A.
+                if (options.out_bse_ab)
+                    write_bse_matrix_local(
+                        bse_matrix_file(options, "A", spin_type, rank), "A",
+                        spin_type, channel_coefficients, matrix, descriptor, qp,
+                        options, rank, nranks);
                 solution = solve_tda_elpa(matrix, descriptor, options.bse_nstates);
                 if(rank == 0)
                 {
@@ -707,6 +799,22 @@ void run_bse(const InputParameters &options,
                 check_symmetric(
                     matrix_b, descriptor,
                     PARAM.constants.matrix_symmetry_threshold);
+            }
+
+            if (options.out_bse_ab)
+            {
+                ScopedTimer timer(global::profiler, "write_bse_ab_matrices",
+                                  "Write BSE A and B matrices (out_bse_ab)", dataset->comm_h.comm);
+                // With bse_tda both the TDA loop has already written the same A.
+                if (!options.solve_tda())
+                    write_bse_matrix_local(
+                        bse_matrix_file(options, "A", spin_type, rank), "A",
+                        spin_type, channel_coefficients, matrix_a, descriptor,
+                        qp, options, rank, nranks);
+                write_bse_matrix_local(
+                    bse_matrix_file(options, "B", spin_type, rank), "B",
+                    spin_type, channel_coefficients, matrix_b, descriptor, qp,
+                    options, rank, nranks);
             }
 
             if (rank == 0)
