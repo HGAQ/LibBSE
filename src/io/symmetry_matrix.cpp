@@ -103,16 +103,19 @@ std::vector<std::complex<double>> read_symmetry_delta(const SymmetryQMapping &q_
     {
         throw std::runtime_error("invalid symmetry Delta header: " + q_mapping.delta_file.string());
     }
+    // Elements that are not listed are zero: aims writes only the nonzero elements,
+    // older and LibRPA files list all naux^2. A file that misses nonzero elements
+    // fails the unitarity check below.
     std::vector<std::complex<double>> symmetry_delta(naux * naux);
     std::vector<bool> delta_entry_seen(naux * naux, false);
-    for (std::size_t entry = 0; entry < naux * naux; ++entry)
+    std::size_t mu = 0, nu = 0;
+    double delta_real = 0., delta_imag = 0.;
+    while (delta_input >> mu >> nu >> delta_real >> delta_imag)
     {
-        std::size_t mu = 0, nu = 0;
-        double delta_real = 0., delta_imag = 0.;
-        if (!(delta_input >> mu >> nu >> delta_real >> delta_imag) || mu < 1 || nu < 1 ||
-            mu > naux || nu > naux || !std::isfinite(delta_real) || !std::isfinite(delta_imag))
+        if (mu < 1 || nu < 1 || mu > naux || nu > naux || !std::isfinite(delta_real) ||
+            !std::isfinite(delta_imag))
         {
-            throw std::runtime_error("missing or invalid symmetry Delta entry");
+            throw std::runtime_error("invalid symmetry Delta entry");
         }
         const auto delta_index = (mu - 1) * naux + nu - 1;
         if (delta_entry_seen[delta_index])
@@ -122,10 +125,9 @@ std::vector<std::complex<double>> read_symmetry_delta(const SymmetryQMapping &q_
         delta_entry_seen[delta_index] = true;
         symmetry_delta[delta_index] = {delta_real, delta_imag};
     }
-    std::string trailing_token;
-    if (delta_input >> trailing_token)
+    if (!delta_input.eof())
     {
-        throw std::runtime_error("extra symmetry Delta entries");
+        throw std::runtime_error("invalid symmetry Delta entry");
     }
     // Atom permutations and spherical-harmonic rotations must preserve the basis norm.
     // Accumulate D D^H column by column, skipping only exact structural zeros.

@@ -231,8 +231,10 @@ void Parameter::parse(const std::string &contents, const fs::path &base_director
         inp.bse_memory_optimized = parse_boolean("bse_memory_optimized", value);
     if (auto value = take("bse_ri_batch_blocks"); !value.empty())
         inp.bse_ri_batch_blocks = parse_integer("bse_ri_batch_blocks", value);
-    if (auto value = take("bse_screened_a_hermitian"); !value.empty())
-        inp.bse_screened_a_hermitian = parse_boolean("bse_screened_a_hermitian", value);
+    const std::string bse_screened_a_hermitian_text = take("bse_screened_a_hermitian");
+    if (!bse_screened_a_hermitian_text.empty())
+        inp.bse_screened_a_hermitian
+            = parse_boolean("bse_screened_a_hermitian", bse_screened_a_hermitian_text);
     if (auto value = take("bse_nstates"); !value.empty())
         inp.bse_nstates = parse_integer("bse_nstates", value);
     if (auto value = take("nocc"); !value.empty()) inp.nocc = parse_integer("nocc", value);
@@ -240,20 +242,13 @@ void Parameter::parse(const std::string &contents, const fs::path &base_director
     if (auto value = take("bse_solver"); !value.empty()) inp.bse_solver = lower(value);
     if (auto value = take("bse_spin_types"); !value.empty())
         inp.bse_spin_types = parse_string_list(value);
-    if (auto value = take("bse_continue"); !value.empty())
-        inp.bse_continue = parse_integer("bse_continue", value);
     if (auto value = take("bse_tda"); !value.empty()) inp.bse_tda = lower(value);
-    if (auto value = take("bse_ri_hartree"); !value.empty())
-        inp.bse_ri_hartree = parse_boolean("bse_ri_hartree", value);
     if (auto value = take("bse_use_fine_kgrid"); !value.empty())
         inp.bse_use_fine_kgrid = parse_integer("bse_use_fine_kgrid", value);
-    if (auto value = take("bse_q_approx_mode"); !value.empty())
-        inp.bse_q_approx_mode = parse_integer("bse_q_approx_mode", value);
     if (auto value = take("out_bse_ab"); !value.empty())
         inp.out_bse_ab = parse_boolean("out_bse_ab", value);
     if (auto value = take("out_bse_eigenvectors"); !value.empty())
         inp.out_bse_eigenvectors = parse_boolean("out_bse_eigenvectors", value);
-    if (auto value = take("abs_gauge"); !value.empty()) inp.abs_gauge = lower(value);
     if (auto value = take("velocity_kgrid"); !value.empty()) inp.velocity_kgrid = lower(value);
     if (auto value = take("velocity_file"); !value.empty()) inp.velocity_file = value;
     if (auto value = take("wavefunction_gauge"); !value.empty())
@@ -274,6 +269,12 @@ void Parameter::parse(const std::string &contents, const fs::path &base_director
     if (!assignments.empty())
         throw std::invalid_argument("unknown LibBSE input parameter: "
                                     + assignments.begin()->first);
+    // The Hermitian screened-A build needs the batched path with room for a
+    // block and its conjugate partner. When the key is left at its default,
+    // switch it off on the other paths; an explicit true is checked below.
+    if (bse_screened_a_hermitian_text.empty()
+        && (!inp.bse_memory_optimized || inp.bse_ri_batch_blocks < 2))
+        inp.bse_screened_a_hermitian = false;
     validate_and_resolve(base_directory);
 }
 
@@ -313,7 +314,6 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
     for (std::string &spin_type : inp.bse_spin_types)
         spin_type = lower(trim(spin_type));
     inp.bse_tda = lower(trim(inp.bse_tda));
-    inp.abs_gauge = lower(trim(inp.abs_gauge));
     inp.velocity_kgrid = lower(trim(inp.velocity_kgrid));
     inp.velocity_file = trim(inp.velocity_file);
     inp.wavefunction_gauge = lower(trim(inp.wavefunction_gauge));
@@ -349,11 +349,6 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
         throw std::invalid_argument("effective dynamical BSE requires a singlet or triplet screened channel");
     if (inp.ipa_only() && inp.bse_tda != "tda")
         throw std::invalid_argument("IPA requires bse_tda tda");
-    if (inp.bse_continue != 0)
-        throw std::invalid_argument("this LibBSE path currently requires bse_continue 0");
-    if (!inp.bse_ri_hartree && inp.requires_hartree())
-        throw std::invalid_argument(
-            "singlet and RPA channels require bse_ri_hartree 1 in LibBSE");
     if ((inp.bse_3d_delta_ev != 0.0 || inp.bse_3d_delta_trunc_ev != 0.0)
         && (!std::isfinite(inp.bse_3d_delta_ev)
             || !std::isfinite(inp.bse_3d_delta_trunc_ev)
@@ -366,12 +361,10 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
             "bse_3d_eps_inf must be positive (0 = derive from the W/V heads)");
     if (inp.bse_use_fine_kgrid != 0 && inp.bse_use_fine_kgrid != 1)
         throw std::invalid_argument("bse_use_fine_kgrid must be 0 or 1");
-    if (inp.bse_q_approx_mode != 0)
-        throw std::invalid_argument("this LibBSE path currently requires bse_q_approx_mode 0");
-    if (inp.out_bse_ab)
-        throw std::invalid_argument("out_bse_ab is not implemented in LibBSE");
-    if (inp.abs_gauge != "velocity")
-        throw std::invalid_argument("LibBSE supports only abs_gauge velocity");
+    if (inp.out_bse_ab && inp.spectrum_only())
+        throw std::invalid_argument("out_bse_ab needs a matrix build; bse_solver spectrum does not build A or B");
+    if (inp.out_bse_ab && inp.ipa_only())
+        throw std::invalid_argument("out_bse_ab: an IPA-only run builds no BSE matrix (A is the diagonal of QP transition energies)");
     if (inp.velocity_kgrid != "coarse" && inp.velocity_kgrid != "fine")
         throw std::invalid_argument("velocity_kgrid must be coarse or fine");
     if (inp.velocity_kgrid == "fine" && inp.bse_use_fine_kgrid != 1)
@@ -455,11 +448,9 @@ void Parameter::print(std::ostream &output) const
     output << '\n'
            << "  bse_w_boundary_average: " << inp.bse_w_boundary_average << '\n'
            << "  bse_tda: " << inp.bse_tda << '\n'
-           << "  bse_ri_hartree: " << inp.bse_ri_hartree << '\n'
+           << "  out_bse_ab: " << inp.out_bse_ab << '\n'
            << "  bse_use_fine_kgrid: " << inp.bse_use_fine_kgrid << '\n'
-           << "  bse_q_approx_mode: " << inp.bse_q_approx_mode << '\n'
            << "  out_bse_eigenvectors: " << inp.out_bse_eigenvectors << '\n'
-           << "  abs_gauge: " << inp.abs_gauge << '\n'
            << "  velocity_kgrid: " << inp.velocity_kgrid << '\n'
            << "  velocity_file: " << (inp.velocity_file.empty() ? "unused" : inp.velocity_file) << '\n'
            << "  wavefunction_gauge: " << inp.wavefunction_gauge << '\n'
