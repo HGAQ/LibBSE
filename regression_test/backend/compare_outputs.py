@@ -45,6 +45,10 @@ def compare_eigenpairs(reference_energies,reference_amplitudes,candidate_energie
     orthogonality_error=float(max(np.max(np.abs(reference_amplitudes.conj().T@reference_amplitudes-np.eye(len(reference_energies)))),np.max(np.abs(candidate_amplitudes.conj().T@candidate_amplitudes-np.eye(len(candidate_energies))))))
     max_subspace_error=0.
     max_aligned_error=0.
+    # Allowed rotation per group (Davis-Kahan): a kernel change of size energy_atol
+    # rotates a state by up to energy_atol/gap, gap = distance to the nearest other level.
+    # Well-separated states keep amplitude_atol; near-degenerate pairs get more room.
+    max_subspace_excess=0.
     group_count=0
     state_matches=[]
     group_begin=0
@@ -59,10 +63,17 @@ def compare_eigenpairs(reference_energies,reference_amplitudes,candidate_energie
         overlap_singular=np.linalg.svd(overlap_matrix,compute_uv=False)
         subspace_error=float(np.sqrt(max(0.,1.-min(1.,float(overlap_singular.min()))**2)))
         max_subspace_error=max(max_subspace_error,subspace_error)
+        level_gap_below=reference_energies[group_begin]-reference_energies[group_begin-1] if group_begin>0 else np.inf
+        level_gap_above=reference_energies[group_end]-reference_energies[group_end-1] if group_end<len(reference_energies) else np.inf
+        level_gap_nearest=max(float(min(level_gap_below,level_gap_above)),1e-300)
+        allowed_rotation=amplitude_atol+energy_atol/level_gap_nearest
+        max_subspace_excess=max(max_subspace_excess,subspace_error/allowed_rotation)
         if group_end-group_begin==1:
             overlap_value=np.vdot(reference_group[:,0],candidate_group[:,0])
             phase_factor=overlap_value.conjugate()/abs(overlap_value) if abs(overlap_value)>0 else 1.
-            max_aligned_error=max(max_aligned_error,float(np.linalg.norm(candidate_group[:,0]*phase_factor-reference_group[:,0])))
+            aligned_error=float(np.linalg.norm(candidate_group[:,0]*phase_factor-reference_group[:,0]))
+            max_aligned_error=max(max_aligned_error,aligned_error)
+            max_subspace_excess=max(max_subspace_excess,aligned_error/allowed_rotation)
         # Singleton overlap and degenerate subspace fidelity share this invariant.
         match_squared=min(1.,float(overlap_singular.min())**2)
         for state_index in range(group_begin,group_end):
@@ -72,11 +83,11 @@ def compare_eigenpairs(reference_energies,reference_amplitudes,candidate_energie
                 'candidate_energy_eV':float(candidate_energies[state_index]),
                 'energy_difference_eV':float(candidate_energies[state_index]-reference_energies[state_index]),
                 'group_first':group_begin+1,'group_last':group_end,
-                'match_squared':match_squared,'subspace_sine':subspace_error})
+                'match_squared':match_squared,'subspace_sine':subspace_error,'allowed_sine':allowed_rotation})
         group_count+=1
         group_begin=group_end
-    return {'pass':max_energy_error<=energy_atol and max_subspace_error<=amplitude_atol and max_aligned_error<=amplitude_atol and normalization_error<=amplitude_atol and orthogonality_error<=amplitude_atol,
-        'max_energy_error_eV':max_energy_error,'max_subspace_sine':max_subspace_error,
+    return {'pass':max_energy_error<=energy_atol and max_subspace_excess<=1. and normalization_error<=amplitude_atol and orthogonality_error<=amplitude_atol,
+        'max_energy_error_eV':max_energy_error,'max_subspace_sine':max_subspace_error,'max_sine_over_allowed':max_subspace_excess,
         'max_phase_aligned_amplitude_l2':max_aligned_error,'max_normalization_error':normalization_error,
         'max_orthogonality_error':orthogonality_error,'groups':group_count,'energy_atol_eV':energy_atol,'amplitude_atol':amplitude_atol,'degeneracy_eV':degeneracy_ev,'states':state_matches}
 

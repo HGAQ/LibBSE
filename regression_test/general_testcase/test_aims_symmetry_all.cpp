@@ -36,6 +36,14 @@ void check_reader(const std::filesystem::path &directory) {
     const auto symmetry_metadata = libbse::read_aims_symmetry_all(manifest_path, 2, 1);
     const auto symmetry_delta = libbse::read_aims_symmetry_delta(symmetry_metadata.q_mappings.at(0), 2);
     require(symmetry_delta.at(1) == std::complex<double>(0,1), "Delta storage order wrong");
+    {
+        // aims writes only the nonzero elements; unlisted elements are zero.
+        std::ofstream delta(delta_path);
+        delta << "AIMS_DELTA 1\n2 8 4\n1 2 0 1\n2 1 1 0\n";
+    }
+    const auto sparse_symmetry_delta =
+        libbse::read_aims_symmetry_delta(symmetry_metadata.q_mappings.at(0), 2);
+    require(sparse_symmetry_delta == symmetry_delta, "sparse Delta differs from dense Delta");
     bool rejected = false;
     try { libbse::read_aims_symmetry_all(manifest_path, 3, 1); }
     catch (const std::runtime_error &) { rejected = true; }
