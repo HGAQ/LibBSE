@@ -237,41 +237,40 @@ void test_builtin_chi0_options()
     libbse::Parameter builtin_chi0_parameter;
     builtin_chi0_parameter.parse(R"(
 input_dir data
-screened_format libbse_chi0
+screened_format none
 chi0_coarse_grid 2 2 2
 w_coarse_grid 4, 4, 2
 chi0_frequency_ha 0.0025
-chi0_energy_source QP
 chi0_nstates 40
 )", "/tmp");
     const libbse::InputParameters &builtin_chi0_input = builtin_chi0_parameter.inp;
-    require(builtin_chi0_input.builds_chi0(), "libbse_chi0 format was not recognised");
+    require(builtin_chi0_input.builds_chi0(), "screened_format none was not recognised");
     require(builtin_chi0_input.requires_chi0_headwing(),
-            "libbse_chi0 must use the chi0 head/wing by default");
+            "screened_format none must use the chi0 head/wing by default");
     require(builtin_chi0_input.chi0_coarse_grid == (std::array<int, 3>{2, 2, 2})
                 && builtin_chi0_input.w_coarse_grid == (std::array<int, 3>{4, 4, 2}),
             "coarse grids were not parsed");
     require(builtin_chi0_input.chi0_frequency_ha == 0.0025
-                && builtin_chi0_input.chi0_energy_source == "qp"
                 && builtin_chi0_input.chi0_nstates == 40,
             "built-in chi0 options were not parsed");
 
     libbse::Parameter builtin_chi0_default_parameter;
-    builtin_chi0_default_parameter.parse("input_dir data\nscreened_format libbse_chi0\n", "/tmp");
+    builtin_chi0_default_parameter.parse("input_dir data\nscreened_format none\n", "/tmp");
     require(builtin_chi0_default_parameter.inp.chi0_coarse_grid == (std::array<int, 3>{0, 0, 0})
-                && builtin_chi0_default_parameter.inp.chi0_frequency_ha == 0.0
-                && builtin_chi0_default_parameter.inp.chi0_energy_source == "ks",
+                && builtin_chi0_default_parameter.inp.chi0_frequency_ha == 0.0,
             "built-in chi0 defaults changed");
 
     require(builtin_chi0_input_is_rejected("chi0_coarse_grid 2 2 2\n"),
-            "coarse grid without libbse_chi0 was not rejected");
-    require(builtin_chi0_input_is_rejected("screened_format libbse_chi0\nw_coarse_grid 2 2\n"),
+            "coarse grid without screened_format none was not rejected");
+    require(builtin_chi0_input_is_rejected("screened_format none\nw_coarse_grid 2 2\n"),
             "incomplete grid was not rejected");
-    require(builtin_chi0_input_is_rejected("screened_format libbse_chi0\nchi0_coarse_grid 2 0 2\n"),
+    require(builtin_chi0_input_is_rejected("screened_format none\nchi0_coarse_grid 2 0 2\n"),
             "zero grid dimension was not rejected");
-    require(builtin_chi0_input_is_rejected("screened_format libbse_chi0\nchi0_energy_source gw\n"),
-            "unknown chi0 energy source was not rejected");
-    require(builtin_chi0_input_is_rejected("screened_format libbse_chi0\nchi0_frequency_ha -1\n"),
+    require(builtin_chi0_input_is_rejected("screened_format none\nchi0_energy_source ks\n"),
+            "removed chi0_energy_source key was not rejected");
+    require(builtin_chi0_input_is_rejected("screened_format libbse_chi0\n"),
+            "old libbse_chi0 format name was not rejected");
+    require(builtin_chi0_input_is_rejected("screened_format none\nchi0_frequency_ha -1\n"),
             "negative chi0 frequency was not rejected");
 }
 

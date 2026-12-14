@@ -443,7 +443,7 @@ bse_tda         tda
 
 #### `screened_format`：屏蔽数据格式
 
-**类型：** 字符串。**默认值：** `librpa_wc`。**取值：** `librpa_wc`、`fhi_aims_w`、`fhi_aims_chi0`、`librpa_chi0`、`libbse_chi0`。
+**类型：** 字符串。**默认值：** `librpa_wc`。**取值：** `librpa_wc`、`fhi_aims_w`、`fhi_aims_chi0`、`librpa_chi0`、`none`。
 
 各格式对应的输入文件和处理方式如下：
 
@@ -453,7 +453,7 @@ bse_tda         tda
 | `fhi_aims_w` | `periodic_gw_w_q_*_rank_*.dat` | 读取 full W，选择最低绝对虚频，不再加 V | 03、08 |
 | `fhi_aims_chi0` | `periodic_gw_chi0_q_*_rank_*.dat` | 读取 χ₀，使用匹配辅助基的 Coulomb 重建 W | 04、05 |
 | `librpa_chi0` | `chi0_rf.info` 及 `Chi0_Mu_*_ifreq_0.mtx` 等数据 | 读取 LibRPA χ₀ 并重建 W；06 使用额外的严格零频样本 | 06 |
-| `libbse_chi0` | 不读屏蔽文件；只用 `input_dir` 的 SCF 网格 KS 本征值/本征矢、RI 系数和 Coulomb 矩阵 | LibBSE 自己按态求和计算 χ₀(q)，再重建 W；χ₀ 和 W 的粗 q 网格可分别选择 | 无 |
+| `none` | 不读屏蔽文件；只用 `input_dir` 的 SCF 网格 KS 本征值/本征矢、RI 系数和 Coulomb 矩阵 | LibBSE 自己按态求和计算 χ₀(q)，再重建 W；χ₀ 和 W 的粗 q 网格可分别选择 | 无 |
 
 `input_format fhi_aims` 可以与 `screened_format librpa_wc` 共存：例子 02 的 KS 来自 FHI-aims，屏蔽却来自独立 LibRPA。这两项描述不同的数据来源。索引 0 不自动表示物理频率为零；01/02/07 使用最低虚频的静态近似，04/05 使用 FHI-aims 最低有限虚频，06 才专门导出了 ω=0 的 χ₀。
 
@@ -482,9 +482,9 @@ sqrt(V) 由 V 的完整本征分解得到：V = Z diag(λ) Z^H，sqrt(V) = Z dia
 
 head 是长波极限的奇异通道，wing 是它与其余通道的耦合。在 χ₀ 路径开启此项时，LibBSE 调用 LibRPA 的解析 head/wing 和 Gamma 小胞平均，并让解析修正使用与读入 χ₀ 一致的物理频率。它要求 `chi0_coulomb_metric full`；与 `single_cut` 同时开启会报错。关闭可做不含该修正的对照，但一般会改变结果。它不会重新处理已读入的原生 W 或 Wc。
 
-#### `libbse_chi0`：LibBSE 内部计算 χ₀ → W
+#### `none`：不读屏蔽文件，LibBSE 内部计算 χ₀ → W
 
-`screened_format libbse_chi0` 不需要 FHI-aims 或 LibRPA 预先输出 χ₀/W，`screened_dir` 被忽略。流程与 FHI-aims 周期 BSE 相同：
+`screened_format none` 不需要 FHI-aims 或 LibRPA 预先输出 χ₀/W，`screened_dir` 被忽略。流程与 FHI-aims 周期 BSE 相同：
 
 ```text
 1. χ₀(q, iω)：在 chi0_coarse_grid 的每个 q 上对 SCF 网格的 k 和能带求和
@@ -505,14 +505,13 @@ head 是长波极限的奇异通道，wing 是它与其余通道的耦合。在 
 - 开启 `chi0_headwing` 时仍需要 SCF 网格的 `velocity_matrix`。
 - 每个 MPI 进程保存全部 k 点的半变换系数 B(k)，内存约为 16·N_k·n_states·Σ_I n_aux(I)·n_ao(I) 字节（I 为原子，实际数值在日志中打印），大体系请先估算。
 
-相关选项（只在 `screened_format libbse_chi0` 下允许出现）：
+相关选项（只在 `screened_format none` 下允许出现）：
 
 | 选项 | 类型与默认值 | 含义 |
 | --- | --- | --- |
 | `chi0_coarse_grid` | 三个正整数，默认 `0 0 0`（= SCF k 网格） | 计算 χ₀ 的 q 网格 |
 | `w_coarse_grid` | 三个正整数，默认 `0 0 0`（= `chi0_coarse_grid`） | 求逆得到 W 的 q 网格，也是 W(R) 的 BvK 周期 |
 | `chi0_frequency_ha` | 非负实数，默认 `0` | χ₀ 的虚频（Hartree）；0 为严格静态屏蔽 |
-| `chi0_energy_source` | `ks`（默认）或 `qp` | 分母用 KS 本征值（与 FHI-aims 一致），或在 QP 数据覆盖的能带内用 QP 能量、窗口外按边缘刚性平移；`qp` 要求 QP 数据包含全部 SCF k 点 |
 | `chi0_nstates` | 正整数或 `-1`（默认，全部态） | χ₀ 求和使用的最低 KS 态数 |
 
 网格选择建议（Si，SCF 与 BSE 均为 4×4×4，4v3c，singlet TDA，对比 χ₀ = W = 4×4×4 的结果；数据见 `LibBSE/25_libbse_chi0_builder/RESULTS.txt`）：
@@ -529,7 +528,7 @@ head 是长波极限的奇异通道，wing 是它与其余通道的耦合。在 
 示例（SCF 4×4×4，χ₀ 和 W 都在 2×2×2 上计算，再插值到 BSE 网格）：
 
 ```text
-screened_format            libbse_chi0
+screened_format            none
 chi0_coarse_grid           2 2 2
 w_coarse_grid              2 2 2
 chi0_coulomb_metric        full

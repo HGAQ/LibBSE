@@ -260,7 +260,7 @@ void MolecularLri::initialize(TensorMap<Complex> &Cs_in,
     const std::set<int> set_j(lr_.list_J.begin(), lr_.list_J.end());
     const std::set<int> set_ij(lr_.list_IJ.begin(), lr_.list_IJ.end());
 
-    if (options_.screened_format.find("chi0") != std::string::npos && options_.chi0_headwing)
+    if (options_.screens_with_chi0() && options_.chi0_headwing)
     {
         // Analytic wings need uniquely owned C(R) blocks. The LR interface
         // disables its own tensor communication, so gather the atom rows needed

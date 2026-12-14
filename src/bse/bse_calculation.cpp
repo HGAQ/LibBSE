@@ -411,7 +411,7 @@ void run_bse(const InputParameters &options,
             // chi0 from the SCF-grid KS states and RI coefficients, then W on
             // the requested coarse q grid; no screening files are read.
             screened = build_libbse_chi0_screened_interaction(
-                options, *dataset, qp, molecular.local_i_atoms(),
+                options, *dataset, molecular.local_i_atoms(),
                 molecular.local_j_atoms(), dielectric, screened_period);
         }
         else

@@ -1,4 +1,4 @@
-// Formula checks of the built-in chi0 path (screened_format libbse_chi0) that
+// Formula checks of the built-in chi0 path (screened_format none) that
 // need no producer files: grid relations, transition weights and the
 // definiteness-preserving interpolation of chi0 between coarse q grids.
 #include "io/libbse_chi0_kernels.h"

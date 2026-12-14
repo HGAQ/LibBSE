@@ -145,34 +145,7 @@ int find_k_plus_q(const Chi0KGrid &chi0_k_grid, int ik, const std::array<int, 3>
     return chi0_k_grid.grid_to_k[static_cast<std::size_t>(chi0_k_grid.flat_index(chi0_sum_index))];
 }
 
-// BSE-grid k point (QP table) equal to one SCF k point modulo reciprocal vectors; -1 if absent.
-int find_qp_k_point(const librpa_int::Dataset &dataset, int qp_k_count,
-                    const Chi0Vector &scf_k_fractional)
-{
-    for (int iqp = 0; iqp < qp_k_count; ++iqp)
-    {
-        const auto &chi0_qp_k = dataset.kfrac_band_list[static_cast<std::size_t>(iqp)];
-        const double chi0_difference[3] = {chi0_qp_k.x - scf_k_fractional[0],
-                                           chi0_qp_k.y - scf_k_fractional[1],
-                                           chi0_qp_k.z - scf_k_fractional[2]};
-        bool chi0_matches = true;
-        for (int axis = 0; axis < 3; ++axis)
-        {
-            if (std::abs(chi0_difference[axis] - std::round(chi0_difference[axis])) > 1.e-6)
-            {
-                chi0_matches = false;
-            }
-        }
-        if (chi0_matches)
-        {
-            return iqp;
-        }
-    }
-    return -1;
-}
-
-Chi0BandData collect_band_data(const InputParameters &options, const librpa_int::Dataset &dataset,
-                               const QuasiparticleBands &qp_bands, const Chi0KGrid &chi0_k_grid)
+Chi0BandData collect_band_data(const InputParameters &options, const librpa_int::Dataset &dataset)
 {
     const auto &chi0_meanfield = dataset.mf;
     if (chi0_meanfield.get_n_spinor() != 1)
@@ -205,73 +178,6 @@ Chi0BandData collect_band_data(const InputParameters &options, const librpa_int:
                 chi0_band_data.occupations[chi0_offset] = chi0_ks_weights(ik, state);
             }
         }
-    }
-    if (options.chi0_energy_source == "ks")
-    {
-        return chi0_band_data;
-    }
-
-    // chi0_energy_source qp: QP energies replace the KS energies inside the BSE
-    // band window; states below (above) the window are shifted rigidly by the
-    // QP correction of the lowest (highest) window state at the same k point.
-    if (chi0_band_data.spin_count != 1)
-    {
-        throw std::runtime_error("chi0_energy_source qp supports only one spin channel");
-    }
-    const int chi0_window_first = qp_bands.ncore;
-    const int chi0_window_last = qp_bands.ncore + qp_bands.nbands - 1;
-    if (chi0_window_last >= chi0_band_data.state_count)
-    {
-        throw std::runtime_error("chi0_energy_source qp: QP band window exceeds chi0_nstates");
-    }
-    double chi0_shift_sum_first = 0.0;
-    double chi0_shift_sum_last = 0.0;
-    for (int ik = 0; ik < chi0_band_data.k_count; ++ik)
-    {
-        const int iqp = find_qp_k_point(dataset, qp_bands.nk,
-                                        chi0_k_grid.k_fractional[static_cast<std::size_t>(ik)]);
-        if (iqp < 0)
-        {
-            throw std::runtime_error(
-                "chi0_energy_source qp needs a QP energy at every SCF k point; the BSE k "
-                "grid does not contain the SCF grid (use chi0_energy_source ks)");
-        }
-        const std::size_t chi0_qp_offset = static_cast<std::size_t>(iqp) * qp_bands.nbands;
-        // QP table is in Rydberg; chi0 uses Hartree.
-        const double chi0_first_shift =
-            qp_bands.energies_ry[chi0_qp_offset] / PARAM.constants.ha_to_ry -
-            chi0_band_data.energies_ha[chi0_band_data.offset(0, ik, chi0_window_first)];
-        const double chi0_last_shift =
-            qp_bands.energies_ry[chi0_qp_offset + qp_bands.nbands - 1] / PARAM.constants.ha_to_ry -
-            chi0_band_data.energies_ha[chi0_band_data.offset(0, ik, chi0_window_last)];
-        chi0_shift_sum_first += chi0_first_shift;
-        chi0_shift_sum_last += chi0_last_shift;
-        for (int state = 0; state < chi0_band_data.state_count; ++state)
-        {
-            const std::size_t chi0_offset = chi0_band_data.offset(0, ik, state);
-            if (state < chi0_window_first)
-            {
-                chi0_band_data.energies_ha[chi0_offset] += chi0_first_shift;
-            }
-            else if (state > chi0_window_last)
-            {
-                chi0_band_data.energies_ha[chi0_offset] += chi0_last_shift;
-            }
-            else
-            {
-                chi0_band_data.energies_ha[chi0_offset] =
-                    qp_bands.energies_ry[chi0_qp_offset + state - chi0_window_first] /
-                    PARAM.constants.ha_to_ry;
-            }
-        }
-    }
-    if (dataset.comm_h.myid == 0)
-    {
-        const double chi0_ha_to_ev = PARAM.constants.ha_to_ry * PARAM.constants.ry_to_ev;
-        std::cout << "libbse_chi0: QP energies in chi0; mean QP-KS shift of the lowest/highest "
-                     "BSE-window state (eV): "
-                  << chi0_shift_sum_first / chi0_band_data.k_count * chi0_ha_to_ev << " / "
-                  << chi0_shift_sum_last / chi0_band_data.k_count * chi0_ha_to_ev << '\n';
     }
     return chi0_band_data;
 }
@@ -837,7 +743,7 @@ std::size_t half_coefficient_bytes(const std::vector<Chi0HalfCoefficients> &chi0
 
 TensorMap<Complex> build_libbse_chi0_screened_interaction(
     const InputParameters &options, librpa_int::Dataset &dataset,
-    const QuasiparticleBands &qp_bands, const std::vector<int> &local_i_atoms,
+    const std::vector<int> &local_i_atoms,
     const std::vector<int> &local_j_atoms, Chi0Screening &screening,
     std::array<int, 3> &screened_period)
 {
@@ -851,8 +757,7 @@ TensorMap<Complex> build_libbse_chi0_screened_interaction(
     const bool chi0_same_grids = chi0_source_grid == chi0_w_grid;
     const double chi0_omega = options.chi0_frequency_ha;
 
-    const Chi0BandData chi0_band_data =
-        collect_band_data(options, dataset, qp_bands, chi0_k_grid);
+    const Chi0BandData chi0_band_data = collect_band_data(options, dataset);
     auto chi0_band_energies_memory = watch_memory("chi0_band_energies", chi0_band_data.energies_ha);
 
     Chi0Workspace chi0_workspace;
@@ -884,7 +789,6 @@ TensorMap<Complex> build_libbse_chi0_screened_interaction(
                   << "  states in chi0:    " << chi0_band_data.state_count << " (occupied up to "
                   << chi0_workspace.occupied_state_end << ", unoccupied from "
                   << chi0_workspace.first_unfilled_state + 1 << ")\n"
-                  << "  energies:          " << options.chi0_energy_source << '\n'
                   << "  frequency (Ha):    i*" << chi0_omega << std::endl;
     }
 

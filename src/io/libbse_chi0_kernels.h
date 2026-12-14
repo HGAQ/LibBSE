@@ -1,7 +1,7 @@
 #pragma once
 
 // Small, dependency-free pieces of the built-in chi0 -> W path (screened_format
-// libbse_chi0). They are kept header-only so that the unit test can check the
+// none). They are kept header-only so that the unit test can check the
 // formulas without producer files.
 
 #include <array>

@@ -58,10 +58,10 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
     reader_options.coulomb_threshold = libbse::PARAM.constants.coulomb_threshold;
     reader_options.read_ri = options.read_ri;
     reader_options.distribute_lri = options.read_ri
-        && libbse::PARAM.inp.screened_format.find("chi0") != std::string::npos
+        && libbse::PARAM.inp.screens_with_chi0()
         && libbse::PARAM.inp.chi0_headwing;
     reader_options.read_full_coulomb = options.read_ri
-        && libbse::PARAM.inp.screened_format.find("chi0") != std::string::npos
+        && libbse::PARAM.inp.screens_with_chi0()
         && libbse::PARAM.inp.chi0_coulomb_metric == "full";
     reader_options.read_band_data = options.read_band_data;
     const auto dataset = libbse::read_calculation_files(comm, calculation_options);
@@ -208,7 +208,7 @@ libbse::TensorMap<libbse::Complex> build_bare_coulomb(
     // Chi0 screening still needs V(q) after constructing the Hartree kernel.
     // Keep both the checkpoint and clear inside this condition: without braces
     // clear() also runs for chi0 input and destroys Coulomb data needed for W.
-    if (libbse::PARAM.inp.screened_format.find("chi0") == std::string::npos)
+    if (!libbse::PARAM.inp.screens_with_chi0())
     {
         libbse::MemoryTracker::instance().checkpoint();
         dataset.vq_cut.clear();
