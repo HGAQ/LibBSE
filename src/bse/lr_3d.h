@@ -107,11 +107,13 @@ struct LongRange3DState
                                        int n1, int n2, int n3, double alpha)
     {
         std::array<std::array<double, 3>, 3> bf{};
+        const double mesh_size[3] = {static_cast<double>(n1),
+                                     static_cast<double>(n2),
+                                     static_cast<double>(n3)};
         for (int i = 0; i < 3; ++i)
         {
-            bf[i][0] = b[i][0] / static_cast<double>(n1);
-            bf[i][1] = b[i][1] / static_cast<double>(n2);
-            bf[i][2] = b[i][2] / static_cast<double>(n3);
+            for (int c = 0; c < 3; ++c)
+                bf[i][c] = b[i][c] / mesh_size[i];
         }
         constexpr int n_sph = 65536;
         const double golden = 0.5 * (std::sqrt(5.0) - 1.0);
@@ -138,18 +140,19 @@ struct LongRange3DState
         return avg_damped_1_over_q2(b, n1, n2, n3, 0.0);
     }
 
-    // Fold fractional q into the 1st 3D Wigner-Seitz BZ; return Cartesian q in Bohr^-1.
-    std::array<double, 3> fold_q_ws_3d(double qf0, double qf1, double qf2) const
+    // All shortest reciprocal-lattice images of fractional q inside the first
+    // 3D Wigner-Seitz cell. Zone-boundary ties are kept: the model kernel and
+    // atom phase are averaged over them so that the result is invariant under
+    // inversion and crystal point-group operations.
+    std::vector<std::array<double, 3>> fold_q_ws_3d_images(
+        double qf0, double qf1, double qf2) const
     {
         const double f0 = qf0 - std::round(qf0);
         const double f1 = qf1 - std::round(qf1);
         const double f2 = qf2 - std::round(qf2);
         double best_q2 = std::numeric_limits<double>::max();
-        std::array<double, 3> best{0.0, 0.0, 0.0};
         for (int g0 = -2; g0 <= 2; ++g0)
-        {
             for (int g1 = -2; g1 <= 2; ++g1)
-            {
                 for (int g2 = -2; g2 <= 2; ++g2)
                 {
                     const double s0 = f0 + static_cast<double>(g0);
@@ -159,12 +162,50 @@ struct LongRange3DState
                     const double qy = s0 * rec_b[0][1] + s1 * rec_b[1][1] + s2 * rec_b[2][1];
                     const double qz = s0 * rec_b[0][2] + s1 * rec_b[1][2] + s2 * rec_b[2][2];
                     const double q2 = qx * qx + qy * qy + qz * qz;
-                    if (q2 < best_q2)
-                    {
-                        best_q2 = q2;
-                        best = {qx, qy, qz};
-                    }
+                    if (q2 < best_q2) best_q2 = q2;
                 }
+        const double tie_tolerance = 1.0e-10 * best_q2 + 1.0e-16;
+        std::vector<std::array<double, 3>> images;
+        for (int g0 = -2; g0 <= 2; ++g0)
+            for (int g1 = -2; g1 <= 2; ++g1)
+                for (int g2 = -2; g2 <= 2; ++g2)
+                {
+                    const double s0 = f0 + static_cast<double>(g0);
+                    const double s1 = f1 + static_cast<double>(g1);
+                    const double s2 = f2 + static_cast<double>(g2);
+                    const double qx = s0 * rec_b[0][0] + s1 * rec_b[1][0] + s2 * rec_b[2][0];
+                    const double qy = s0 * rec_b[0][1] + s1 * rec_b[1][1] + s2 * rec_b[2][1];
+                    const double qz = s0 * rec_b[0][2] + s1 * rec_b[1][2] + s2 * rec_b[2][2];
+                    const double q2 = qx * qx + qy * qy + qz * qz;
+                    if (q2 <= best_q2 + tie_tolerance)
+                        images.push_back({qx, qy, qz});
+                }
+        std::sort(images.begin(), images.end());
+        return images;
+    }
+
+    // Fold fractional q into the 1st 3D Wigner-Seitz BZ; return Cartesian q in Bohr^-1.
+    // At zone-boundary ties this selects the shortest image with the largest
+    // projection on the centered input vector. The callers that build W use
+    // fold_q_ws_3d_images and average over all tied images instead.
+    std::array<double, 3> fold_q_ws_3d(double qf0, double qf1, double qf2) const
+    {
+        const auto images = fold_q_ws_3d_images(qf0, qf1, qf2);
+        const double f0 = qf0 - std::round(qf0);
+        const double f1 = qf1 - std::round(qf1);
+        const double f2 = qf2 - std::round(qf2);
+        const double cx = f0 * rec_b[0][0] + f1 * rec_b[1][0] + f2 * rec_b[2][0];
+        const double cy = f0 * rec_b[0][1] + f1 * rec_b[1][1] + f2 * rec_b[2][1];
+        const double cz = f0 * rec_b[0][2] + f1 * rec_b[1][2] + f2 * rec_b[2][2];
+        std::array<double, 3> best = images.front();
+        double best_projection = -std::numeric_limits<double>::max();
+        for (const auto &q : images)
+        {
+            const double projection = q[0] * cx + q[1] * cy + q[2] * cz;
+            if (projection > best_projection)
+            {
+                best_projection = projection;
+                best = q;
             }
         }
         return best;
@@ -346,7 +387,11 @@ struct LongRange3DState
             }
         }
 
-        struct CoarseQInfo { double qf0, qf1, qf2, qx, qy, qz, qabs, w_c, w_v, w_sub; };
+        struct CoarseQInfo
+        {
+            double qf0, qf1, qf2, qx, qy, qz, qabs, w_c, w_v, w_sub;
+            std::vector<std::array<double, 3>> q_images;
+        };
         std::vector<CoarseQInfo> qlist;
         qlist.reserve(static_cast<std::size_t>(nc_tot));
         std::vector<double> w_coarse_all(static_cast<std::size_t>(nc_tot), 0.0);
@@ -363,6 +408,7 @@ struct LongRange3DState
                     const double qf1 = static_cast<double>(i2) / static_cast<double>(nc2);
                     const double qf2 = static_cast<double>(i3) / static_cast<double>(nc3);
                     const auto qws = fold_q_ws_3d(qf0, qf1, qf2);
+                    const auto qimages = fold_q_ws_3d_images(qf0, qf1, qf2);
                     const double qabs = std::sqrt(qws[0] * qws[0] + qws[1] * qws[1]
                                                 + qws[2] * qws[2]);
                     Complex acc{0.0, 0.0};
@@ -376,8 +422,11 @@ struct LongRange3DState
                                         - atom_pos[static_cast<std::size_t>(p.jat)][1];
                         const double dz = atom_pos[static_cast<std::size_t>(p.iat)][2]
                                         - atom_pos[static_cast<std::size_t>(p.jat)][2];
-                        const double arg_tau = -(qws[0] * dx + qws[1] * dy + qws[2] * dz);
-                        acc += std::polar(1.0, arg_r + arg_tau) * p.val;
+                        Complex phase_tau{0.0, 0.0};
+                        for (const auto &qimg : qimages)
+                            phase_tau += std::polar(
+                                1.0, -(qimg[0] * dx + qimg[1] * dy + qimg[2] * dz));
+                        acc += std::polar(1.0, arg_r) * phase_tau * p.val;
                     }
                     for (const auto &p : local_projs_bare)
                     {
@@ -388,12 +437,17 @@ struct LongRange3DState
                                         - atom_pos[static_cast<std::size_t>(p.jat)][1];
                         const double dz = atom_pos[static_cast<std::size_t>(p.iat)][2]
                                         - atom_pos[static_cast<std::size_t>(p.jat)][2];
-                        const double arg_tau = -(qws[0] * dx + qws[1] * dy + qws[2] * dz);
-                        acc_v += std::polar(1.0, arg_r + arg_tau) * p.val;
+                        Complex phase_tau{0.0, 0.0};
+                        for (const auto &qimg : qimages)
+                            phase_tau += std::polar(
+                                1.0, -(qimg[0] * dx + qimg[1] * dy + qimg[2] * dz));
+                        acc_v += std::polar(1.0, arg_r) * phase_tau * p.val;
                     }
-                    w_coarse_all[static_cast<std::size_t>(iq)] = acc.real();
-                    v_coarse_all[static_cast<std::size_t>(iq)] = acc_v.real();
-                    qlist.push_back({qf0, qf1, qf2, qws[0], qws[1], qws[2], qabs, 0.0, 0.0, 0.0});
+                    const double qimage_inv = 1.0 / static_cast<double>(qimages.size());
+                    w_coarse_all[static_cast<std::size_t>(iq)] = (acc * qimage_inv).real();
+                    v_coarse_all[static_cast<std::size_t>(iq)] = (acc_v * qimage_inv).real();
+                    qlist.push_back({qf0, qf1, qf2, qws[0], qws[1], qws[2], qabs,
+                                     0.0, 0.0, 0.0, qimages});
                     ++iq;
                 }
             }
@@ -710,8 +764,12 @@ struct LongRange3DState
                 for (const auto &qi : qlist)
                 {
                     const double arg_r = -two_pi * (qi.qf0 * r[0] + qi.qf1 * r[1] + qi.qf2 * r[2]);
-                    const double arg_tau = qi.qx * dx + qi.qy * dy + qi.qz * dz;
-                    c_sub += std::polar(qi.w_sub, arg_r + arg_tau);
+                    Complex phase_sum{0.0, 0.0};
+                    for (const auto &qimg : qi.q_images)
+                        phase_sum += std::polar(
+                            1.0, arg_r + qimg[0] * dx + qimg[1] * dy + qimg[2] * dz);
+                    c_sub += qi.w_sub * phase_sum
+                             / static_cast<double>(qi.q_images.size());
                 }
                 c_sub *= inv_nc;
                 for (std::size_t i = 0; i < ui.size(); ++i)
@@ -726,7 +784,8 @@ struct LongRange3DState
         RI::Tensor<Complex> &w_pair) const
     {
         if (!active) return;
-        const auto qws = fold_q_ws_3d(qfrac[0], qfrac[1], qfrac[2]);
+        const auto qimages = fold_q_ws_3d_images(qfrac[0], qfrac[1], qfrac[2]);
+        const auto &qws = qimages.front();
         const double q2 = qws[0] * qws[0] + qws[1] * qws[1] + qws[2] * qws[2];
         const double w_add = (q2 <= 1.0e-20)
                                  ? w_lr_fine_gamma
@@ -738,7 +797,12 @@ struct LongRange3DState
                         - atom_pos[static_cast<std::size_t>(jatom)][1];
         const double dz = atom_pos[static_cast<std::size_t>(iatom)][2]
                         - atom_pos[static_cast<std::size_t>(jatom)][2];
-        const Complex coeff = std::polar(w_add, qws[0] * dx + qws[1] * dy + qws[2] * dz);
+        Complex phase_sum{0.0, 0.0};
+        for (const auto &qimg : qimages)
+            phase_sum += std::polar(
+                1.0, qimg[0] * dx + qimg[1] * dy + qimg[2] * dz);
+        const Complex coeff = w_add * phase_sum
+                              / static_cast<double>(qimages.size());
 
         const auto &ui = u0_atom[static_cast<std::size_t>(iatom)];
         const auto &uj = u0_atom[static_cast<std::size_t>(jatom)];

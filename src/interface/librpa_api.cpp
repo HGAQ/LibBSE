@@ -8,7 +8,6 @@
 
 #include <cmath>
 #include <complex>
-#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -58,24 +57,10 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
     reader_options.distribute_lri = options.read_ri
         && libbse::PARAM.inp.screened_format.find("chi0") != std::string::npos
         && libbse::PARAM.inp.chi0_headwing;
-    bool has_coulomb_mat = false;
-    if (options.read_ri && libbse::PARAM.inp.bse_2d_lr_correction)
-    {
-        std::error_code ec;
-        for (const auto &entry : std::filesystem::directory_iterator(reader_input, ec))
-        {
-            const auto name = entry.path().filename().string();
-            if (name.rfind("coulomb_mat", 0) == 0)
-            {
-                has_coulomb_mat = true;
-                break;
-            }
-        }
-    }
     reader_options.read_full_coulomb = options.read_ri
         && ((libbse::PARAM.inp.screened_format.find("chi0") != std::string::npos
              && libbse::PARAM.inp.chi0_coulomb_metric == "full")
-            || has_coulomb_mat);
+            || libbse::PARAM.inp.bse_2d_full_v_for_w);
     reader_options.read_band_data = options.read_band_data;
     const auto dataset = libbse::read_calculation_files(comm, calculation_options);
     if (velocity_on_fine_grid)

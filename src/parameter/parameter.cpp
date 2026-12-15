@@ -120,6 +120,36 @@ std::map<std::string, std::string> parse_assignments(const std::string &contents
     return assignments;
 }
 
+double read_strict_2d_head_scale(const fs::path &input_dir)
+{
+    const auto path = input_dir / "librpa_2d_coulomb_head.txt";
+    std::ifstream input(path);
+    if (!input)
+        throw std::invalid_argument(
+            "bse_2d_lr_correction requires bse_2d_head_scale > 0 or "
+            + path.string() + " (strict_2d_sheet_to_raw_scale)");
+    std::string line;
+    while (std::getline(input, line))
+    {
+        if (line.find("strict_2d_sheet_to_raw_scale") == std::string::npos) continue;
+        const auto equal = line.find('=');
+        if (equal == std::string::npos) continue;
+        const std::string value = trim(line.substr(equal + 1));
+        if (value.empty()) continue;
+        try
+        {
+            const double scale = parse_double("strict_2d_sheet_to_raw_scale", value);
+            if (std::isfinite(scale) && scale > 0.0) return scale;
+        }
+        catch (const std::invalid_argument &)
+        {
+        }
+    }
+    throw std::invalid_argument(
+        "bse_2d_lr_correction requires a positive strict_2d_sheet_to_raw_scale in "
+        + path.string());
+}
+
 } // namespace
 
 Parameter PARAM;
@@ -219,10 +249,9 @@ void Parameter::parse(const std::string &contents, const fs::path &base_director
     if (auto value = take("bse_2d_alpha_yy_bohr"); !value.empty()) inp.bse_2d_alpha_yy_bohr = parse_double("bse_2d_alpha_yy_bohr", value);
     if (auto value = take("bse_2d_alpha_xy_bohr"); !value.empty()) inp.bse_2d_alpha_xy_bohr = parse_double("bse_2d_alpha_xy_bohr", value);
     if (auto value = take("bse_2d_head_scale"); !value.empty()) inp.bse_2d_head_scale = parse_double("bse_2d_head_scale", value);
+    if (auto value = take("bse_2d_full_v_for_w"); !value.empty()) inp.bse_2d_full_v_for_w = parse_boolean("bse_2d_full_v_for_w", value);
     if (auto value = take("bse_3d_lr_correction"); !value.empty()) inp.bse_3d_lr_correction = parse_boolean("bse_3d_lr_correction", value);
     if (auto value = take("bse_3d_eps_inf"); !value.empty()) inp.bse_3d_eps_inf = parse_double("bse_3d_eps_inf", value);
-    if (auto value = take("bse_3d_delta_ev"); !value.empty()) inp.bse_3d_delta_ev = parse_double("bse_3d_delta_ev", value);
-    if (auto value = take("bse_3d_delta_trunc_ev"); !value.empty()) inp.bse_3d_delta_trunc_ev = parse_double("bse_3d_delta_trunc_ev", value);
     if (auto value = take("chi0_headwing"); !value.empty()) inp.chi0_headwing = parse_boolean("chi0_headwing", value);
     if (auto value = take("bse_plasma_energy_ev"); !value.empty()) inp.bse_plasma_energy_ev = parse_double("bse_plasma_energy_ev", value);
     if (auto value = take("screened_dir"); !value.empty())
@@ -287,10 +316,59 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
     inp.qp_format = lower(trim(inp.qp_format));
     inp.screened_dir = trim(inp.screened_dir);
     inp.screened_format = lower(trim(inp.screened_format));
+    inp.bse_2d_lr_mode = lower(trim(inp.bse_2d_lr_mode));
     if (inp.screened_format != "librpa_wc" && inp.screened_format != "fhi_aims_w"
         && inp.screened_format != "fhi_aims_chi0" && inp.screened_format != "librpa_chi0"
         && inp.screened_format != "full_w_binary")
         throw std::invalid_argument("screened_format must be librpa_wc, fhi_aims_w, fhi_aims_chi0, librpa_chi0 or full_w_binary");
+    if (inp.bse_2d_lr_mode != "full" && inp.bse_2d_lr_mode != "gamma_only")
+        throw std::invalid_argument("bse_2d_lr_mode must be full or gamma_only");
+    if (inp.bse_2d_lr_correction && inp.bse_3d_lr_correction)
+        throw std::invalid_argument(
+            "bse_2d_lr_correction and bse_3d_lr_correction are mutually exclusive");
+    if ((inp.bse_2d_lr_correction || inp.bse_3d_lr_correction)
+        && inp.bse_plasma_energy_ev != 0.0)
+        throw std::invalid_argument(
+            "2D/3D long-range separation requires static screening and cannot be combined with bse_plasma_energy_ev > 0");
+    const bool alpha_isotropic_set = inp.bse_2d_alpha_bohr != 0.0;
+    const bool alpha_tensor_set = inp.bse_2d_alpha_xx_bohr != 0.0
+                                  || inp.bse_2d_alpha_yy_bohr != 0.0
+                                  || inp.bse_2d_alpha_xy_bohr != 0.0;
+    if (!std::isfinite(inp.bse_2d_alpha_bohr)
+        || !std::isfinite(inp.bse_2d_alpha_xx_bohr)
+        || !std::isfinite(inp.bse_2d_alpha_yy_bohr)
+        || !std::isfinite(inp.bse_2d_alpha_xy_bohr))
+        throw std::invalid_argument("bse_2d_alpha_* values must be finite");
+    if (alpha_isotropic_set && alpha_tensor_set)
+        throw std::invalid_argument(
+            "give either bse_2d_alpha_bohr or the bse_2d_alpha_xx/yy/xy tensor, not both");
+    if (alpha_isotropic_set && inp.bse_2d_alpha_bohr < 0.0)
+        throw std::invalid_argument("bse_2d_alpha_bohr must be positive");
+    if (alpha_tensor_set
+        && (!(inp.bse_2d_alpha_xx_bohr > 0.0)
+            || !(inp.bse_2d_alpha_yy_bohr > 0.0)
+            || !(inp.bse_2d_alpha_xx_bohr * inp.bse_2d_alpha_yy_bohr
+                 - inp.bse_2d_alpha_xy_bohr * inp.bse_2d_alpha_xy_bohr > 0.0)))
+        throw std::invalid_argument(
+            "bse_2d_alpha_xx_bohr and bse_2d_alpha_yy_bohr must be positive and the tensor positive definite");
+    if (inp.bse_2d_lr_correction && !alpha_isotropic_set && !alpha_tensor_set)
+        throw std::invalid_argument(
+            "bse_2d_lr_correction requires positive bse_2d_alpha_bohr or "
+            "bse_2d_alpha_xx_bohr/bse_2d_alpha_yy_bohr");
+    if (!std::isfinite(inp.bse_2d_head_scale) || inp.bse_2d_head_scale < 0.0)
+        throw std::invalid_argument(
+            "bse_2d_head_scale must be finite and nonnegative "
+            "(0 = read strict_2d_sheet_to_raw_scale from input_dir/librpa_2d_coulomb_head.txt)");
+    if (inp.bse_2d_full_v_for_w)
+    {
+        if (!inp.bse_2d_lr_correction)
+            throw std::invalid_argument("bse_2d_full_v_for_w requires bse_2d_lr_correction");
+        if (inp.screened_format != "librpa_wc")
+            throw std::invalid_argument("bse_2d_full_v_for_w requires screened_format librpa_wc");
+        if (!inp.requires_screened())
+            throw std::invalid_argument(
+                "bse_2d_full_v_for_w requires a singlet or triplet screened channel");
+    }
     if (inp.bse_w_boundary_average && inp.bse_plasma_energy_ev != 0.)
         throw std::invalid_argument("W boundary averaging currently requires static screening");
     if (inp.chi0_coulomb_metric != "full" && inp.chi0_coulomb_metric != "single_cut")
@@ -349,16 +427,9 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
         throw std::invalid_argument("effective dynamical BSE requires a singlet or triplet screened channel");
     if (inp.ipa_only() && inp.bse_tda != "tda")
         throw std::invalid_argument("IPA requires bse_tda tda");
-    if ((inp.bse_3d_delta_ev != 0.0 || inp.bse_3d_delta_trunc_ev != 0.0)
-        && (!std::isfinite(inp.bse_3d_delta_ev)
-            || !std::isfinite(inp.bse_3d_delta_trunc_ev)
-            || inp.bse_3d_delta_ev < 0.0
-            || inp.bse_3d_delta_trunc_ev < 0.0))
-        throw std::invalid_argument(
-            "bse_3d_delta_ev and bse_3d_delta_trunc_ev must be finite and non-negative");
     if (!std::isfinite(inp.bse_3d_eps_inf) || inp.bse_3d_eps_inf < 0.0)
         throw std::invalid_argument(
-            "bse_3d_eps_inf must be positive (0 = derive from the W/V heads)");
+            "bse_3d_eps_inf must be finite and nonnegative (0 = derive from the W/V heads)");
     if (inp.bse_use_fine_kgrid != 0 && inp.bse_use_fine_kgrid != 1)
         throw std::invalid_argument("bse_use_fine_kgrid must be 0 or 1");
     if (inp.out_bse_ab && inp.spectrum_only())
@@ -395,6 +466,8 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
     fs::path input_path(inp.input_dir);
     if (input_path.is_relative()) input_path = base_directory / input_path;
     inp.input_dir = fs::absolute(input_path).lexically_normal().string();
+    if (inp.bse_2d_lr_correction && inp.bse_2d_head_scale == 0.0)
+        (void)read_strict_2d_head_scale(inp.input_dir);
 
     if (inp.velocity_kgrid == "fine")
     {
@@ -447,6 +520,16 @@ void Parameter::print(std::ostream &output) const
         output << ' ' << spin_type;
     output << '\n'
            << "  bse_w_boundary_average: " << inp.bse_w_boundary_average << '\n'
+           << "  bse_2d_lr_correction: " << inp.bse_2d_lr_correction << '\n'
+           << "  bse_2d_lr_mode: " << inp.bse_2d_lr_mode << '\n'
+           << "  bse_2d_alpha_bohr: " << inp.bse_2d_alpha_bohr << '\n'
+           << "  bse_2d_alpha_xx_bohr: " << inp.bse_2d_alpha_xx_bohr << '\n'
+           << "  bse_2d_alpha_yy_bohr: " << inp.bse_2d_alpha_yy_bohr << '\n'
+           << "  bse_2d_alpha_xy_bohr: " << inp.bse_2d_alpha_xy_bohr << '\n'
+           << "  bse_2d_head_scale: " << inp.bse_2d_head_scale << '\n'
+           << "  bse_2d_full_v_for_w: " << inp.bse_2d_full_v_for_w << '\n'
+           << "  bse_3d_lr_correction: " << inp.bse_3d_lr_correction << '\n'
+           << "  bse_3d_eps_inf: " << inp.bse_3d_eps_inf << '\n'
            << "  bse_tda: " << inp.bse_tda << '\n'
            << "  out_bse_ab: " << inp.out_bse_ab << '\n'
            << "  bse_use_fine_kgrid: " << inp.bse_use_fine_kgrid << '\n'

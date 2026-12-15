@@ -1338,6 +1338,9 @@ void MolecularLri::add_screened_b(std::vector<Complex> &matrix,
 
 void MolecularLri::replace_screened(TensorMap<Complex> &screened)
 {
+    if (options_.bse_2d_lr_correction || options_.bse_3d_lr_correction)
+        throw std::runtime_error(
+            "dynamical replace_screened cannot be combined with long-range W subtraction/addition");
     lr_.free_Ws();
     const std::set<int> rows(lr_.list_I.begin(), lr_.list_I.end());
     const std::set<int> cols(lr_.list_J.begin(), lr_.list_J.end());

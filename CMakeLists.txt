@@ -224,6 +224,14 @@ if(LIBBSE_BUILD_TESTING)
 endif()
 
 if(LIBBSE_BUILD_TESTING)
+  add_executable(test_long_range regression_test/general_testcase/test_long_range.cpp)
+  target_link_libraries(test_long_range PRIVATE libbse_core)
+  add_test(NAME LibBSE_long_range COMMAND test_long_range)
+  set_tests_properties(LibBSE_long_range PROPERTIES
+    ENVIRONMENT "OMP_NUM_THREADS=2")
+endif()
+
+if(LIBBSE_BUILD_TESTING)
   # Needs real producer data; run explicitly from an integration-case directory.
   add_executable(test_ri_streaming regression_test/general_testcase/test_ri_streaming.cpp)
   target_link_libraries(test_ri_streaming PRIVATE libbse_core)

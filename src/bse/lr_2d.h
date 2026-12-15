@@ -116,15 +116,15 @@ struct LongRange2DState
         }
     }
 
-    // Fold fractional 2D q into the 1st 2D Wigner-Seitz BZ and return physical (qx, qy) in Bohr^-1.
-    std::array<double, 2> fold_q_ws_2d(double qf0, double qf1) const
+    // All shortest reciprocal-lattice images of fractional q inside the first
+    // 2D Wigner-Seitz cell. Zone-boundary ties are averaged in the model kernel
+    // and atom phase so the result does not depend on an arbitrary tie choice.
+    std::vector<std::array<double, 2>> fold_q_ws_2d_images(double qf0, double qf1) const
     {
-        double f0 = qf0 - std::round(qf0);
-        double f1 = qf1 - std::round(qf1);
+        const double f0 = qf0 - std::round(qf0);
+        const double f1 = qf1 - std::round(qf1);
         double best_q2 = std::numeric_limits<double>::max();
-        std::array<double, 2> best{0.0, 0.0};
         for (int g0 = -2; g0 <= 2; ++g0)
-        {
             for (int g1 = -2; g1 <= 2; ++g1)
             {
                 const double s0 = f0 + static_cast<double>(g0);
@@ -132,14 +132,61 @@ struct LongRange2DState
                 const double qx = s0 * rec_b_2d[0][0] + s1 * rec_b_2d[1][0];
                 const double qy = s0 * rec_b_2d[0][1] + s1 * rec_b_2d[1][1];
                 const double q2 = qx * qx + qy * qy;
-                if (q2 < best_q2)
-                {
-                    best_q2 = q2;
-                    best = {qx, qy};
-                }
+                if (q2 < best_q2) best_q2 = q2;
+            }
+        const double tie_tolerance = 1.0e-10 * best_q2 + 1.0e-16;
+        std::vector<std::array<double, 2>> images;
+        for (int g0 = -2; g0 <= 2; ++g0)
+            for (int g1 = -2; g1 <= 2; ++g1)
+            {
+                const double s0 = f0 + static_cast<double>(g0);
+                const double s1 = f1 + static_cast<double>(g1);
+                const double qx = s0 * rec_b_2d[0][0] + s1 * rec_b_2d[1][0];
+                const double qy = s0 * rec_b_2d[0][1] + s1 * rec_b_2d[1][1];
+                const double q2 = qx * qx + qy * qy;
+                if (q2 <= best_q2 + tie_tolerance)
+                    images.push_back({qx, qy});
+            }
+        std::sort(images.begin(), images.end());
+        return images;
+    }
+
+    // Fold fractional 2D q into the 1st 2D Wigner-Seitz BZ and return physical (qx, qy) in Bohr^-1.
+    std::array<double, 2> fold_q_ws_2d(double qf0, double qf1) const
+    {
+        const auto images = fold_q_ws_2d_images(qf0, qf1);
+        const double f0 = qf0 - std::round(qf0);
+        const double f1 = qf1 - std::round(qf1);
+        const double cx = f0 * rec_b_2d[0][0] + f1 * rec_b_2d[1][0];
+        const double cy = f0 * rec_b_2d[0][1] + f1 * rec_b_2d[1][1];
+        std::array<double, 2> best = images.front();
+        double best_projection = -std::numeric_limits<double>::max();
+        for (const auto &q : images)
+        {
+            const double projection = q[0] * cx + q[1] * cy;
+            if (projection > best_projection)
+            {
+                best_projection = projection;
+                best = q;
             }
         }
         return best;
+    }
+
+    std::vector<double> average_w_lr_layer(
+        const std::vector<std::array<double, 2>> &qimages) const
+    {
+        const int nl2 = n_layers * n_layers;
+        std::vector<double> averaged(static_cast<std::size_t>(nl2), 0.0);
+        for (const auto &qimg : qimages)
+        {
+            const auto w = eval_w_lr_layer_finite_q(qimg[0], qimg[1]);
+            for (int m = 0; m < nl2; ++m)
+                averaged[static_cast<std::size_t>(m)] += w[static_cast<std::size_t>(m)];
+        }
+        const double inv = 1.0 / static_cast<double>(qimages.size());
+        for (double &value : averaged) value *= inv;
+        return averaged;
     }
 
     double alpha_along(double qx, double qy) const
@@ -337,14 +384,30 @@ struct LongRange2DState
         active = true;
         gamma_only = (options.bse_2d_lr_mode == "gamma_only");
 
-        if (options.bse_2d_alpha_xx_bohr > 0.0 && options.bse_2d_alpha_yy_bohr > 0.0)
+        const bool alpha_isotropic_set = options.bse_2d_alpha_bohr != 0.0;
+        const bool alpha_tensor_set = options.bse_2d_alpha_xx_bohr != 0.0
+                                      || options.bse_2d_alpha_yy_bohr != 0.0
+                                      || options.bse_2d_alpha_xy_bohr != 0.0;
+        if (alpha_isotropic_set && alpha_tensor_set)
+            throw std::invalid_argument(
+                "bse_2d_lr_correction accepts either bse_2d_alpha_bohr or the xx/yy/xy tensor, not both");
+        if (alpha_tensor_set)
         {
+            if (!(options.bse_2d_alpha_xx_bohr > 0.0)
+                || !(options.bse_2d_alpha_yy_bohr > 0.0)
+                || !(options.bse_2d_alpha_xx_bohr * options.bse_2d_alpha_yy_bohr
+                     - options.bse_2d_alpha_xy_bohr * options.bse_2d_alpha_xy_bohr > 0.0))
+                throw std::invalid_argument(
+                    "bse_2d_lr_correction requires positive xx/yy and a positive-definite alpha tensor");
             a_xx = options.bse_2d_alpha_xx_bohr;
             a_yy = options.bse_2d_alpha_yy_bohr;
             a_xy = options.bse_2d_alpha_xy_bohr;
         }
-        else if (options.bse_2d_alpha_bohr > 0.0)
+        else if (alpha_isotropic_set)
         {
+            if (!(options.bse_2d_alpha_bohr > 0.0))
+                throw std::invalid_argument(
+                    "bse_2d_lr_correction requires a positive bse_2d_alpha_bohr");
             a_xx = options.bse_2d_alpha_bohr;
             a_yy = options.bse_2d_alpha_bohr;
             a_xy = 0.0;
@@ -562,6 +625,7 @@ struct LongRange2DState
         struct CoarseQInfo {
             double qf0, qf1, qf2;
             double qx, qy, qabs;
+            std::vector<std::array<double, 2>> q_images;
             std::vector<double> w_coarse;
             std::vector<double> w_lr;
             std::vector<double> w_sub;
@@ -580,7 +644,8 @@ struct LongRange2DState
                     const double qf0 = static_cast<double>(i1) / static_cast<double>(nc1);
                     const double qf1 = static_cast<double>(i2) / static_cast<double>(nc2);
                     const double qf2 = static_cast<double>(i3) / static_cast<double>(nc3);
-                    const auto qws = fold_q_ws_2d(qf0, qf1);
+                    const auto qimages = fold_q_ws_2d_images(qf0, qf1);
+                    const auto &qws = qimages.front();
                     const double qabs = std::hypot(qws[0], qws[1]);
 
                     std::vector<Complex> acc(static_cast<std::size_t>(nl2), Complex{0.0, 0.0});
@@ -591,14 +656,17 @@ struct LongRange2DState
                                         - atom_xy[static_cast<std::size_t>(p.jat)][0];
                         const double dy = atom_xy[static_cast<std::size_t>(p.iat)][1]
                                         - atom_xy[static_cast<std::size_t>(p.jat)][1];
-                        const double arg_tau = -(qws[0] * dx + qws[1] * dy);
+                        Complex phase_sum{0.0, 0.0};
+                        for (const auto &qimg : qimages)
+                            phase_sum += std::polar(1.0, -(qimg[0] * dx + qimg[1] * dy));
+                        phase_sum /= static_cast<double>(qimages.size());
                         acc[static_cast<std::size_t>(p.li * n_layers + p.lj)] +=
-                            std::polar(1.0, arg_r + arg_tau) * p.val;
+                            std::polar(1.0, arg_r) * phase_sum * p.val;
                     }
                     for (int k = 0; k < nl2; ++k)
                         w_coarse_all[static_cast<std::size_t>(iq * nl2 + k)] = acc[static_cast<std::size_t>(k)].real();
 
-                    qlist.push_back({qf0, qf1, qf2, qws[0], qws[1], qabs,
+                    qlist.push_back({qf0, qf1, qf2, qws[0], qws[1], qabs, qimages,
                                      std::vector<double>(static_cast<std::size_t>(nl2), 0.0),
                                      std::vector<double>(static_cast<std::size_t>(nl2), 0.0),
                                      std::vector<double>(static_cast<std::size_t>(nl2), 0.0)});
@@ -618,7 +686,7 @@ struct LongRange2DState
             if (qi.qabs > 1.0e-10)
             {
                 q_min_nz = std::min(q_min_nz, qi.qabs);
-                qi.w_lr = eval_w_lr_layer_finite_q(qi.qx, qi.qy);
+                qi.w_lr = average_w_lr_layer(qi.q_images);
             }
         }
 
@@ -743,11 +811,28 @@ struct LongRange2DState
                 Complex c_sub{0.0, 0.0};
                 for (const auto &qi : qlist)
                 {
-                    const double ws = qi.w_sub[static_cast<std::size_t>(m_idx)];
-                    if (ws == 0.0) continue;
                     const double arg_r = -two_pi * (qi.qf0 * r[0] + qi.qf1 * r[1] + qi.qf2 * r[2]);
-                    const double arg_tau = qi.qx * dx + qi.qy * dy;
-                    c_sub += std::polar(ws, arg_r + arg_tau);
+                    Complex orbital_sub{0.0, 0.0};
+                    if (used_full_v_for_w && qi.qabs > 1.0e-10 && !gamma_only)
+                    {
+                        for (const auto &qimg : qi.q_images)
+                        {
+                            const auto w_lr = eval_w_lr_layer_finite_q(qimg[0], qimg[1]);
+                            orbital_sub += std::polar(w_lr[static_cast<std::size_t>(m_idx)],
+                                                      qimg[0] * dx + qimg[1] * dy);
+                        }
+                        orbital_sub /= static_cast<double>(qi.q_images.size());
+                    }
+                    else
+                    {
+                        const double ws = qi.w_sub[static_cast<std::size_t>(m_idx)];
+                        if (ws == 0.0) continue;
+                        Complex phase_sum{0.0, 0.0};
+                        for (const auto &qimg : qi.q_images)
+                            phase_sum += std::polar(1.0, qimg[0] * dx + qimg[1] * dy);
+                        orbital_sub = ws * phase_sum / static_cast<double>(qi.q_images.size());
+                    }
+                    c_sub += std::polar(1.0, arg_r) * orbital_sub;
                 }
                 c_sub *= inv_nc;
                 for (std::size_t i = 0; i < ui.size(); ++i)
@@ -762,32 +847,37 @@ struct LongRange2DState
         RI::Tensor<Complex> &w_pair) const
     {
         if (!active) return;
-        const auto qws = fold_q_ws_2d(qfrac[0], qfrac[1]);
+        const auto qimages = fold_q_ws_2d_images(qfrac[0], qfrac[1]);
+        const auto &qws = qimages.front();
         const double qabs = std::hypot(qws[0], qws[1]);
         const int li = atom_layer[static_cast<std::size_t>(iatom)];
         const int lj = atom_layer[static_cast<std::size_t>(jatom)];
         const int m_idx = li * n_layers + lj;
 
-        double w_add = 0.0;
+        const double dx = atom_xy[static_cast<std::size_t>(iatom)][0]
+                        - atom_xy[static_cast<std::size_t>(jatom)][0];
+        const double dy = atom_xy[static_cast<std::size_t>(iatom)][1]
+                        - atom_xy[static_cast<std::size_t>(jatom)][1];
+
+        Complex coeff{0.0, 0.0};
         if (qabs <= 1.0e-10)
         {
-            w_add = w_lr_fine_gamma_mat[static_cast<std::size_t>(m_idx)];
+            coeff = w_lr_fine_gamma_mat[static_cast<std::size_t>(m_idx)];
         }
         else if (!gamma_only)
         {
-            const auto w_mat = eval_w_lr_layer_finite_q(qws[0], qws[1]);
-            w_add = w_mat[static_cast<std::size_t>(m_idx)];
+            for (const auto &qimg : qimages)
+            {
+                const auto w_mat = eval_w_lr_layer_finite_q(qimg[0], qimg[1]);
+                coeff += std::polar(w_mat[static_cast<std::size_t>(m_idx)],
+                                    qimg[0] * dx + qimg[1] * dy);
+            }
+            coeff /= static_cast<double>(qimages.size());
         }
         else
         {
             return;
         }
-
-        const double dx = atom_xy[static_cast<std::size_t>(iatom)][0]
-                        - atom_xy[static_cast<std::size_t>(jatom)][0];
-        const double dy = atom_xy[static_cast<std::size_t>(iatom)][1]
-                        - atom_xy[static_cast<std::size_t>(jatom)][1];
-        const Complex coeff = std::polar(w_add, qws[0] * dx + qws[1] * dy);
 
         const auto &ui = u_layer_atom[static_cast<std::size_t>(iatom)];
         const auto &uj = u_layer_atom[static_cast<std::size_t>(jatom)];
