@@ -1,6 +1,9 @@
 #include "parameter/parameter.h"
 
 #include <array>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -247,6 +250,212 @@ void test_invalid_or_unsupported_parameters_are_rejected()
             "non-finite spectrum broadening was not rejected");
 }
 
+void test_long_range_parameter_validation_accepts_valid_combinations()
+{
+    libbse::Parameter isotropic;
+    isotropic.parse(
+        "input_dir data\n"
+        "bse_2d_lr_correction t\n"
+        "bse_2d_lr_mode GAMMA_ONLY\n"
+        "bse_2d_alpha_bohr 85.5\n"
+        "bse_2d_head_scale 15.73\n", "/tmp");
+    require(isotropic.inp.bse_2d_lr_correction,
+            "2D LR correction was not parsed");
+    require(isotropic.inp.bse_2d_lr_mode == "gamma_only",
+            "bse_2d_lr_mode was not parsed case-insensitively");
+    require(isotropic.inp.bse_2d_alpha_bohr == 85.5
+                && isotropic.inp.bse_2d_head_scale == 15.73,
+            "2D isotropic alpha or head scale was not parsed");
+
+    libbse::Parameter tensor;
+    tensor.parse(
+        "input_dir data\n"
+        "bse_2d_lr_correction true\n"
+        "bse_2d_alpha_xx_bohr 80\n"
+        "bse_2d_alpha_yy_bohr 90\n"
+        "bse_2d_alpha_xy_bohr 10\n"
+        "bse_2d_head_scale 1\n", "/tmp");
+    require(tensor.inp.bse_2d_alpha_xx_bohr == 80
+                && tensor.inp.bse_2d_alpha_yy_bohr == 90
+                && tensor.inp.bse_2d_alpha_xy_bohr == 10,
+            "2D anisotropic alpha tensor was not parsed");
+
+    libbse::Parameter three_d;
+    three_d.parse(
+        "input_dir data\n"
+        "bse_3d_lr_correction true\n"
+        "bse_3d_eps_inf 2.5\n", "/tmp");
+    require(three_d.inp.bse_3d_lr_correction
+                && three_d.inp.bse_3d_eps_inf == 2.5,
+            "3D LR correction or eps_inf override was not parsed");
+
+    libbse::Parameter full_v;
+    full_v.parse(
+        "input_dir data\n"
+        "bse_2d_lr_correction true\n"
+        "bse_2d_alpha_bohr 85.5\n"
+        "bse_2d_head_scale 1\n"
+        "bse_2d_full_v_for_w true\n", "/tmp");
+    require(full_v.inp.bse_2d_full_v_for_w,
+            "explicit full-V request was not parsed");
+}
+
+void test_long_range_sidecar_is_validated_early()
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path()
+        / ("libbse-parameter-lr-"
+           + std::to_string(std::chrono::steady_clock::now()
+                                .time_since_epoch().count()));
+    const fs::path data_dir = root / "data";
+    fs::create_directories(data_dir);
+    struct Cleanup
+    {
+        fs::path path;
+        ~Cleanup()
+        {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    } cleanup{root};
+
+    const auto rejected_in = [](const fs::path &base,
+                                const std::string &contents)
+    {
+        try
+        {
+            libbse::Parameter parameter;
+            parameter.parse("input_dir data\n" + contents, base.string());
+        }
+        catch (const std::invalid_argument &)
+        {
+            return true;
+        }
+        return false;
+    };
+    const std::string lr_base =
+        "bse_2d_lr_correction true\n"
+        "bse_2d_alpha_bohr 85.5\n";
+
+    require(rejected_in(root, lr_base),
+            "missing 2D sidecar was not rejected while parsing");
+    {
+        std::ofstream sidecar(data_dir / "librpa_2d_coulomb_head.txt");
+        sidecar << "# produced by LibRPA\n"
+                << "strict_2d_sheet_to_raw_scale = 15.730463\n";
+    }
+    libbse::Parameter with_sidecar;
+    with_sidecar.parse("input_dir data\n" + lr_base, root.string());
+    require(with_sidecar.inp.bse_2d_lr_correction,
+            "valid 2D sidecar was not accepted during parsing");
+
+    {
+        std::ofstream sidecar(data_dir / "librpa_2d_coulomb_head.txt");
+        sidecar << "strict_2d_sheet_to_raw_scale = -1.0\n";
+    }
+    require(rejected_in(root, lr_base),
+            "negative strict_2d_sheet_to_raw_scale was accepted");
+
+    {
+        std::ofstream sidecar(data_dir / "librpa_2d_coulomb_head.txt");
+        sidecar << "strict_2d_sheet_to_raw_scale = nan\n";
+    }
+    require(rejected_in(root, lr_base),
+            "non-finite strict_2d_sheet_to_raw_scale was accepted");
+
+    // An explicit head scale bypasses the sidecar requirement.
+    require(!rejected_in(root, lr_base + "bse_2d_head_scale 1\n"),
+            "explicit bse_2d_head_scale still required the sidecar");
+}
+
+void test_long_range_invalid_combinations_are_rejected()
+{
+    const auto rejected = [](const std::string &contents)
+    {
+        try
+        {
+            libbse::Parameter parameter;
+            parameter.parse("input_dir data\n" + contents, "/tmp");
+        }
+        catch (const std::invalid_argument &)
+        {
+            return true;
+        }
+        return false;
+    };
+
+    const std::string valid_2d =
+        "bse_2d_lr_correction true\n"
+        "bse_2d_alpha_bohr 85.5\n"
+        "bse_2d_head_scale 1\n";
+    require(rejected(valid_2d + "bse_3d_lr_correction true\n"),
+            "2D and 3D LR corrections were accepted together");
+    require(rejected(valid_2d + "bse_plasma_energy_ev 15\n"),
+            "2D LR with dynamical kernel was accepted");
+    require(rejected("bse_3d_lr_correction true\n"
+                     "bse_plasma_energy_ev 15\n"),
+            "3D LR with dynamical kernel was accepted");
+    require(rejected(valid_2d + "bse_2d_lr_mode invalid\n"),
+            "unknown bse_2d_lr_mode was accepted");
+    require(rejected("bse_2d_lr_correction true\n"
+                     "bse_2d_head_scale 1\n"),
+            "2D LR without alpha was accepted");
+
+    const std::string lr_without_alpha =
+        "bse_2d_lr_correction true\n"
+        "bse_2d_head_scale 1\n";
+    require(rejected(lr_without_alpha + "bse_2d_alpha_bohr -1\n"),
+            "negative isotropic alpha was accepted");
+    require(rejected(lr_without_alpha + "bse_2d_alpha_bohr nan\n"),
+            "non-finite isotropic alpha was accepted");
+    require(rejected(lr_without_alpha
+                     + "bse_2d_alpha_bohr 85\n"
+                       "bse_2d_alpha_xx_bohr 80\n"
+                       "bse_2d_alpha_yy_bohr 90\n"),
+            "mixed isotropic and tensor alpha was accepted");
+    require(rejected(lr_without_alpha
+                     + "bse_2d_alpha_xx_bohr 1\n"
+                       "bse_2d_alpha_yy_bohr 1\n"
+                       "bse_2d_alpha_xy_bohr 2\n"),
+            "non-positive-definite alpha tensor was accepted");
+    require(rejected(lr_without_alpha
+                     + "bse_2d_alpha_xx_bohr -1\n"
+                       "bse_2d_alpha_yy_bohr 2\n"),
+            "negative alpha tensor diagonal was accepted");
+
+    require(rejected("bse_2d_lr_correction true\n"
+                     "bse_2d_alpha_bohr 85.5\n"
+                     "bse_2d_head_scale -1\n"),
+            "negative bse_2d_head_scale was accepted");
+    require(rejected("bse_2d_lr_correction true\n"
+                     "bse_2d_alpha_bohr 85.5\n"
+                     "bse_2d_head_scale nan\n"),
+            "non-finite bse_2d_head_scale was accepted");
+    require(rejected("bse_3d_lr_correction true\nbse_3d_eps_inf -1\n"),
+            "negative bse_3d_eps_inf was accepted");
+    require(rejected("bse_3d_lr_correction true\nbse_3d_eps_inf nan\n"),
+            "non-finite bse_3d_eps_inf was accepted");
+
+    require(rejected("bse_2d_full_v_for_w true\n"),
+            "bse_2d_full_v_for_w was accepted without 2D LR correction");
+    require(rejected(valid_2d
+                     + "screened_format fhi_aims_w\n"
+                       "bse_2d_full_v_for_w true\n"),
+            "bse_2d_full_v_for_w was accepted for fhi_aims_w input");
+    require(rejected(valid_2d
+                     + "bse_spin_types ipa\n"
+                       "bse_tda tda\n"
+                       "bse_2d_full_v_for_w true\n"),
+            "bse_2d_full_v_for_w was accepted without a screened channel");
+
+    require(rejected("bse_3d_delta_ev 0.1\n"),
+            "removed bse_3d_delta_ev key was accepted");
+    require(rejected("bse_3d_delta_trunc_ev 0.1\n"),
+            "removed bse_3d_delta_trunc_ev key was accepted");
+    require(rejected("bse_3d_delta_ev 0\n"),
+            "removed bse_3d_delta_ev key with zero value was accepted");
+}
+
 bool builtin_chi0_input_is_rejected(const std::string &contents)
 {
     libbse::Parameter parameter;
@@ -316,6 +525,9 @@ int main()
         test_coarse_kgrid_mode();
         test_velocity_kgrid_options();
         test_invalid_or_unsupported_parameters_are_rejected();
+        test_long_range_parameter_validation_accepts_valid_combinations();
+        test_long_range_sidecar_is_validated_early();
+        test_long_range_invalid_combinations_are_rejected();
     }
     catch (const std::exception &error)
     {

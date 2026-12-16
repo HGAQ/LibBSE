@@ -61,8 +61,9 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
         && libbse::PARAM.inp.screens_with_chi0()
         && libbse::PARAM.inp.chi0_headwing;
     reader_options.read_full_coulomb = options.read_ri
-        && libbse::PARAM.inp.screens_with_chi0()
-        && libbse::PARAM.inp.chi0_coulomb_metric == "full";
+        && ((libbse::PARAM.inp.screens_with_chi0()
+             && libbse::PARAM.inp.chi0_coulomb_metric == "full")
+            || libbse::PARAM.inp.bse_2d_full_v_for_w);
     reader_options.read_band_data = options.read_band_data;
     const auto dataset = libbse::read_calculation_files(comm, calculation_options);
     if (velocity_on_fine_grid)
@@ -214,6 +215,35 @@ libbse::TensorMap<libbse::Complex> build_bare_coulomb(
         dataset.vq_cut.clear();
     }
     return coulomb_real_space_output;
+}
+
+libbse::TensorMap<libbse::Complex> build_bare_full_coulomb(
+    librpa_int::Dataset &dataset)
+{
+    auto real_space = librpa_int::FT_Vq(dataset.comm_h, dataset.basis_aux,
+                                        dataset.symmetry_context, dataset.vq,
+                                        dataset.pbc, true, false);
+    dataset.vq.clear();
+
+    libbse::TensorMap<libbse::Complex> result;
+    for (const auto &[iat, atom_blocks] : real_space)
+    {
+        for (const auto &[jat, r_blocks] : atom_blocks)
+        {
+            for (const auto &[r, matrix_ptr] : r_blocks)
+            {
+                RI::Tensor<libbse::Complex> tensor(
+                    {static_cast<std::size_t>(matrix_ptr->nr),
+                     static_cast<std::size_t>(matrix_ptr->nc)});
+                for (int i = 0; i != matrix_ptr->nr; ++i)
+                    for (int j = 0; j != matrix_ptr->nc; ++j)
+                        tensor(i, j) = (*matrix_ptr)(i, j);
+                result[static_cast<int>(iat)]
+                      [{static_cast<int>(jat), {r.x, r.y, r.z}}] = std::move(tensor);
+            }
+        }
+    }
+    return result;
 }
 
 libbse::TensorMap<libbse::Complex> transform_screened_q_to_r(

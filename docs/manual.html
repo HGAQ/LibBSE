@@ -80,6 +80,16 @@
   <a href="#chi0_nstates">chi0_nstates</a>
   <a href="#out_screening_matrices">out_screening_matrices</a>
   <a href="#bse_w_boundary_average">bse_w_boundary_average</a>
+  <b>Long-range separation</b>
+  <a href="#bse_2d_lr_correction">bse_2d_lr_correction</a>
+  <a href="#bse_2d_lr_mode">bse_2d_lr_mode</a>
+  <a href="#bse_2d_alpha_bohr">bse_2d_alpha_bohr</a>
+  <a href="#bse_2d_alpha_tensor">bse_2d_alpha_xx_bohr</a>
+  <a href="#bse_2d_head_scale">bse_2d_head_scale</a>
+  <a href="#bse_2d_full_v_for_w">bse_2d_full_v_for_w</a>
+  <a href="#bse_3d_lr_correction">bse_3d_lr_correction</a>
+  <a href="#bse_3d_eps_inf">bse_3d_eps_inf</a>
+  <a href="#librpa_2d_coulomb_head">librpa_2d_coulomb_head.txt</a>
   <b>Transition space</b>
   <a href="#nocc">nocc</a>
   <a href="#nvirt">nvirt</a>
@@ -266,6 +276,76 @@ M^{\mu}_{nm}(\mathbf{k},\mathbf{q}) = \langle \psi_{n\mathbf{k}} | P_{\mu}(\math
 <div class="opt" id="bse_w_boundary_average"><h3><a href="#bse_w_boundary_average">bse_w_boundary_average</a></h3>
 <p class="meta"><b>boolean</b> · default <code>false</code> · static screening only</p>
 <p>On an even k-grid the zone-boundary point \(\mathbf{q} = \pm\tfrac12\mathbf{b}\) is its own image. When \(W\) is interpolated from the coarse to a fine grid, this option averages the two symmetric images at the boundary instead of taking one of them. It is an experimental setting studied for the interpolated runs and is rejected together with <a href="#bse_plasma_energy_ev"><code>bse_plasma_energy_ev</code></a> &gt; 0.</p>
+</div>
+
+<h2>Long-range separation</h2>
+<p>For a coarse-to-fine interpolation of a screened interaction, the singularity of \(W\) near \(\mathbf{q}=0\) is known analytically while the short-range part is smooth. These options split off the analytic long-range monopole on the coarse grid, interpolate only the smooth remainder, and add the analytic part back on the fine grid. Both corrections are static: each requires the lowest-frequency screening and is rejected together with <a href="#bse_plasma_energy_ev"><code>bse_plasma_energy_ev</code></a> &gt; 0. The 2D and 3D corrections are mutually exclusive. The default is off.</p>
+
+<div class="note">The 3D and 2D corrections use different long-range kernels and different coarse-grid bookkeeping. In 3D the same damped kernel is subtracted at coarse \(\mathbf{q}\neq0\) and added at the same fine \(\mathbf{q}\), so \(W\) is unchanged at every nonzero coarse q-point. In 2D the default path has no untruncated Coulomb matrix: it replaces the coarse monopole projection by the Keldysh model, so the result depends on the chosen \(\alpha\) and is not add–sub cancelling at coarse \(\mathbf{q}\neq0\). Use <a href="#bse_2d_full_v_for_w"><code>bse_2d_full_v_for_w true</code></a> when the producer built \(W_c\) with the full Coulomb metric; only then is \(W\) preserved at coarse \(\mathbf{q}\neq0\).</div>
+
+<p>The coarse q-grid of both corrections is the BvK period of the loaded \(W(\mathbf{R})\) tensors, which need not equal the SCF k-grid: with <code>screened_format none</code> it is <a href="#w_coarse_grid"><code>w_coarse_grid</code></a>. In the default 2D path the layer-monopole projection averages atom phases over tied Wigner–Seitz images and divides by \(\sum_{ij}|u_i|^2|u_j|^2|\langle e^{-i\mathbf q\cdot(\mathbf r_i-\mathbf r_j)}\rangle|^2\), so zone-boundary q-points keep the same monopole normalization as interior points.</p>
+
+<div class="opt" id="bse_2d_lr_correction"><h3><a href="#bse_2d_lr_correction">bse_2d_lr_correction</a></h3>
+<p class="meta"><b>boolean</b> · default <code>false</code> · static screened channels only</p>
+<p>Turns on the 2D long-range/short-range separation of \(W\). For a monolayer the long-range layer-resolved screened Coulomb reduces to the Keldysh–Rytova form</p>
+\[
+W_{\mathrm{LR}}(\mathbf{q})=\frac{2\pi s^2}{q\,\bigl[1+\alpha(\hat{\mathbf{q}})\,q\bigr]},
+\qquad
+\alpha(\hat{\mathbf{q}})=\hat{\mathbf{q}}^{\mathsf T}\,\mathbf{a}\,\hat{\mathbf{q}},
+\]
+<p>where \(s\) is <a href="#bse_2d_head_scale"><code>bse_2d_head_scale</code></a> (the strict sheet-to-raw scale from the producer), \(q\) is the in-plane wavevector, and \(\mathbf{a}\) is the 2D screening-length/polarizability tensor in Bohr. For multiple layers the code solves the small layer-monopole linear system with interlayer factors \(e^{-q|z_l-z_{l'}|}\). The monopole subspace is layer-resolved: atoms separated by more than 4.2 Bohr along \(z\) form separate layers, and each layer contributes one monopole basis vector. For a monolayer this is the usual rank-1 head correction. The fine-grid \(\mathbf{q}=0\) coefficient is the Voronoi \(\Gamma\)-cell average of \(W_{\mathrm{LR}}\); finite fine-grid q-points use the direction-dependent \(\alpha(\hat{\mathbf{q}})\).</p>
+<p>This option requires either <a href="#bse_2d_alpha_bohr"><code>bse_2d_alpha_bohr</code></a> or the anisotropic tensor <a href="#bse_2d_alpha_tensor"><code>bse_2d_alpha_xx_bohr/yy/xy</code></a>, and a positive <a href="#bse_2d_head_scale"><code>bse_2d_head_scale</code></a> or the sidecar file described <a href="#librpa_2d_coulomb_head">below</a>. Missing or invalid values fail while parsing <code>libbse.in</code>, before any data files are read.</p>
+</div>
+
+<div class="opt" id="bse_2d_lr_mode"><h3><a href="#bse_2d_lr_mode">bse_2d_lr_mode</a></h3>
+<p class="meta"><b>string</b> · default <code>full</code> · values <code>full</code>, <code>gamma_only</code></p>
+<p><code>full</code> subtracts/adds the Keldysh monopole at every coarse and fine q-point, including the direction dependence of the in-plane \(\alpha\) tensor. <code>gamma_only</code> modifies only the \(\Gamma\)-cell monopole average and leaves all finite-q points untouched. Unknown strings are rejected.</p>
+</div>
+
+<div class="opt" id="bse_2d_alpha_bohr"><h3><a href="#bse_2d_alpha_bohr">bse_2d_alpha_bohr</a></h3>
+<p class="meta"><b>real, Bohr</b> · default <code>0</code> · required and positive for 2D LR unless the tensor is given</p>
+<p>Isotropic 2D screening length \(\alpha\) in the Keldysh–Rytova denominator \(1+\alpha q\), in Bohr. It is normally taken from the same 2D GW \(\Gamma\)-point dielectric head used to produce the screening, not fitted to the BSE result. In the strict-2D head convention \(a=2\pi\alpha_{2\mathrm D}\), where \(\alpha_{2\mathrm D}\) is the sheet polarizability; the AITP MoS₂ tests use \(\alpha\approx85.5\ \mathrm{Bohr}\). For an anisotropic sheet use the tensor options instead. Setting both the isotropic value and any tensor component is an error, as are non-finite or non-positive values.</p>
+</div>
+
+<div class="opt" id="bse_2d_alpha_tensor"><h3><a href="#bse_2d_alpha_xx_bohr">bse_2d_alpha_xx_bohr</a>, <a href="#bse_2d_alpha_tensor">bse_2d_alpha_yy_bohr</a>, <a href="#bse_2d_alpha_tensor">bse_2d_alpha_xy_bohr</a></h3>
+<p class="meta"><b>real, Bohr</b> · defaults <code>0</code> · alternative to <code>bse_2d_alpha_bohr</code></p>
+<p>Anisotropic in-plane polarizability tensor \(\boldsymbol{\varepsilon}_{2\mathrm D}-I\) in Cartesian \((x,y)\) axes. The tensor must have positive diagonal entries and positive determinant \(\alpha_{xx}\alpha_{yy}-\alpha_{xy}^2&gt;0\). It cannot be mixed with <code>bse_2d_alpha_bohr</code>.</p>
+</div>
+
+<div class="opt" id="bse_2d_head_scale"><h3><a href="#bse_2d_head_scale">bse_2d_head_scale</a></h3>
+<p class="meta"><b>real</b> · default <code>0</code> · values finite, ≥ 0; <code>0</code> reads the sidecar</p>
+<p>Scale between the strict-2D sheet head and the raw Coulomb head used by LibBSE. A positive value is used directly. <code>0</code> makes the parser read <code>strict_2d_sheet_to_raw_scale</code> from <code>input_dir/librpa_2d_coulomb_head.txt</code> and reject a missing, non-numeric, non-finite or non-positive entry immediately while parsing <code>libbse.in</code>. Non-finite or negative values are rejected.</p>
+</div>
+
+<div class="opt" id="librpa_2d_coulomb_head"><h3><a href="#librpa_2d_coulomb_head">librpa_2d_coulomb_head.txt</a> (input sidecar)</h3>
+<p class="meta"><b>file in <code>input_dir</code></b></p>
+<p>Written by the strict-2D LibRPA/ABACUS Coulomb producer next to the dataset. The line read by LibBSE is</p>
+<pre>strict_2d_sheet_to_raw_scale = 15.730463</pre>
+<p>Other lines and comments are ignored. The scale must be a finite positive number. LibBSE never writes this file; use <code>bse_2d_head_scale</code> to override it.</p>
+</div>
+
+<div class="opt" id="bse_2d_full_v_for_w"><h3><a href="#bse_2d_full_v_for_w">bse_2d_full_v_for_w</a></h3>
+<p class="meta"><b>boolean</b> · default <code>false</code> · requires <code>bse_2d_lr_correction</code> and <code>screened_format librpa_wc</code></p>
+<p>By default a <code>librpa_wc</code> run adds the truncated Coulomb \(V_{\mathrm{cut}}\) to \(W_c\), so the 2D correction replaces the whole coarse monopole projection by the Keldysh model. Setting this key explicitly requests the untruncated 2D Ewald Coulomb (<code>coulomb_mat*</code> in <code>input_dir</code>) and builds \(W=V_{\mathrm{full}}+W_c\). With that full Coulomb the code subtracts the modeled \(W_{\mathrm{LR}}\) at nonzero coarse q-points and adds the same model on the fine grid, preserving \(W\) at coarse \(\mathbf{q}\neq0\).</p>
+<div class="warn">This is only valid when \(W_c\) was generated by LibRPA with the full-Coulomb metric (<code>use_fullcoul_wc = t</code>, as required by strict-2D GW). If \(W_c\) was built with \(V_{\mathrm{cut}}\), adding \(V_{\mathrm{full}}\) introduces a spurious \(V_{\mathrm{full}}-V_{\mathrm{cut}}\) and is not a consistent screened interaction. The parser requires an active singlet/triplet screened channel; the run errors if the untruncated Coulomb files are absent.</div>
+</div>
+
+<div class="opt" id="bse_3d_lr_correction"><h3><a href="#bse_3d_lr_correction">bse_3d_lr_correction</a></h3>
+<p class="meta"><b>boolean</b> · default <code>false</code> · static screened channels only</p>
+<p>Turns on the 3D analytic long-range separation. The long-range monopole is modeled by a single Ewald Gaussian-damped kernel</p>
+\[
+W_{\mathrm{LR}}^{(\gamma)}(\mathbf{q})=\frac{A_{\mathrm{LR}}}{q^2}e^{-\gamma q^2},
+\qquad
+A_{\mathrm{LR}}=\frac{A_V}{\varepsilon_\infty}=\frac{4\pi |s|^2}{\Omega\,\varepsilon_\infty},
+\]
+<p>where \(\Omega\) is the cell volume and \(|s|^2\) is the monopole strength. The damping exponent \(\gamma\) is matched at the first nonzero coarse shell \(q_1\) so that the model reproduces the truncated bare monopole there: \((A_V/q_1^2)e^{-\gamma q_1^2}=\langle w_V^{\mathrm{cut}}(q_1)\rangle\). At \(\mathbf{q}=0\) the coarse subtraction is \(w_V^{\mathrm{cut}}(0)/\varepsilon_\infty\); at every nonzero coarse \(\mathbf{q}\) the code subtracts \(W_{\mathrm{LR}}^{(\gamma)}(\mathbf{q})\), and on the fine mesh it adds the same value (with the Voronoi \(\Gamma\)-cell average at \(\mathbf{q}=0\)). Thus the correction leaves \(W\) exactly unchanged at coarse \(\mathbf{q}\neq0\) while fixing the \(\mathbf{q}\to0\) interpolation between grids. Zone-boundary Wigner–Seitz folding ties are averaged symmetrically over all shortest images so \(\mathrm{fold}(-\mathbf{q})=-\mathrm{fold}(\mathbf{q})\).</p>
+<p>\(A_V\) is taken from the untruncated Coulomb \(\langle q^2 V(q)\rangle\) when LibBSE reads an untruncated Coulomb matrix (<code>coulomb_mat*</code>/dataset <code>vq</code>). For <code>librpa_wc</code> and <code>fhi_aims_w</code> inputs that do not load untruncated Coulomb, the code falls back to \(A_V=w_V^{\mathrm{cut}}(0)/\langle 1/q^2\rangle_{\Gamma_c}\); the log prints <code>W_bare_source</code> and <code>A_V</code> so you can see which path was used. The \(\Gamma\)-cell averages use the reciprocal-cell shape, including non-cubic meshes such as fcc \(12\times12\times6\) and hexagonal \(12\times6\times4\).</p>
+<div class="note">The derivation assumes the head coefficient and \(\varepsilon_\infty\) represent the continuum monopole; check the logged derived \(\varepsilon_\infty\) and whether <code>A_V</code> came from untruncated <code>vq</code> or the fallback. The result is sensitive to the head dielectric constant, especially in small-gap or ionic solids.</div>
+</div>
+
+<div class="opt" id="bse_3d_eps_inf"><h3><a href="#bse_3d_eps_inf">bse_3d_eps_inf</a></h3>
+<p class="meta"><b>real</b> · default <code>0</code> · values finite, ≥ 0; <code>0</code> derives it from data</p>
+<p>Overrides the 3D head dielectric constant \(\varepsilon_\infty\). The default <code>0</code> derives it from the truncation-matched head ratio of the coarse \(W\) and bare Coulomb heads. Non-finite or negative values are rejected.</p>
 </div>
 
 <h2>Transition space</h2>

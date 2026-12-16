@@ -212,18 +212,45 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
             visit_memory(v, entry.second.Ds_ab, "LibRI." + entry.first);
     });
     // Correct W(q) after its Fourier transform and before the RI contraction.
-    if (options_.bse_w_boundary_average)
+    if (options_.bse_w_boundary_average || options_.bse_2d_lr_correction
+        || options_.bse_3d_lr_correction)
         lr_.lrik.screened_q_correction = WBoundaryCorrection{this};
     build_exact_q_map();
 }
 
 // Add [averaged phase - original phase] * W_ij(R) for boundary cells.
 // Use fractional q coordinates and the coarse BvK period.
+void MolecularLri::prepare_2d_lr(
+    const TensorMap<Complex> &bare_coulomb,
+    TensorMap<Complex> &screened_interaction,
+    bool used_full_v_for_w)
+{
+    if (!options_.bse_2d_lr_correction) return;
+    lr_2d_.initialize_and_subtract_coarse(
+        dataset_, options_, bare_coulomb, screened_interaction, fine_qmesh_,
+        used_full_v_for_w, screened_period_);
+}
+
+void MolecularLri::prepare_3d_lr(
+    const TensorMap<Complex> &bare_coulomb,
+    TensorMap<Complex> &screened_interaction)
+{
+    if (!options_.bse_3d_lr_correction) return;
+    lr_3d_.initialize_and_subtract_coarse(
+        dataset_, options_, bare_coulomb, screened_interaction, fine_qmesh_, screened_period_);
+}
+
 void MolecularLri::apply_w_boundary_correction(
     int w_boundary_iatom, int w_boundary_jatom,
     const KPoint &w_boundary_qfrac,
     RI::Tensor<Complex> &w_boundary_pair) const
 {
+    if (lr_2d_.active)
+        lr_2d_.add_fine_lr_to_w_pair(
+            w_boundary_iatom, w_boundary_jatom, w_boundary_qfrac, w_boundary_pair);
+    if (lr_3d_.active)
+        lr_3d_.add_fine_lr_to_w_pair(
+            w_boundary_iatom, w_boundary_jatom, w_boundary_qfrac, w_boundary_pair);
     if (!options_.bse_w_boundary_average) return;
 
     // Cache layout: iatom -> {(jatom, R) -> W_ij(R)}.
@@ -318,6 +345,7 @@ void MolecularLri::build_exact_q_map()
     // digits. Canonical fine-mesh keys let them share one Fourier transform;
     // they do not round transfers to the coarser screening mesh.
     const auto qmesh_shape=infer_uniform_qmesh(lr_.kindex_map);
+    fine_qmesh_ = qmesh_shape;
     for (const int k1 : lr_.k1_indices)
     {
         for (const int k2 : lr_.k2_indices)
@@ -1319,6 +1347,9 @@ void MolecularLri::add_screened_b(std::vector<Complex> &matrix,
 
 void MolecularLri::replace_screened(TensorMap<Complex> &screened)
 {
+    if (options_.bse_2d_lr_correction || options_.bse_3d_lr_correction)
+        throw std::runtime_error(
+            "dynamical replace_screened cannot be combined with long-range W subtraction/addition");
     lr_.free_Ws();
     const std::set<int> rows(lr_.list_I.begin(), lr_.list_I.end());
     const std::set<int> cols(lr_.list_J.begin(), lr_.list_J.end());

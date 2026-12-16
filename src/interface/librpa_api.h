@@ -28,6 +28,9 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
 libbse::TensorMap<libbse::Complex> build_bare_coulomb(
     librpa_int::Dataset &dataset);
 
+libbse::TensorMap<libbse::Complex> build_bare_full_coulomb(
+    librpa_int::Dataset &dataset);
+
 // Local atom-pair blocks keyed by Cartesian q in LibRPA's reciprocal units.
 using ScreenedQBlocks = librpa_int::atom_mapping<
     std::map<librpa_int::Vector3_Order<double>, librpa_int::Matz>>::pair_t_old;

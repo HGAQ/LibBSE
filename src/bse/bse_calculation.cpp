@@ -453,6 +453,7 @@ void run_bse(const InputParameters &options,
     if (rank == 0 && options.requires_screened())
         std::cout << "Reading screened interaction, format as " << options.screened_format << "...\n";
     TensorMap<Complex> screened;
+    bool used_full_v_for_w = false;
     auto screened_memory = watch_memory("screened", screened);
     // BvK period of W(R). Only the built-in chi0 path can use a W grid coarser
     // than the SCF k grid; every file reader returns W on the SCF BvK cell.
@@ -491,9 +492,25 @@ void run_bse(const InputParameters &options,
         }
         else
         {
-            screened = read_screened_interaction(
-                options, bare, dataset->pbc.Rlist.size(),
-                molecular.local_i_atoms(), molecular.local_j_atoms());
+            if (options.bse_2d_full_v_for_w)
+            {
+                if (dataset->vq.empty())
+                    throw std::runtime_error(
+                        "bse_2d_full_v_for_w requires untruncated coulomb_mat* files in input_dir");
+                if (rank == 0)
+                    std::cout << "Transforming full 2D Ewald Coulomb (vq_full) from q to R for W = V_full + Wc...\n";
+                TensorMap<Complex> bare_full = LibRPA_API::build_bare_full_coulomb(*dataset);
+                screened = read_screened_interaction(
+                    options, bare_full, dataset->pbc.Rlist.size(),
+                    molecular.local_i_atoms(), molecular.local_j_atoms());
+                used_full_v_for_w = true;
+            }
+            else
+            {
+                screened = read_screened_interaction(
+                    options, bare, dataset->pbc.Rlist.size(),
+                    molecular.local_i_atoms(), molecular.local_j_atoms());
+            }
         }
     }
 
@@ -526,6 +543,18 @@ void run_bse(const InputParameters &options,
         }
     }
     molecular.set_screened_period(screened_period);
+    if (options.bse_2d_lr_correction && options.requires_screened())
+    {
+        ScopedTimer timer(global::profiler, "prepare_2d_lr",
+                          "Prepare 2D long-range screened Coulomb separation", dataset->comm_h.comm);
+        molecular.prepare_2d_lr(bare, screened, used_full_v_for_w);
+    }
+    if (options.bse_3d_lr_correction && options.requires_screened())
+    {
+        ScopedTimer timer(global::profiler, "prepare_3d_lr",
+                          "Prepare 3D long-range screened Coulomb separation", dataset->comm_h.comm);
+        molecular.prepare_3d_lr(bare, screened);
+    }
 
     //5. Initialize the LibRI BSE contractions and construct the Hartree and screened contributions.
     if (rank == 0)

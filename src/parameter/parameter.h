@@ -55,6 +55,27 @@ struct InputParameters
     // Number of lowest KS states summed in chi0; -1 uses every state in the files.
     int chi0_nstates = -1;
     bool bse_w_boundary_average = false; // symmetric even-grid endpoint images for W
+    bool bse_2d_lr_correction = false;
+    std::string bse_2d_lr_mode = "full"; // full | gamma_only
+    // Required when 2D LR correction is on: the 2D polarizability alpha
+    // (Bohr) is either isotropic or the positive-definite in-plane tensor.
+    double bse_2d_alpha_bohr = 0.0;
+    double bse_2d_alpha_xx_bohr = 0.0;
+    double bse_2d_alpha_yy_bohr = 0.0;
+    double bse_2d_alpha_xy_bohr = 0.0;
+    // Positive head scale; 0 reads strict_2d_sheet_to_raw_scale from
+    // input_dir/librpa_2d_coulomb_head.txt.
+    double bse_2d_head_scale = 0.0;
+    // Explicitly request the untruncated 2D Ewald Coulomb (coulomb_mat*) to
+    // build W = V_full + Wc. Only valid for librpa_wc inputs whose Wc was
+    // generated with the full-Coulomb metric (use_fullcoul_wc = t).
+    bool bse_2d_full_v_for_w = false;
+    // 3D long-range separation of the screened interaction: subtract the
+    // monopole W_LR = (A_LR/q^2) exp(-alpha q^2) on the coarse mesh and add
+    // it back on the fine mesh (see src/bse/lr_3d.h). bse_3d_eps_inf > 0
+    // overrides the head dielectric constant derived from the data.
+    bool bse_3d_lr_correction = false;
+    double bse_3d_eps_inf = 0.0;
     bool out_screening_matrices = false;
     // Positive plasma energy enables a one-shot effective kernel. Eb is computed
     // from the lowest STATIC excitation and the minimum direct QP transition.
