@@ -49,16 +49,19 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
 
     libbse::CalculationReadOptions calculation_options;
     calculation_options.read_scf_optics = read_scf_optics;
+    // The built-in chi0 sums over the SCF-grid KS states.
+    calculation_options.read_scf_eigenvectors = options.read_ri && bse_input.builds_chi0()
+        && bse_input.requires_screened();
     librpa::FileReaderOptions &reader_options = calculation_options.librpa_files;
     reader_options.input_dir = reader_input;
     reader_options.cs_threshold = libbse::PARAM.constants.cs_threshold;
     reader_options.coulomb_threshold = libbse::PARAM.constants.coulomb_threshold;
     reader_options.read_ri = options.read_ri;
     reader_options.distribute_lri = options.read_ri
-        && libbse::PARAM.inp.screened_format.find("chi0") != std::string::npos
+        && libbse::PARAM.inp.screens_with_chi0()
         && libbse::PARAM.inp.chi0_headwing;
     reader_options.read_full_coulomb = options.read_ri
-        && ((libbse::PARAM.inp.screened_format.find("chi0") != std::string::npos
+        && ((libbse::PARAM.inp.screens_with_chi0()
              && libbse::PARAM.inp.chi0_coulomb_metric == "full")
             || libbse::PARAM.inp.bse_2d_full_v_for_w);
     reader_options.read_band_data = options.read_band_data;
@@ -206,7 +209,7 @@ libbse::TensorMap<libbse::Complex> build_bare_coulomb(
     // Chi0 screening still needs V(q) after constructing the Hartree kernel.
     // Keep both the checkpoint and clear inside this condition: without braces
     // clear() also runs for chi0 input and destroys Coulomb data needed for W.
-    if (libbse::PARAM.inp.screened_format.find("chi0") == std::string::npos)
+    if (!libbse::PARAM.inp.screens_with_chi0())
     {
         libbse::MemoryTracker::instance().checkpoint();
         dataset.vq_cut.clear();

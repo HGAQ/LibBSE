@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <filesystem>
 #include <iosfwd>
 #include <string>
@@ -42,6 +43,17 @@ struct InputParameters
     // elpa (two-stage, OpenMP) or scalapack (LibRPA pzheev/pdsyev, former path).
     std::string chi0_coulomb_eigensolver = "elpa";
     bool chi0_headwing = true;
+    // screened_format none: no screening files; chi0 is built inside LibBSE from the SCF-grid
+    // KS states and RI coefficients. Both coarse grids must divide the SCF k grid;
+    // 0 0 0 selects the SCF grid for chi0 and the chi0 grid for W. When they differ,
+    // chi0 is interpolated (multilinear in q, atom-centred phases) to the W grid
+    // before screening.
+    std::array<int, 3> chi0_coarse_grid{0, 0, 0};
+    std::array<int, 3> w_coarse_grid{0, 0, 0};
+    // Imaginary frequency of the built chi0 in Hartree; 0 is the static BSE screening.
+    double chi0_frequency_ha = 0.0;
+    // Number of lowest KS states summed in chi0; -1 uses every state in the files.
+    int chi0_nstates = -1;
     bool bse_w_boundary_average = false; // symmetric even-grid endpoint images for W
     bool bse_2d_lr_correction = false;
     std::string bse_2d_lr_mode = "full"; // full | gamma_only
@@ -113,6 +125,8 @@ struct InputParameters
     bool requires_screened() const noexcept;
     bool ipa_only() const noexcept;
     bool requires_chi0_headwing() const noexcept;
+    bool builds_chi0() const noexcept;
+    bool screens_with_chi0() const noexcept;
 };
 
 struct InteractionCoefficients

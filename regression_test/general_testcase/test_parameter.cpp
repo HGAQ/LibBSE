@@ -1,5 +1,6 @@
 #include "parameter/parameter.h"
 
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -455,12 +456,69 @@ void test_long_range_invalid_combinations_are_rejected()
             "removed bse_3d_delta_ev key with zero value was accepted");
 }
 
+bool builtin_chi0_input_is_rejected(const std::string &contents)
+{
+    libbse::Parameter parameter;
+    try
+    {
+        parameter.parse("input_dir data\n" + contents, "/tmp");
+    }
+    catch (const std::invalid_argument &)
+    {
+        return true;
+    }
+    return false;
+}
+
+void test_builtin_chi0_options()
+{
+    libbse::Parameter builtin_chi0_parameter;
+    builtin_chi0_parameter.parse(R"(
+input_dir data
+screened_format none
+chi0_coarse_grid 2 2 2
+w_coarse_grid 4, 4, 2
+chi0_frequency_ha 0.0025
+chi0_nstates 40
+)", "/tmp");
+    const libbse::InputParameters &builtin_chi0_input = builtin_chi0_parameter.inp;
+    require(builtin_chi0_input.builds_chi0(), "screened_format none was not recognised");
+    require(builtin_chi0_input.requires_chi0_headwing(),
+            "screened_format none must use the chi0 head/wing by default");
+    require(builtin_chi0_input.chi0_coarse_grid == (std::array<int, 3>{2, 2, 2})
+                && builtin_chi0_input.w_coarse_grid == (std::array<int, 3>{4, 4, 2}),
+            "coarse grids were not parsed");
+    require(builtin_chi0_input.chi0_frequency_ha == 0.0025
+                && builtin_chi0_input.chi0_nstates == 40,
+            "built-in chi0 options were not parsed");
+
+    libbse::Parameter builtin_chi0_default_parameter;
+    builtin_chi0_default_parameter.parse("input_dir data\nscreened_format none\n", "/tmp");
+    require(builtin_chi0_default_parameter.inp.chi0_coarse_grid == (std::array<int, 3>{0, 0, 0})
+                && builtin_chi0_default_parameter.inp.chi0_frequency_ha == 0.0,
+            "built-in chi0 defaults changed");
+
+    require(builtin_chi0_input_is_rejected("chi0_coarse_grid 2 2 2\n"),
+            "coarse grid without screened_format none was not rejected");
+    require(builtin_chi0_input_is_rejected("screened_format none\nw_coarse_grid 2 2\n"),
+            "incomplete grid was not rejected");
+    require(builtin_chi0_input_is_rejected("screened_format none\nchi0_coarse_grid 2 0 2\n"),
+            "zero grid dimension was not rejected");
+    require(builtin_chi0_input_is_rejected("screened_format none\nchi0_energy_source ks\n"),
+            "removed chi0_energy_source key was not rejected");
+    require(builtin_chi0_input_is_rejected("screened_format libbse_chi0\n"),
+            "old libbse_chi0 format name was not rejected");
+    require(builtin_chi0_input_is_rejected("screened_format none\nchi0_frequency_ha -1\n"),
+            "negative chi0 frequency was not rejected");
+}
+
 } // namespace
 
 int main()
 {
     try
     {
+        test_builtin_chi0_options();
         test_whitespace_separated_parameters();
         test_librpa_style_assignments_and_last_value_wins();
         test_out_bse_ab_and_hermitian_default();

@@ -371,7 +371,8 @@ struct LongRange2DState
         const TensorMap<Complex> &bare_r,
         TensorMap<Complex> &screened_r,
         const std::array<int, 3> &fine_qmesh,
-        bool used_full_v_for_w = false)
+        bool used_full_v_for_w,
+        const std::array<int, 3> &coarse_qmesh)
     {
         if (!options.bse_2d_lr_correction)
         {
@@ -588,9 +589,13 @@ struct LongRange2DState
                 std::sqrt(std::max(0.0, layer_v0_eig[static_cast<std::size_t>(l)]) / eig_sum);
 
         // 3. Build coarse q-grid and project W_coarse(q_c) onto the N_L x N_L layer-monopole basis.
-        const int nc1 = dataset.pbc.period_array[0];
-        const int nc2 = dataset.pbc.period_array[1];
-        const int nc3 = dataset.pbc.period_array[2];
+        //    The coarse grid is the BvK period of W(R), which can be coarser than
+        //    the SCF k grid when W was built by the built-in chi0 path.
+        if (coarse_qmesh[0] <= 0 || coarse_qmesh[1] <= 0 || coarse_qmesh[2] <= 0)
+            throw std::runtime_error("bse_2d_lr_correction: coarse q mesh must be positive");
+        const int nc1 = coarse_qmesh[0];
+        const int nc2 = coarse_qmesh[1];
+        const int nc3 = coarse_qmesh[2];
         const int nc_tot = nc1 * nc2 * nc3;
 
         std::vector<int> w_owners(static_cast<std::size_t>(natoms * natoms), 0);
@@ -633,6 +638,34 @@ struct LongRange2DState
         std::vector<CoarseQInfo> qlist;
         qlist.reserve(static_cast<std::size_t>(nc_tot));
         std::vector<double> w_coarse_all(static_cast<std::size_t>(nc_tot * nl2), 0.0);
+        std::vector<double> projection_norm_all(static_cast<std::size_t>(nc_tot * nl2), 0.0);
+
+        // Tie-averaged atom phases shrink the projected monopole amplitude at
+        // zone-boundary q-points.  The weight |u_i|^2 |u_j|^2 |<phase_ij>|^2
+        // is the fraction of each atom-pair projector retained by the average;
+        // dividing the projection by its sum restores the normalization.
+        struct AtomPairPhase
+        {
+            int li, lj;
+            double dx, dy;
+            double weight;
+        };
+        std::vector<double> atom_u_weight(static_cast<std::size_t>(natoms), 0.0);
+        for (int iat = 0; iat < natoms; ++iat)
+        {
+            for (double v : u_layer_atom[static_cast<std::size_t>(iat)])
+                atom_u_weight[static_cast<std::size_t>(iat)] += v * v;
+        }
+        std::vector<AtomPairPhase> atom_pair_phases;
+        atom_pair_phases.reserve(static_cast<std::size_t>(natoms * natoms));
+        for (int iat = 0; iat < natoms; ++iat)
+            for (int jat = 0; jat < natoms; ++jat)
+                atom_pair_phases.push_back({
+                    atom_layer[static_cast<std::size_t>(iat)],
+                    atom_layer[static_cast<std::size_t>(jat)],
+                    atom_xy[static_cast<std::size_t>(iat)][0] - atom_xy[static_cast<std::size_t>(jat)][0],
+                    atom_xy[static_cast<std::size_t>(iat)][1] - atom_xy[static_cast<std::size_t>(jat)][1],
+                    atom_u_weight[static_cast<std::size_t>(iat)] * atom_u_weight[static_cast<std::size_t>(jat)]});
 
         int iq = 0;
         for (int i1 = 0; i1 < nc1; ++i1)
@@ -666,6 +699,21 @@ struct LongRange2DState
                     for (int k = 0; k < nl2; ++k)
                         w_coarse_all[static_cast<std::size_t>(iq * nl2 + k)] = acc[static_cast<std::size_t>(k)].real();
 
+                    std::vector<double> projection_norm(static_cast<std::size_t>(nl2), 0.0);
+                    for (const auto &pair : atom_pair_phases)
+                    {
+                        Complex phase_sum{0.0, 0.0};
+                        for (const auto &qimg : qimages)
+                            phase_sum += std::polar(1.0, -(qimg[0] * pair.dx + qimg[1] * pair.dy));
+                        phase_sum /= static_cast<double>(qimages.size());
+                        projection_norm[static_cast<std::size_t>(pair.li * n_layers + pair.lj)] +=
+                            pair.weight * (phase_sum.real() * phase_sum.real()
+                                           + phase_sum.imag() * phase_sum.imag());
+                    }
+                    for (int k = 0; k < nl2; ++k)
+                        projection_norm_all[static_cast<std::size_t>(iq * nl2 + k)] =
+                            projection_norm[static_cast<std::size_t>(k)];
+
                     qlist.push_back({qf0, qf1, qf2, qws[0], qws[1], qabs, qimages,
                                      std::vector<double>(static_cast<std::size_t>(nl2), 0.0),
                                      std::vector<double>(static_cast<std::size_t>(nl2), 0.0),
@@ -682,7 +730,13 @@ struct LongRange2DState
         {
             auto &qi = qlist[static_cast<std::size_t>(k)];
             for (int m = 0; m < nl2; ++m)
-                qi.w_coarse[static_cast<std::size_t>(m)] = w_coarse_all[static_cast<std::size_t>(k * nl2 + m)];
+            {
+                const double norm = projection_norm_all[static_cast<std::size_t>(k * nl2 + m)];
+                qi.w_coarse[static_cast<std::size_t>(m)] =
+                    norm > 1.0e-14
+                        ? w_coarse_all[static_cast<std::size_t>(k * nl2 + m)] / norm
+                        : w_coarse_all[static_cast<std::size_t>(k * nl2 + m)];
+            }
             if (qi.qabs > 1.0e-10)
             {
                 q_min_nz = std::min(q_min_nz, qi.qabs);

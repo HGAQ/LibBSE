@@ -216,7 +216,8 @@ struct LongRange3DState
         const InputParameters &options,
         const TensorMap<Complex> &bare_r,
         TensorMap<Complex> &screened_r,
-        const std::array<int, 3> &fine_qmesh)
+        const std::array<int, 3> &fine_qmesh,
+        const std::array<int, 3> &coarse_qmesh)
     {
         if (!options.bse_3d_lr_correction)
         {
@@ -338,9 +339,13 @@ struct LongRange3DState
         }
 
         // 4. Project W_cut(q_c) and V_cut(q_c) onto u0 over the coarse mesh.
-        const int nc1 = dataset.pbc.period_array[0];
-        const int nc2 = dataset.pbc.period_array[1];
-        const int nc3 = dataset.pbc.period_array[2];
+        //    The W projection uses the BvK period of W(R), which can be coarser
+        //    than the SCF k grid when W was built by the built-in chi0 path.
+        if (coarse_qmesh[0] <= 0 || coarse_qmesh[1] <= 0 || coarse_qmesh[2] <= 0)
+            throw std::runtime_error("bse_3d_lr_correction: coarse q mesh must be positive");
+        const int nc1 = coarse_qmesh[0];
+        const int nc2 = coarse_qmesh[1];
+        const int nc3 = coarse_qmesh[2];
         const int nc_tot = nc1 * nc2 * nc3;
 
         std::vector<int> w_owners(static_cast<std::size_t>(natoms * natoms), 0);

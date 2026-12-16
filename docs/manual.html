@@ -74,6 +74,10 @@
   <a href="#chi0_coulomb_metric">chi0_coulomb_metric</a>
   <a href="#chi0_coulomb_eigensolver">chi0_coulomb_eigensolver</a>
   <a href="#chi0_headwing">chi0_headwing</a>
+  <a href="#chi0_coarse_grid">chi0_coarse_grid</a>
+  <a href="#w_coarse_grid">w_coarse_grid</a>
+  <a href="#chi0_frequency_ha">chi0_frequency_ha</a>
+  <a href="#chi0_nstates">chi0_nstates</a>
   <a href="#out_screening_matrices">out_screening_matrices</a>
   <a href="#bse_w_boundary_average">bse_w_boundary_average</a>
   <b>Long-range separation</b>
@@ -199,7 +203,7 @@ A_{vc\mathbf{k},\,v'c'\mathbf{k}'} = \big(\varepsilon^{\mathrm{QP}}_{c\mathbf{k}
 </div>
 
 <div class="opt" id="screened_format"><h3><a href="#screened_format">screened_format</a></h3>
-<p class="meta"><b>string</b> · default <code>librpa_wc</code> · values <code>librpa_wc</code>, <code>fhi_aims_w</code>, <code>fhi_aims_chi0</code>, <code>librpa_chi0</code>, <code>full_w_binary</code></p>
+<p class="meta"><b>string</b> · default <code>librpa_wc</code> · values <code>librpa_wc</code>, <code>fhi_aims_w</code>, <code>fhi_aims_chi0</code>, <code>librpa_chi0</code>, <code>full_w_binary</code>, <code>none</code></p>
 <p>What kind of screening is on disk and, with that, how LibBSE turns it into the \(W\) it needs. The screening data comes in three flavours: the correlation part \(W_c = W - V\), the full \(W\), or the bare polarizability \(\chi_0\). The bare Coulomb interaction must be added exactly once, and this option decides who adds it.</p>
 <table>
   <tr><th>value</th><th>files</th><th>what LibBSE does</th><th>examples</th></tr>
@@ -208,6 +212,7 @@ A_{vc\mathbf{k},\,v'c'\mathbf{k}'} = \big(\varepsilon^{\mathrm{QP}}_{c\mathbf{k}
   <tr><td><code>fhi_aims_chi0</code></td><td><code>periodic_gw_chi0_q_*_rank_*.dat</code> (+ <code>aims_symmetry_all.dat</code> and <code>aims_delta_q_*.dat</code> with <code>periodic_gw_optimize_kgrid_symmetry all</code>)</td><td>reads \(\chi_0(\mathbf{q})\) and rebuilds \(W\) (see <a href="#chi0_coulomb_metric">below</a>)</td><td>04, 05</td></tr>
   <tr><td><code>librpa_chi0</code></td><td><code>chi0_rf.info</code> + <code>Chi0_Mu_*</code>, or <code>chi0_q.info</code></td><td>reads LibRPA \(\chi_0\) and rebuilds \(W\)</td><td>06</td></tr>
   <tr><td><code>full_w_binary</code></td><td>binary full W</td><td>reads a binary \(W\); requires \(\omega = 0\) exactly and all coarse q-points</td><td>—</td></tr>
+  <tr><td><code>none</code></td><td>no screening files; <code>screened_dir</code> is ignored</td><td>builds \(\chi_0(\mathbf{q})\) itself from the KS states and RI coefficients in <code>input_dir</code>, then rebuilds \(W\) like the other χ₀ formats (see <a href="#chi0_coarse_grid">below</a>)</td><td>—</td></tr>
 </table>
 <div class="warn">Frequency index 0 is the <em>lowest imaginary frequency of the GW grid</em>, not \(\omega = 0\). Only the LibRPA <code>output_chi0_static</code> export (example 06) is strictly static. For the others the "static" BSE uses the lowest-frequency screening as an approximation.</div>
 </div>
@@ -233,6 +238,36 @@ W(\mathbf{q}) = \sqrt{V_{\mathrm{cut}}}\;\varepsilon^{-1}(\mathbf{q})\;\sqrt{V_{
 <p>At \(\mathbf{q} \to 0\) the Coulomb interaction diverges. The "head" is that singular channel of \(\varepsilon\) and the "wings" are its couplings to the rest. With this on, LibBSE lets LibRPA replace them by their analytic long-wavelength limit (using the velocity matrix) and averages over the small cell around Γ. Turning it off gives a different, generally worse, result and is only for comparison. It does nothing for \(W\) or \(W_c\) input, where the head and wings are already in the data.</p>
 </div>
 
+<div class="opt" id="chi0_coarse_grid"><h3><a href="#chi0_coarse_grid">chi0_coarse_grid</a></h3>
+<p class="meta"><b>three integers</b> · default <code>0 0 0</code> (the SCF k-grid) · only with <code>screened_format none</code></p>
+<p>With <code>screened_format none</code> LibBSE computes \(\chi_0\) itself, as the periodic BSE of FHI-aims does. No GW or LibRPA screening run is needed. On every q-point of this grid it sums over the SCF k-points and bands:</p>
+\[
+\chi_{0,\mu\nu}(\mathbf{q}, i\omega) = \sum_{\mathbf{k}} \sum_{n,m}
+\frac{f_{n\mathbf{k}} - f_{m\mathbf{k}+\mathbf{q}}}{\varepsilon_{n\mathbf{k}} - \varepsilon_{m\mathbf{k}+\mathbf{q}} + i\omega}\;
+M^{\mu}_{nm}(\mathbf{k},\mathbf{q})\, M^{\nu *}_{nm}(\mathbf{k},\mathbf{q}), \qquad
+M^{\mu}_{nm}(\mathbf{k},\mathbf{q}) = \langle \psi_{n\mathbf{k}} | P_{\mu}(\mathbf{q}) | \psi_{m\mathbf{k}+\mathbf{q}} \rangle .
+\]
+<p>The energies \(\varepsilon\) are always the KS eigenvalues in <code>input_dir</code>. The QP energies from <a href="#qp_data"><code>qp_data</code></a> are only used on the diagonal of the BSE matrix, as for every other format. After this step \(W\) is built exactly as for <code>fhi_aims_chi0</code> and <code>librpa_chi0</code>, so <a href="#chi0_coulomb_metric"><code>chi0_coulomb_metric</code></a> and <a href="#chi0_headwing"><code>chi0_headwing</code></a> apply.</p>
+<p>Each number must divide the SCF k-grid in that direction: with a 4×4×4 SCF grid, 1, 2 and 4 are allowed. A coarser grid is cheaper; the result is then interpolated to the BSE grid like any coarse \(W\).</p>
+<p>Limits: the system must have a gap, the KS states must be given on the complete SCF k-grid, and with <code>chi0_headwing true</code> the SCF-grid <code>velocity_matrix</code> is still needed. Every MPI rank keeps transformed RI coefficients for all k-points; the size is printed at the start.</p>
+</div>
+
+<div class="opt" id="w_coarse_grid"><h3><a href="#w_coarse_grid">w_coarse_grid</a></h3>
+<p class="meta"><b>three integers</b> · default <code>0 0 0</code> (same as <code>chi0_coarse_grid</code>) · only with <code>screened_format none</code></p>
+<p>The q-grid on which \(W\) is built. Each number must divide the SCF k-grid. Leave it equal to <a href="#chi0_coarse_grid"><code>chi0_coarse_grid</code></a>, or make it coarser.</p>
+<p>A \(W\) grid finer than the \(\chi_0\) grid makes LibBSE interpolate \(\chi_0\) between q-points. That is inaccurate: on silicon with a 4×4×4 SCF grid, \(\chi_0\) on 2×2×2 interpolated to a 4×4×4 \(W\) grid moved the lowest exciton by +121 meV, while \(\chi_0\) and \(W\) both on 2×2×2 changed it by 0.2 meV. Use the finer setting only for comparison.</p>
+</div>
+
+<div class="opt" id="chi0_frequency_ha"><h3><a href="#chi0_frequency_ha">chi0_frequency_ha</a></h3>
+<p class="meta"><b>real, Hartree</b> · default <code>0</code> · only with <code>screened_format none</code></p>
+<p>Imaginary frequency \(\omega\) at which \(\chi_0\) is built. The default 0 is the strictly static screening of a standard BSE. A positive value reproduces a run that reads GW screening at its lowest frequency point.</p>
+</div>
+
+<div class="opt" id="chi0_nstates"><h3><a href="#chi0_nstates">chi0_nstates</a></h3>
+<p class="meta"><b>integer</b> · default <code>-1</code> (all states) · only with <code>screened_format none</code></p>
+<p>Number of lowest KS states included in the \(\chi_0\) sum. <code>-1</code> uses every state in <code>input_dir</code>. A smaller number is faster but leaves out high empty states, which weakens the screening; check convergence before using it.</p>
+</div>
+
 <div class="opt" id="out_screening_matrices"><h3><a href="#out_screening_matrices">out_screening_matrices</a></h3>
 <p class="meta"><b>boolean</b> · default <code>false</code> · only for χ₀ input</p>
 <p>Writes <code>screening_q_&lt;i&gt;.bin</code> for every coarse q-point: an int32 dimension, four float64 (fractional q and frequency in Hartree), then \(\sqrt{V_{\mathrm{cut}}}\) and \(\varepsilon^{-1}\) as row-major complex128. It is a debugging aid for the \(\chi_0 \to W\) step. The files are binary; <code>np.fromfile</code>, not <code>np.loadtxt</code>.</p>
@@ -247,6 +282,8 @@ W(\mathbf{q}) = \sqrt{V_{\mathrm{cut}}}\;\varepsilon^{-1}(\mathbf{q})\;\sqrt{V_{
 <p>For a coarse-to-fine interpolation of a screened interaction, the singularity of \(W\) near \(\mathbf{q}=0\) is known analytically while the short-range part is smooth. These options split off the analytic long-range monopole on the coarse grid, interpolate only the smooth remainder, and add the analytic part back on the fine grid. Both corrections are static: each requires the lowest-frequency screening and is rejected together with <a href="#bse_plasma_energy_ev"><code>bse_plasma_energy_ev</code></a> &gt; 0. The 2D and 3D corrections are mutually exclusive. The default is off.</p>
 
 <div class="note">The 3D and 2D corrections use different long-range kernels and different coarse-grid bookkeeping. In 3D the same damped kernel is subtracted at coarse \(\mathbf{q}\neq0\) and added at the same fine \(\mathbf{q}\), so \(W\) is unchanged at every nonzero coarse q-point. In 2D the default path has no untruncated Coulomb matrix: it replaces the coarse monopole projection by the Keldysh model, so the result depends on the chosen \(\alpha\) and is not add–sub cancelling at coarse \(\mathbf{q}\neq0\). Use <a href="#bse_2d_full_v_for_w"><code>bse_2d_full_v_for_w true</code></a> when the producer built \(W_c\) with the full Coulomb metric; only then is \(W\) preserved at coarse \(\mathbf{q}\neq0\).</div>
+
+<p>The coarse q-grid of both corrections is the BvK period of the loaded \(W(\mathbf{R})\) tensors, which need not equal the SCF k-grid: with <code>screened_format none</code> it is <a href="#w_coarse_grid"><code>w_coarse_grid</code></a>. In the default 2D path the layer-monopole projection averages atom phases over tied Wigner–Seitz images and divides by \(\sum_{ij}|u_i|^2|u_j|^2|\langle e^{-i\mathbf q\cdot(\mathbf r_i-\mathbf r_j)}\rangle|^2\), so zone-boundary q-points keep the same monopole normalization as interior points.</p>
 
 <div class="opt" id="bse_2d_lr_correction"><h3><a href="#bse_2d_lr_correction">bse_2d_lr_correction</a></h3>
 <p class="meta"><b>boolean</b> · default <code>false</code> · static screened channels only</p>

@@ -4,6 +4,7 @@
 #include <mpi.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <functional>
@@ -244,6 +245,9 @@ void test_2d_regression_preserves_coarse_w()
 
     auto bare_r = build_r_map(dataset, bare_q);
     auto screened_r = build_r_map(dataset, screened_q);
+    // SCF period differs from the W BvK period (as with screened_format none
+    // and a coarser w_coarse_grid); LR must use the coarse_qmesh argument.
+    dataset.pbc.set_period(4, 4, 1);
 
     libbse::InputParameters options;
     options.input_dir = "/tmp";
@@ -256,7 +260,7 @@ void test_2d_regression_preserves_coarse_w()
     // used_full_v_for_w = true selects the W = V_full + Wc path, where the
     // modeled W_LR is subtracted and added at the same q != 0.
     state.initialize_and_subtract_coarse(
-        dataset, options, bare_r, screened_r, {4, 4, 1}, true);
+        dataset, options, bare_r, screened_r, {4, 4, 1}, true, {2, 2, 1});
     require(state.active, "2D LR state was not activated");
     require(state.n_layers == 1, "2D synthetic monolayer was split into layers");
     require(state.w_lr_fine_gamma_mat[0] > 0.0,
@@ -302,6 +306,9 @@ void test_3d_regression_preserves_coarse_w()
 
     auto bare_r = build_r_map(dataset, bare_q);
     auto screened_r = build_r_map(dataset, screened_q);
+    // SCF period differs from the W BvK period (as with screened_format none
+    // and a coarser w_coarse_grid); LR must use the coarse_qmesh argument.
+    dataset.pbc.set_period(4, 4, 4);
 
     libbse::InputParameters options;
     options.input_dir = "/tmp";
@@ -310,7 +317,7 @@ void test_3d_regression_preserves_coarse_w()
 
     libbse::LongRange3DState state;
     state.initialize_and_subtract_coarse(
-        dataset, options, bare_r, screened_r, {4, 4, 4});
+        dataset, options, bare_r, screened_r, {4, 4, 4}, {2, 2, 2});
     require(state.active, "3D LR state was not activated");
     require(state.a_bare > 0.0 && state.a_lr > 0.0,
             "3D bare/screened long-range head coefficients are non-positive");
@@ -337,6 +344,125 @@ void test_3d_regression_preserves_coarse_w()
             }
 }
 
+
+void test_2d_default_path_two_atom_zone_boundary_normalization()
+{
+    // Two-atom hexagonal cell with atoms at (0,0) and (a1+a2)/3.  A smooth
+    // scalar kernel W(q) is placed on the 6x6 coarse grid with the atom-pair
+    // translation phases.  The monopole projection is pure rank one, so after
+    // subtracting the exact coarse projection the pair-(0,0) block must vanish
+    // both inside the zone and at zone-boundary tie points (M and K').
+    librpa_int::Dataset dataset(MPI_COMM_WORLD);
+    const double a = 10.0;
+    const double sq3 = std::sqrt(3.0);
+    dataset.atoms.types[0] = 1;
+    dataset.atoms.types[1] = 1;
+    dataset.atoms.coords[0] = librpa_int::coord_t(0.0, 0.0, 0.0);
+    dataset.atoms.coords[1] = librpa_int::coord_t(0.5 * a, a * sq3 / 6.0, 0.0);
+    dataset.basis_aux = librpa_int::AtomicBasis(std::vector<std::size_t>{1, 1});
+    dataset.pbc.set_latvec({a, 0.0, 0.0,
+                            0.5 * a, 0.5 * sq3 * a, 0.0,
+                            0.0, 0.0, 20.0});
+    dataset.pbc.set_period(6, 6, 1);
+
+    const std::array<std::array<double, 3>, 2> atom_frac{{
+        {{0.0, 0.0, 0.0}},
+        {{1.0 / 3.0, 1.0 / 3.0, 0.0}},
+    }};
+
+    libbse::TensorMap<Complex> bare_r;
+    const libbse::Cell zero_cell{0, 0, 0};
+    for (int iat = 0; iat < 2; ++iat)
+        for (int jat = 0; jat < 2; ++jat)
+        {
+            RI::Tensor<Complex> tensor({1, 1});
+            tensor(0, 0) = iat == jat ? 2.0 : 1.0;
+            bare_r[iat][{jat, zero_cell}] = tensor;
+        }
+
+    const auto coarse_w = [](double qf0, double qf1)
+    {
+        const double two_pi = 2.0 * std::acos(-1.0);
+        return 1.5 + 0.5 * std::cos(two_pi * qf0)
+                   + 0.25 * std::cos(two_pi * qf1);
+    };
+
+    libbse::TensorMap<Complex> screened_r;
+    const double two_pi = 2.0 * std::acos(-1.0);
+    const int nc = 6;
+    const int n_tot = nc * nc;
+    for (const auto &r : dataset.pbc.Rlist)
+    {
+        const std::array<int, 3> cell{r.x, r.y, r.z};
+        for (int iat = 0; iat < 2; ++iat)
+            for (int jat = 0; jat < 2; ++jat)
+            {
+                Complex sum{0.0, 0.0};
+                for (int i1 = 0; i1 < nc; ++i1)
+                    for (int i2 = 0; i2 < nc; ++i2)
+                    {
+                        const double qf0 = static_cast<double>(i1) / nc;
+                        const double qf1 = static_cast<double>(i2) / nc;
+                        const double sx = atom_frac[static_cast<std::size_t>(jat)][0]
+                                        - atom_frac[static_cast<std::size_t>(iat)][0];
+                        const double sy = atom_frac[static_cast<std::size_t>(jat)][1]
+                                        - atom_frac[static_cast<std::size_t>(iat)][1];
+                        const double arg = -two_pi
+                            * (qf0 * (static_cast<double>(cell[0]) + sx)
+                               + qf1 * (static_cast<double>(cell[1]) + sy));
+                        sum += coarse_w(qf0, qf1) * std::polar(1.0, arg);
+                    }
+                sum /= static_cast<double>(n_tot);
+                RI::Tensor<Complex> tensor({1, 1});
+                tensor(0, 0) = sum;
+                screened_r[iat][{jat, cell}] = tensor;
+            }
+    }
+
+    // SCF period differs from the W BvK period (as with screened_format none
+    // and a coarser w_coarse_grid); LR must use the coarse_qmesh argument.
+    dataset.pbc.set_period(12, 12, 1);
+
+    libbse::InputParameters options;
+    options.input_dir = "/tmp";
+    options.bse_2d_lr_correction = true;
+    options.bse_2d_lr_mode = "full";
+    options.bse_2d_alpha_bohr = 4.0;
+    options.bse_2d_head_scale = 1.0;
+
+    libbse::LongRange2DState state;
+    state.initialize_and_subtract_coarse(
+        dataset, options, bare_r, screened_r, {6, 6, 1}, false, {6, 6, 1});
+    require(state.active, "2D two-atom LR state was not activated");
+    require(state.n_layers == 1, "2D two-atom monolayer was split into layers");
+    require_near(state.u_layer_atom[0][0] * state.u_layer_atom[0][0], 0.5, 1.0e-12,
+                 "2D two-atom monopole weight was not equal");
+
+    const auto pair_00_at = [&](double qf0, double qf1)
+    {
+        Complex sum{0.0, 0.0};
+        for (const auto &[key, tensor] : screened_r[0])
+        {
+            if (key.first != 0) continue;
+            const auto &r = key.second;
+            const double arg = two_pi * (qf0 * static_cast<double>(r[0])
+                                         + qf1 * static_cast<double>(r[1]));
+            sum += std::polar(1.0, arg) * tensor(0, 0);
+        }
+        return sum;
+    };
+
+    // Interior point, M = (1/2,0) with two tied images (normalization
+    // factor 0.625), and K' = (2/3,1/3) with three tied images (0.5).
+    for (const auto &q : std::vector<std::array<double, 2>>{
+             {{1.0 / 6.0, 1.0 / 6.0}}, {{0.5, 0.0}}, {{2.0 / 3.0, 1.0 / 3.0}}})
+    {
+        require_complex_near(
+            pair_00_at(q[0], q[1]), Complex{0.0, 0.0}, 1.0e-10,
+            "2D two-atom default-path projection was not normalized at q");
+    }
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -347,6 +473,7 @@ int main(int argc, char **argv)
         test_3d_gamma_cell_normalization();
         test_3d_fold_images_and_inversion();
         test_2d_fold_images_and_inversion();
+        test_2d_default_path_two_atom_zone_boundary_normalization();
         test_2d_regression_preserves_coarse_w();
         test_3d_regression_preserves_coarse_w();
     }

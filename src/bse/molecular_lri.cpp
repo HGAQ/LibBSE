@@ -18,6 +18,7 @@
 #include <cmath>
 #include <iomanip>
 #include <cstddef>
+#include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <iostream>
@@ -187,6 +188,7 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
     int rank = 0;
     MPI_Comm_rank(dataset_.comm_h.comm, &rank);
     nk_ = dataset_.mf_band.get_n_kpoints();
+    screened_period_ = dataset_.pbc.period_array;
     pair_dimension_ = options_.nocc * options_.nvirt;
     log_.open(fs::path(options_.output_dir)
               / ("libri_rank_" + std::to_string(rank) + ".log"));
@@ -225,7 +227,8 @@ void MolecularLri::prepare_2d_lr(
 {
     if (!options_.bse_2d_lr_correction) return;
     lr_2d_.initialize_and_subtract_coarse(
-        dataset_, options_, bare_coulomb, screened_interaction, fine_qmesh_, used_full_v_for_w);
+        dataset_, options_, bare_coulomb, screened_interaction, fine_qmesh_,
+        used_full_v_for_w, screened_period_);
 }
 
 void MolecularLri::prepare_3d_lr(
@@ -234,7 +237,7 @@ void MolecularLri::prepare_3d_lr(
 {
     if (!options_.bse_3d_lr_correction) return;
     lr_3d_.initialize_and_subtract_coarse(
-        dataset_, options_, bare_coulomb, screened_interaction, fine_qmesh_);
+        dataset_, options_, bare_coulomb, screened_interaction, fine_qmesh_, screened_period_);
 }
 
 void MolecularLri::apply_w_boundary_correction(
@@ -260,7 +263,7 @@ void MolecularLri::apply_w_boundary_correction(
 
         // Average the +/-N/2 images on even boundary axes; coarse q is unchanged.
         const auto w_phase_delta = w_boundary_phase_delta(
-            w_boundary_qfrac, w_boundary_key.second, dataset_.pbc.period_array);
+            w_boundary_qfrac, w_boundary_key.second, screened_period_);
         if (std::abs(w_phase_delta) < 1.e-15) continue; // Negligible phase change.
 
         // Allocate zeros if needed; otherwise add to the existing W(q).
@@ -284,7 +287,7 @@ void MolecularLri::initialize(TensorMap<Complex> &Cs_in,
     const std::set<int> set_j(lr_.list_J.begin(), lr_.list_J.end());
     const std::set<int> set_ij(lr_.list_IJ.begin(), lr_.list_IJ.end());
 
-    if (options_.screened_format.find("chi0") != std::string::npos && options_.chi0_headwing)
+    if (options_.screens_with_chi0() && options_.chi0_headwing)
     {
         // Analytic wings need uniquely owned C(R) blocks. The LR interface
         // disables its own tensor communication, so gather the atom rows needed
@@ -310,7 +313,13 @@ void MolecularLri::initialize(TensorMap<Complex> &Cs_in,
             for(const auto &[w_pair_key,w_pair_tensor]:w_atom_pairs) {
                 bool w_is_boundary=false;
                 for(int w_axis=0;w_axis<3;++w_axis)
-                    w_is_boundary=w_is_boundary || (dataset_.pbc.period_array[w_axis]%2==0 && w_pair_key.second[w_axis]==-dataset_.pbc.period_array[w_axis]/2);
+                {
+                    // Boundary cells of the W BvK cell: +N/2 or -N/2 on an even axis.
+                    const int w_axis_period = screened_period_[w_axis];
+                    const int w_axis_cell = std::abs(w_pair_key.second[w_axis]);
+                    w_is_boundary = w_is_boundary
+                                    || (w_axis_period % 2 == 0 && w_axis_cell == w_axis_period / 2);
+                }
                 if(w_is_boundary) w_boundary_tensors_[w_iatom][w_pair_key]=w_pair_tensor;
             }
     }

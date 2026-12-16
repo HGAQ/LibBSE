@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <complex>
+#include <cstdlib>
 
 namespace libbse
 {
@@ -37,8 +38,9 @@ inline std::complex<double> w_boundary_phase_delta(
         w_original_phase *= w_axis_phase;
 
         // Average the +/-N/2 images with cos(angle); products cover edges/corners.
+        // Either sign: cells of a W grid coarser than the SCF grid are not folded to -N/2.
         const bool w_is_boundary = w_period[axis] % 2 == 0
-                                   && w_cell[axis] == -w_period[axis] / 2;
+                                   && std::abs(w_cell[axis]) == w_period[axis] / 2;
         if (w_is_boundary)
             w_averaged_phase *= std::complex<double>(std::cos(w_angle), 0.0);
         else

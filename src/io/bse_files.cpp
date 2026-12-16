@@ -871,4 +871,37 @@ void remap_to_nearest_bvk_cell(TensorMap<Complex> &tensors, const librpa_int::Da
     }
 }
 
+void remap_to_nearest_bvk_cell(TensorMap<Complex> &tensors, const librpa_int::Dataset &dataset,
+                               const std::array<int, 3> &tensor_period)
+{
+    std::map<int, std::array<double, 3>> positions;
+    for (const auto &[iat, position] : dataset.atoms.coords)
+    {
+        positions[static_cast<int>(iat)] = {position.x, position.y, position.z};
+    }
+
+    RI::Cell_Nearest<int, int, 3, double, 3> nearest;
+    nearest.init(positions, dataset.pbc.latvec_array, tensor_period);
+    for (auto &[iat, tensor_blocks] : tensors)
+    {
+        // The keys change while moving: collect the moves first.
+        std::vector<std::pair<AtomCell, Cell>> tensor_cell_moves;
+        for (const auto &[tensor_key, tensor_block] : tensor_blocks)
+        {
+            double distance = 0.0;
+            const Cell new_cell =
+                nearest.cell_nearest_direction(iat, tensor_key.first, tensor_key.second, distance);
+            if (new_cell != tensor_key.second)
+            {
+                tensor_cell_moves.emplace_back(tensor_key, new_cell);
+            }
+        }
+        for (const auto &[tensor_old_key, tensor_new_cell] : tensor_cell_moves)
+        {
+            move_tensor(tensors, iat, tensor_old_key.first, tensor_old_key.second,
+                        tensor_new_cell);
+        }
+    }
+}
+
 } // namespace libbse

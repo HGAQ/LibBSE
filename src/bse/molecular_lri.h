@@ -63,6 +63,13 @@ public:
     // Replace only W after the static solve; retain the already transformed
     // RI coefficients and fine-grid wave functions for the effective kernel.
     void replace_screened(TensorMap<Complex> &screened);
+    // BvK period of the W(R) tensors when it differs from the SCF k grid (W built
+    // on a coarser q grid); used by the even-grid boundary averaging. Call before
+    // initialize().
+    void set_screened_period(const std::array<int, 3> &screened_period)
+    {
+        screened_period_ = screened_period;
+    }
     void release_interactions();
 
 private:
@@ -104,6 +111,7 @@ private:
     LongRange2DState lr_2d_;
     LongRange3DState lr_3d_;
     std::array<int, 3> fine_qmesh_{0, 0, 0};
+    std::array<int, 3> screened_period_{};
     int nk_ = 0;
     int pair_dimension_ = 0;
     RI::LR<int, int, 3, Complex> lr_;
