@@ -36,9 +36,14 @@ jobs:
       - name: Generate LiF showcase assets (v2)
         run: |
           python docs/assets/generate_hero.py --out-dir _site
+          test -s _site/index.html
           test -s _site/assets/v2/lif-conditional-hero-dark.png
           test -s _site/assets/v2/lif-conditional-hero-light.png
           test -s _site/assets/v2/exciview-emblem.svg
+          test -s _site/assets/v2/wordmark-light.svg
+          test -s _site/assets/v2/wordmark-dark.svg
+          test -s _site/assets/v2/workflow-light.svg
+          test -s _site/assets/v2/workflow-dark.svg
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5

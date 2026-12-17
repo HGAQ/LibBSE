@@ -23,3 +23,5 @@ The default paths target the local patched builds. Export environment variables 
 These small Si inputs demonstrate the interface and are not a basis/k-grid/frequency convergence study. The eight end-to-end test copies and their validation report are kept in `../../3_LibBSE_templatetest`.
 
 The ABACUS producer exports small-basis full Coulomb together with large-basis RI data and a shrink transform, so `use_shrink_abfs = t` is required here. The tested compressed Wc export stalls with multiple LibRPA ranks; `run.sh` therefore uses one MPI rank with the allocated cores as OpenMP threads for LibRPA, while ABACUS and LibBSE use `NPROCS`.
+
+For real-space exciton densities, Mulliken populations and natural transition orbitals (NTOs), see [ExciView example 09](../09_libbse_exciview_analysis/README.md) before running SCF.

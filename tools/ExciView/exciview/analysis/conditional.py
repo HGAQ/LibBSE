@@ -1,4 +1,4 @@
-"""Real-space conditional densities from scalar Bloch orbital cubes."""
+"""Real-space conditional densities from scalar Bloch orbitals."""
 
 from __future__ import annotations
 
@@ -16,8 +16,12 @@ from typing import Optional
 
 import numpy as np
 
-from .._constants import RYDBERG_TO_EV
+from .._constants import ELEMENTS as _ELEMENTS, RYDBERG_TO_EV
 from ..data import ExcitonState
+from ..io.abacus import AbacusCubeProvider
+from ..io.abacus_nao import NaoProvider
+from ..io.abacus_binding import validate_route
+from ..io.abacus_lr import AbacusLRMetadata, _native_states, read_abacus_lr_states
 from ..io.cube_tools import (
     BOHR_TO_ANGSTROM,
     _crop_atoms,
@@ -51,13 +55,6 @@ _CUBE_NAME = re.compile(
     r"(?:_spin_(?P<spin>\d+))?(?:_k_point_(?P<k>\d+))?\.cube$"
 )
 _CUBE_SCALE = {"angstrom^-3/2": 1.0, "bohr^-3/2": BOHR_TO_ANGSTROM**-1.5}
-_ELEMENTS = (
-    "X H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn "
-    "Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce "
-    "Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn "
-    "Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl "
-    "Mc Lv Ts Og"
-).split()
 
 
 def _integer_triplet(values, name: str) -> np.ndarray:
@@ -448,6 +445,16 @@ def _phi_chunks(nk, shape):
     return [np.empty((nk, len(indices), ny, nz), dtype=complex) for indices in ranges]
 
 
+def _consume_chunks(chunks):
+    if isinstance(chunks, list):
+        for i in range(len(chunks)):
+            chunk, chunks[i] = chunks[i], None
+            yield chunk
+            del chunk
+    else:
+        yield from chunks
+
+
 def _bvk_slabs(chunks, indices, mesh, shape, fix_particle):
     """Yield one interleaved x plane per translation at each primitive x coordinate."""
     _, ny, nz = shape
@@ -458,9 +465,7 @@ def _bvk_slabs(chunks, indices, mesh, shape, fix_particle):
     rx_src, ry_src, rz_src = [(np.arange(m) - m // 2) % m for m in mesh]
     nk = math.prod(mesh)
     ix = 0
-    for c in range(len(chunks)):
-        chunk = chunks[c]
-        chunks[c] = None
+    for chunk in _consume_chunks(chunks):
         for i in range(chunk.shape[1]):
             grid[scatter] = chunk[:, i]
             if nk == 1:
@@ -600,6 +605,10 @@ def _check_orbital_norm(norm, k, band, check):
 
 
 def _orbital_norm_fields(store, norms, check):
+    if isinstance(store, NaoProvider):
+        return dict(orbital_norm_checked=True, fixed_evaluation="direct",
+                    normalization_evidence="C†SC" if store.overlap_error is not None else "grid",
+                    orbital_norm_min=float(min(norms)), orbital_norm_max=float(max(norms)))
     return dict(input_cube_unit=store.cube_unit, orbital_norm_checked=check,
                 orbital_norm_min=float(min(norms)), orbital_norm_max=float(max(norms)))
 
@@ -609,6 +618,8 @@ def _cube_provenance(store):
 
 
 def _source_kind(metadata):
+    if isinstance(metadata, AbacusLRMetadata):
+        return "abacus-lr"
     if isinstance(metadata, RunMetadata):
         return "fhiaims"
     return "libbse" if metadata is not None else "in_memory"
@@ -733,6 +744,33 @@ def _contract_primitive_chunks(x, y, store, kpoints, fixed, fix_particle, fixed_
     return chunks, parseval * dv * len(kpoints), average * len(kpoints) / (dv * math.prod(store.shape))
 
 
+def _nao_vectors(store, x, fixed, particle, fixed_bands, free_bands, fixed_values):
+    """Reduce one TDA state to one moving AO vector per k."""
+    for k in range(len(x)):
+        fixed_values[k] = store.evaluate(fixed[None], k+1, fixed_bands)[0]
+    c = store.coefficients[:, :, np.array(free_bands)-1]
+    if particle == "hole":
+        weights = np.einsum("kvc,kv->kc", x, fixed_values.conj())
+    else:
+        weights = np.einsum("kvc,kc->kv", x, fixed_values)
+        c = c.conj()
+    return np.einsum("kab,kb->ak", c, weights)
+
+
+def _nao_chunks(store, vectors, particle, k_norms):
+    nx, ny, nz = store.shape
+    plane = np.empty((vectors.shape[1], 1, ny, nz), complex)
+    yz = np.indices((ny, nz)).reshape(2, -1).T @ store.spacing[1:]
+    for i in range(nx):
+        points = store.origin+i*store.spacing[0]+yz
+        for start in range(0, len(points), 1024):
+            tile = slice(start, start+1024)
+            plane.reshape(len(plane), -1)[:, tile] = store.contract(
+                points[tile], vectors, store.structure.kpoints, conjugate=particle == "electron").T
+        k_norms.append(float(np.vdot(plane, plane).real))
+        yield plane
+
+
 def compute_conditional_density(
     exciton: ExcitonState | Sequence[ExcitonState], orbitals, *, fix_particle: str = "hole",
     position=None, atom_index: Optional[int] = None, offset=None, geometry=None,
@@ -770,6 +808,9 @@ def compute_conditional_density(
         raise ValueError("Crop cell counts cannot exceed the BvK k mesh.")
     shape = (exciton.nk, exciton.nv, exciton.nc)
     mode = exciton.bse_approximation
+    if isinstance(exciton.run_metadata, AbacusLRMetadata):
+        if mode != "tda" or not isinstance(orbitals, (AbacusCubeProvider, NaoProvider)):
+            raise ValueError("ABACUS LR fields require TDA and an ABACUS orbital provider.")
     xs, ys = [], []
     for state in states:
         x = np.asarray(state.canonical_x_coefficients())
@@ -795,7 +836,11 @@ def compute_conditional_density(
     kpoints, indices = canonical_kpoints(producer_points, kmesh)
     # Integer shifts are invisible to the BvK transform but change the cell-periodic orbital.
     native_kpoints = kpoints + np.rint(producer_points - kpoints)
-    if isinstance(orbitals, OrbitalCubeStore):
+    if isinstance(orbitals, (AbacusCubeProvider, NaoProvider)):
+        store = orbitals
+        binding = validate_route(store, exciton, producer_points, input_paths)
+        input_paths.extend(store.used_files)
+    elif isinstance(orbitals, OrbitalCubeStore):
         store = orbitals
     else:
         geometry = geometry or _geometry_for(
@@ -845,6 +890,19 @@ def compute_conditional_density(
     cell = np.asarray(kmesh)[:, None] * store.cell
     dv = store.voxel_volume
     full_shape = tuple(np.asarray(kmesh) * store.shape)
+    nao = isinstance(store, NaoProvider)
+    if nao:
+        output_size = math.prod(map(int, crop*store.shape if crop_npz else full_shape))
+        if (output_size*(8+16*len(states)*save_wavefunction) > 64 << 20
+                or math.prod(map(int, full_shape[1:]))*kmesh[0]*16 > 16 << 20):
+            raise ValueError("NAO memory budget exceeded. Request --crop-only --crop-cells 1 1 1 or a smaller grid.")
+        if not check_orbital_norm and store.overlap_error is None:
+            raise ValueError("NAO fields require overlaps or streamed norm checks.")
+        band_norms = store.orbital_norms([*vb, *cb])
+        for k, row in enumerate(band_norms, 1):
+            for b, norm in zip((*vb, *cb), row):
+                _check_orbital_norm(norm, k, b, True)
+                norms.append(norm)
     # shortcut: single-pass cube I/O retains primitive chunks (2x full density, about
     # 2.3x peak in the benchmark); reducing that peak requires rereading cubes or binary slabs.
     cropped = (_CroppedDensity(origin, store.cell, store.shape, kmesh, crop, fixed, store.periodic, dv)
@@ -854,14 +912,25 @@ def compute_conditional_density(
     parseval_integral, average = 0.0, 0.0
     for state_index, x in enumerate(xs):
         y = ys[state_index] if ys else None
-        chunks, state_parseval, state_average = _contract_primitive_chunks(
-            x, y, store, native_kpoints, fixed, fix_particle, fixed_bands, free_bands,
-            fixed_values, read_orbital,
-        )
+        if nao:
+            vectors = _nao_vectors(store, x, fixed, fix_particle, fixed_bands, free_bands, fixed_values)
+            k_norms = []
+            chunks = _nao_chunks(store, vectors, fix_particle, k_norms)
+            state_average = float(np.einsum("kv,kvc,kc->", band_norms[:, :len(vb)], abs(x)**2,
+                                            band_norms[:, len(vb):])) * exciton.nk / (dv*math.prod(store.shape))
+            if density is None and cropped is None:
+                density = np.zeros(full_shape)
+        else:
+            chunks, state_parseval, state_average = _contract_primitive_chunks(
+                x, y, store, native_kpoints, fixed, fix_particle, fixed_bands, free_bands,
+                fixed_values, read_orbital,
+            )
         density = _accumulate_bvk(
             chunks, indices, kmesh, store.shape, fix_particle, density=density, cropped=cropped,
             amplitude=None if amplitudes is None else amplitudes[state_index],
         )
+        if nao:
+            state_parseval = math.fsum(k_norms)*dv*exciton.nk
         parseval_integral += state_parseval
         average += state_average
     raw = cropped.moments.raw if cropped is not None else float(density.sum() * dv)
@@ -912,6 +981,14 @@ def compute_conditional_density(
         provenance=provenance, orbital_cube_provenance=_cube_provenance(store),
         **_orbital_norm_fields(store, norms, check_orbital_norm),
     )
+    if nao or isinstance(store, AbacusCubeProvider):
+        document.update(orbital_format="abacus-nao" if nao else "abacus", abacus_binding=binding)
+        if nao:
+            document["orbital_provenance"] = document.pop("orbital_cube_provenance")
+            if binding["solver_frame"]:
+                document["gauge_verification_status"] = "matched_solver_coefficients"
+        if isinstance(metadata, AbacusLRMetadata):
+            document["run"] = metadata.to_run_summary()
     if crop is not None:
         document["effective_crop_cells"] = crop.tolist()
     if cropped is not None:
@@ -1065,9 +1142,9 @@ def _orbital_directory(directory, explicit, data=None):
     return matches[0]
 
 
-def load_conditional_state(source, state: int, *, orbitals=None, spin=None, bse_mode=None,
-                           v_start: Optional[int] = None,
-                           c_start: Optional[int] = None) -> ExcitonState:
+def _load_legacy_state(source, state: int, *, orbitals=None, spin=None, bse_mode=None,
+                       v_start: Optional[int] = None,
+                       c_start: Optional[int] = None) -> ExcitonState:
     """Load a native FHI-aims run, LibBSE run, or portable LibBSE NPZ."""
     source = Path(source).expanduser().resolve()
     if source.is_file():
@@ -1131,7 +1208,17 @@ def load_conditional_state(source, state: int, *, orbitals=None, spin=None, bse_
     return exciton
 
 
-def load_conditional_states(source, states, **options):
+def is_abacus_lr_source(root):
+    return (root/"INPUT.info").is_file() and any(root.glob("Excitation_*"))
+
+
+def load_conditional_state(source, state: int, **options) -> ExcitonState:
+    """Load a single state with the same producer checks as a subspace."""
+    return load_conditional_states(source, [state], **options)[0]
+
+
+def load_conditional_states(source, states, *, producer="auto", lr_layout=None, lr_step=None,
+                            ks_dir=None, kmesh=None, **options):
     """Load a nonempty sequence of distinct zero-based state indices."""
     if (not isinstance(states, Sequence) or not states or any(
         isinstance(index, bool) or not isinstance(index, (int, np.integer)) or index < 0
@@ -1140,8 +1227,23 @@ def load_conditional_states(source, states, **options):
         raise ValueError("Expected a nonempty sequence of nonnegative integer state indices.")
     if len(set(states)) != len(states):
         raise ValueError("Duplicate state indices in the conditional subspace.")
-    # shortcut: reopen the source per state, batch reads when large selections are needed.
-    return tuple(load_conditional_state(source, index, **options) for index in states)
+    root = Path(source).expanduser().resolve()
+    if producer == "abacus-lr" or is_abacus_lr_source(root):
+        if producer not in ("auto", "abacus-lr"):
+            raise ValueError("Requested producer does not match ABACUS LR.")
+        result = read_abacus_lr_states(root, states, spin=options.get("spin"), mode=options.get("bse_mode"),
+                                       step=lr_step, layout=lr_layout, mesh=kmesh, ks_dir=ks_dir)
+        if any(options.get(name) not in (None, getattr(result[0], name)) for name in ("v_start", "c_start")):
+            raise ValueError("Requested band indices do not match the LR band window.")
+        if ks_dir and result[0].wavefunction_gauge == "first_k" and result[0].bse_approximation == "tda":
+            return _native_states(result, ks_dir)
+        return result
+    if any(value is not None for value in (lr_layout, lr_step, ks_dir, kmesh)):
+        raise ValueError("LR options require an ABACUS LR source.")
+    result = tuple(_load_legacy_state(root, index, **options) for index in states)
+    if producer not in ("auto", _source_kind(result[0].run_metadata)):
+        raise ValueError("Requested producer does not match the source.")
+    return result
 
 
 def validate_conditional_producer(run_or_orbital_dir, *, orbitals_dir=None,
@@ -1298,7 +1400,7 @@ def _write_outputs(prefix, arrays, document, cube, unit, crop, mesh, store, inpu
     outputs = [npz] if legacy else [npz, json_path]
     if cube_path is not None:
         outputs.append(cube_path)
-    inputs = {*input_paths, *chain.from_iterable(store.files.values()), store.geometry}
+    inputs = {*input_paths, *chain.from_iterable(getattr(store, "files", {}).values()), store.geometry}
     if len({p.resolve() for p in outputs}) != len(outputs):
         raise ValueError("Each conditional output must have a distinct path.")
     ensure_outputs_do_not_overlap_inputs(outputs, inputs)
