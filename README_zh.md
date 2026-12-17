@@ -42,7 +42,7 @@ LibBSE 需要同级目录下的 [HGAQ/LibRPA_LibBSE](https://github.com/HGAQ/Lib
 
 ## 使用 ExciView 分析激子
 
-ExciView 读取 LibBSE 本征矢和 FHI-aims 轨道 cube 文件，计算 TDA 和完整 BSE 的条件电子/空穴密度。它位于 [`tools/ExciView/`](tools/ExciView/README.md)（[BSD 3-Clause](tools/ExciView/LICENSE)）。转换一次完成的计算：
+ExciView v0.5.0 结合 LibBSE 本征矢与 FHI-aims 轨道 cube 文件（TDA 或完整 BSE）或 ABACUS 轨道（标量 TDA），计算条件电子和空穴密度。它还支持 Mulliken 布居分析和标量 TDA 的自然跃迁轨道分析。激子报告、Mulliken 布居和平均密度计算也支持 LibBSE 的完整 BSE 结果。它位于 [`tools/ExciView/`](tools/ExciView/README.md)（[BSD 3-Clause](tools/ExciView/LICENSE)）。转换一次完成的计算：
 
 ```sh
 python3 tools/Formats/libbse_to_exciview.py RUN_DIR --v-start 4 --c-start 7 -o excitons.npz

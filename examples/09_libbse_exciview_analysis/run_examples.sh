@@ -100,3 +100,24 @@ for expected in sorted(expected_dir.iterdir()):
 print(f"{expected_dir.parent.name}: all outputs match expected/")
 PY
 done
+
+# Exercise the scalar TDA path without loading orbital grids.
+python3 -m exciview.nto_cli run --source "$examples/conditional_density/input" \
+    --state 0 --bse-mode tda --v-start 4 --c-start 7 --output-prefix "$out_dir/lif-nto"
+
+python3 -m exciview.report_cli "$examples/conditional_density/input" 0 \
+    "$out_dir/lif-full" --bse-mode full --retained-mass 0.99
+python3 - "$out_dir/lif-full" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+import numpy as np
+
+prefix = Path(sys.argv[1])
+report = json.loads(prefix.with_suffix(".json").read_text())
+np.testing.assert_allclose(report["y_norm2"], 0.000224454772616983)
+np.testing.assert_allclose(report["promotion_number"], 1 + 2 * report["y_norm2"])
+with np.load(prefix.with_suffix(".npz")) as data:
+    np.testing.assert_allclose(data["weights"].sum(), 1.0)
+PY
