@@ -1,11 +1,16 @@
-"""Generate and strictly aggregate FHI-aims ``band_mulliken`` outputs."""
+"""Aggregate FHI-aims and ABACUS Mulliken projections."""
 
 import tempfile
 from pathlib import Path
 
 import numpy as np
 
-from exciview.analysis.reciprocal import _state_weights, select_probability_mass
+from exciview.analysis.conditional import _verified_provenance
+from exciview.analysis.reciprocal import (
+    _full_bse_header, _state_weights, full_bse_fields, select_probability_mass,
+)
+from exciview.io.abacus import read_pbands, read_stru_out
+from exciview.io.abacus_binding import read_band_out, validate_state_binding
 from exciview.io.aims_parser import (
     parse_mulliken_file,
     parse_mulliken_kpoint,
@@ -23,6 +28,7 @@ def generate_mulliken_inputs(exciton, retained_mass=0.99, filename="mulliken_sni
     ensure_outputs_do_not_overlap_inputs([filename], exciton.input_paths)
     with open(filename, "w") as file:
         file.write(f"# ExciView Mulliken requests | state {exciton.id}\n")
+        file.write(_full_bse_header(exciton))
         file.write(f"# retained_mass_target={retained_mass:.15g}\n")
         file.write(f"# full_weight={report['full_mass']:.15g}\n")
         file.write(f"# retained_weight={report['retained_mass']:.15g}\n")
@@ -133,11 +139,6 @@ def analyze_mulliken_output(
     ensure_outputs_do_not_overlap_inputs(outputs, [snippet_file, *used_files, *exciton.input_paths])
     hole_weights = weights.sum(axis=2)
     electron_weights = weights.sum(axis=1)
-    retained_hole = float(hole_weights[requests].sum())
-    retained_electron = float(electron_weights[requests].sum())
-    if retained_hole <= 0 or retained_electron <= 0:
-        raise ValueError("Mulliken requests retain no positive hole/electron weight.")
-
     atom_count = len(reference_atoms)
     hole_atoms = np.zeros(atom_count)
     electron_atoms = np.zeros(atom_count)
@@ -160,13 +161,71 @@ def analyze_mulliken_output(
                 electron_atoms[position] += weight * data[band][atom]["total"]
                 electron_orbitals[position] += weight * data[band][atom]["orbitals"]
 
+    return _write_populations(
+        exciton, output, bundle_prefix, force, requests, reference_atoms,
+        tuple(path for _, path, _ in parsed),
+        hole=(v_start, hole_weights, hole_atoms, hole_orbitals),
+        electron=(c_start, electron_weights, electron_atoms, electron_orbitals),
+    )
+
+
+def analyze_abacus_mulliken(exciton, pbands, stru_out, band_out, *, output_file=None,
+                            bundle_prefix=None, force=False, source_root=None):
+    """Contract the complete scalar SCF projection table with TDA marginals."""
+    weights = _state_weights(exciton, amplitudes=True)
+    pbands, stru_out, band_out = (Path(p).expanduser().resolve()
+                                  for p in (pbands, stru_out, band_out))
+    structure = read_stru_out(stru_out)
+    points = np.array([exciton.get_k_coords(k) for k in range(exciton.nk)])
+    _, inputs = _verified_provenance(exciton, source_root, dict(exciton.provenance))
+    sources = {pbands, stru_out, band_out, *inputs, *exciton.input_paths}
+    _, staged, _ = validate_state_binding(structure, stru_out, exciton, points, inputs, sources)
+    if staged is not None and sha256_file(staged) != sha256_file(band_out):
+        raise ValueError("Supplied band_out differs from the staged analysis.")
+    bands = read_band_out(band_out)
+    if bands.h+1 != exciton.c_start or bands.h+exciton.nc > bands.energies.shape[1]:
+        raise ValueError("Active bands disagree with band_out.")
+    _, groups = read_pbands(pbands, structure, bands)
+
+    atoms = tuple(range(1, len(structure.types)+1))
+    species = [None]*len(atoms)
+    shape = len(atoms), 1 + max(l for _, _, l in groups)
+    hole, electron = np.zeros(shape), np.zeros(shape)
+    hw, ew = weights.sum(axis=2), weights.sum(axis=1)
+    for (atom, label, l), population in groups.items():
+        species[atom-1] = label
+        hole[atom-1, l] = np.sum(hw * population[:, exciton.v_start-1:bands.h])
+        electron[atom-1, l] = np.sum(ew * population[:, bands.h:bands.h+exciton.nc])
+
+    output = Path(output_file or f"exciton_analysis_state_{exciton.id}.dat").expanduser().absolute()
+    prefix = Path(bundle_prefix or output.parent/f"mulliken_state_{exciton.id}").expanduser()
+    ensure_outputs_do_not_overlap_inputs(
+        [output, prefix.with_suffix(".json"), prefix.with_suffix(".npz")], sources,
+    )
+    return _write_populations(
+        exciton, output, prefix, force, list(range(exciton.nk)), atoms, tuple(sorted(sources)),
+        hole=(exciton.v_start, hw, hole.sum(axis=1), hole),
+        electron=(exciton.c_start, ew, electron.sum(axis=1), electron),
+        species=species, points=points,
+    )
+
+
+def _write_populations(exciton, output, bundle_prefix, force, requests, reference_atoms,
+                       sources, *, hole, electron, species=None, points=None):
+    v_start, hole_weights, hole_atoms, hole_orbitals = hole
+    c_start, electron_weights, electron_atoms, electron_orbitals = electron
+    orbital_count = hole_orbitals.shape[1]
+    retained_hole = float(hole_weights[requests].sum())
+    retained_electron = float(electron_weights[requests].sum())
+    if retained_hole <= 0 or retained_electron <= 0:
+        raise ValueError("Mulliken requests retain no positive hole/electron weight.")
     hole_atoms /= retained_hole
     hole_orbitals /= retained_hole
     electron_atoms /= retained_electron
     electron_orbitals /= retained_electron
     report = {
         "output": output,
-        "source_files": tuple(path for _, path, _ in parsed),
+        "source_files": sources,
         "k_indices": tuple(requests),
         "atom_ids": reference_atoms,
         "hole_retained_weight": retained_hole,
@@ -217,15 +276,6 @@ def analyze_mulliken_output(
                     "valence": list(range(v_start, v_start + exciton.nv)),
                     "conduction": list(range(c_start, c_start + exciton.nc)),
                 },
-                "kpoint_files": [
-                    {
-                        "k_index": int(k_index),
-                        "aims_kpoint": int(k_index + 1),
-                        "file": path.name,
-                        "sha256": sha256_file(path),
-                    }
-                    for k_index, path, _ in parsed
-                ],
                 "weights": {
                     "hole_retained": retained_hole,
                     "hole_omitted": report["hole_omitted_weight"],
@@ -237,6 +287,17 @@ def analyze_mulliken_output(
                     "electron": report["electron_population_sum"],
                 },
             }
+            document.update(full_bse_fields(exciton) or {})
+            if species is None:
+                document["kpoint_files"] = [
+                    {"k_index": int(k), "aims_kpoint": int(k+1), "file": path.name,
+                     "sha256": sha256_file(path)}
+                    for k, path in zip(requests, sources)
+                ]
+            else:
+                report["species"] = species
+                document.update(producer="abacus", species=species, kpoints=points.tolist(),
+                                source_sha256={str(p): sha256_file(p) for p in sources})
             if metadata is not None:
                 document["run"] = metadata.to_run_summary()
             report["bundle"] = write_result_bundle(

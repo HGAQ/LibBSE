@@ -1,5 +1,62 @@
 # Changelog
 
+## [0.5.0] - 2026-12-17
+
+### Added
+
+- Compute LibBSE Full-BSE average densities and FHI-aims Mulliken projections
+  using the D2 unrelaxed difference density (attachment and detachment)
+  normalized by the promotion number.
+- Run `exciview-report --bse-mode full` for LibBSE states to export
+  `x_weights`, `y_weights`, `coefficients_y_*` and provenance metadata.
+- Pre-fill the LibBSE prompts in `exciview` with `--spin` and `--bse-mode`.
+
+### Changed
+
+- Interactive menus 1–5 now accept LibBSE Full-BSE states alongside TDA.
+  ABACUS projections, densities and reports explicitly reject Full-BSE/LR
+  states with X/Y amplitudes.
+- Adopt PEP 639 package metadata with `license = "BSD-3-Clause"`,
+  `license-files = ["LICENSE"]` and `setuptools>=77`.
+
+### Documentation
+
+- Add a [user manual](docs/README.md) covering [theory](docs/theory.md),
+  the [CLI](docs/cli-reference.md) and [natural transition orbitals](docs/nto.md).
+- Redesign the README and Pages showcase with a custom SVG wordmark and
+  data-flow diagrams.
+
+## [0.4.0] - 2026-12-17
+
+### Added
+
+- Read native ABACUS complex orbital cubes, stage and validate LibRPA v0
+  inputs, and compute Mulliken populations and diagonal average densities.
+- Reassemble native ABACUS LR-TDDFT and internal BSE shards with layout,
+  energy and norm checks. Internal BSE fields require conversion from
+  `first_k` to native gauge. Full LR X/Y are for inspection only.
+  The ordinary LR phase convention has synthetic test coverage only.
+- Use `exciview-nto` across scalar TDA sources for per-k pair weights,
+  coherent marginals and pair densities. Compare tied pairs as a subspace.
+- Evaluate ABACUS numerical atomic orbitals directly from KS coefficients
+  and radial tables (Route 2) for scalar TDA on a full, unshifted uniform
+  k-mesh. This avoids exporting orbital cubes.
+
+### Fixed
+
+- Honor reduced ABACUS orbital headers, check restart sizes before
+  loading coefficients and account for rounding in text restarts.
+- Run example subprocesses against the checkout. Exercise dense ELSI
+  loading without SciPy and test k-point indexing and band marginals.
+- Exclude incomplete tests from the source distribution. CI checks both
+  archives, installs a wheel rebuilt from source outside the checkout,
+  verifies its version and checks all seven CLI entry points.
+
+### Removed
+
+- Retire the obsolete benchmark snapshot and research notes. The
+  [data contract](docs/data-contract.md) records the spectrum convention.
+
 ## [0.3.1]
 
 ### Fixed

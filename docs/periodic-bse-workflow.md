@@ -1,6 +1,6 @@
 # Periodic FHI-aims BSE workflow
 
-The native FHI-aims workflow uses spin-unpolarized TDA BSE on a full, unshifted regular k-grid. Reports also support LibBSE TDA directories and NPZ archives. Conditional density also supports LibBSE Full-BSE amplitudes.
+The native FHI-aims workflow uses spin-unpolarized TDA BSE on a full, unshifted regular k-grid. LibBSE TDA and Full-BSE directories and NPZ archives support reports, FHI-aims Mulliken projections, average densities and conditional densities. For native LR shards, internal BSE and direct orbital evaluation, see the [ABACUS workflow](abacus.md).
 
 ## 1. Prepare one complete run directory
 
@@ -43,7 +43,7 @@ software versions, and input hashes. Native FHI-aims reports read one ELSI
 CSC column with NumPy and include raw dipoles and `|S|²` when available.
 The JSON records dimensionless oscillator strength as unavailable.
 
-To report a LibBSE TDA state, pass a directory containing `libbse.in` or a
+To report a LibBSE state, pass a directory containing `libbse.in` or a
 LibBSE NPZ in place of the FHI-aims directory. Use `--spin`, `--v-start`,
 or `--c-start` to specify the channel and one-based active-band starts
 when needed. Reports keep the producer's k-point order. The JSON flags
@@ -51,7 +51,20 @@ near-degenerate companions while keeping all observables scoped to the
 selected state. Use `exciview-conditional run --states` for a combined
 subspace conditional intensity.
 
-The interactive option 5 prints a text view derived from the same structured statistics.
+Directories default to TDA. For the committed LiF Full-BSE example, run
+
+```sh
+exciview-report examples/conditional_density/input 0 lif-full --bse-mode full --retained-mass 1
+exciview examples/conditional_density/input --bse-mode full
+```
+
+For a LibBSE NPZ, omit `--bse-mode` to read the stored approximation.
+An explicit mode must match the archive. Option 5 prints the reciprocal
+statistics. Options 1–4 use the same [Full-BSE weights](data-contract.md#libbse-full-bse-averages)
+for FHI-aims Mulliken populations and average densities. The snippet headers
+record the definition and promotion number. Use matching `band_mulliken`
+outputs or `eigenstate_density` cubes, with valence bands for the hole and
+conduction bands for the electron.
 
 ## 4. Generate and analyze Mulliken requests
 
@@ -69,7 +82,7 @@ In the same session select option 3 and enter the retained probability-mass targ
 
 Inspect the snippet. Append it to a control file with an explicit, scientifically chosen cube origin, voxel vectors, and dimensions for every request. ExciView does not guess cube geometry. In FHI-aims 260824, `cube origin` is the **grid center** (not the first cube-file point), edge vectors are entered in Å, and `cube_content_unit bohr` selects consistent density/voxel units. Check these semantics for the exact FHI-aims revision in use; a wrong center can generate nonfinite values and will be rejected.
 
-Run FHI-aims with the same geometry, electronic settings, BSE active space, and quasiparticle input. Keep the resulting `control.in`, `aims.out`, ELSI file, snippet, and cubes together. If the BSE result changes, regenerate the snippet from the final ELSI file before summing.
+Run FHI-aims with the same geometry, electronic settings, BSE active space, and quasiparticle input. Keep the resulting `control.in`, `aims.out`, ELSI or LibBSE source, snippet, and cubes together. If the BSE result changes, regenerate the snippet from the final state before summing.
 
 ## 6. Build average electron and hole densities
 
@@ -148,6 +161,8 @@ Large run files should remain in controlled storage. Commit a small schema-versi
 exciview-validate RUN_DIRECTORY validation/MANIFEST.json --json
 ```
 
+Replace `validation/MANIFEST.json` with the manifest for that exact run.
+The [data contract](data-contract.md) links the version 1 schemas and Si examples.
 The JSON result uses schema version 1. The machine-only contract fixture is in
 `tests/fixtures/synthetic_periodic/`. The runnable examples cover synthetic MgO
 Mulliken populations and average densities, and conditional electron density
