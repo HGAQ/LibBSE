@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+import os
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,7 @@ class ExampleTests(unittest.TestCase):
                     source = ROOT / "examples" / example
                     run = Path(temporary) / example
                     result = subprocess.run([sys.executable, str(source / "run.py"), str(run)],
+                                            env={**os.environ, "PYTHONPATH": str(ROOT)},
                                             capture_output=True, text=True, timeout=20)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     actual = run / filename

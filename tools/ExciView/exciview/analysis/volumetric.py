@@ -6,9 +6,16 @@ from pathlib import Path
 
 import numpy as np
 
-from exciview.analysis.reciprocal import _state_weights, select_probability_mass
+from exciview._constants import BOHR_TO_ANGSTROM
+from exciview.analysis.conditional import _verified_provenance
+from exciview.analysis.reciprocal import (
+    _full_bse_header, _state_weights, full_bse_fields, select_probability_mass,
+)
+from exciview.io.abacus import AbacusCubeProvider
+from exciview.io.abacus_nao import NaoProvider
+from exciview.io.abacus_binding import validate_route
 from exciview.io.aims_parser import parse_control_for_cubes
-from exciview.io.cube_tools import ASE_AVAILABLE, read_cube_grid, write_cube
+from exciview.io.cube_tools import ASE_AVAILABLE, read_cube_grid, write_bvk_cube, write_cube
 from exciview.results import (
     _publish_files, ensure_outputs_do_not_overlap_inputs, sha256_file, write_result_bundle,
 )
@@ -53,6 +60,7 @@ def generate_cube_inputs(exciton, retained_mass=0.99, filename="cube_snippet.in"
     ensure_outputs_do_not_overlap_inputs([filename], exciton.input_paths)
     with open(filename, "w") as f:
         f.write(f"# ExciView average-density cube requests | state {exciton.id}\n")
+        f.write(_full_bse_header(exciton))
         f.write(f"# retained_mass_target={retained_mass:.15g}\n")
         f.write(f"# hole_full_weight={hole_full:.15g}\n")
         f.write(f"# hole_retained_weight={hole_mass:.15g}\n")
@@ -121,20 +129,9 @@ def sum_average_density(
         raise ValueError(
             "density_unit must be explicitly set to bohr^-3 or angstrom^-3 for a bundle."
         )
-    output_directory = Path(output_directory).expanduser().absolute()
-    output_paths = {
-        "hole": output_directory / f"avg_hole_state_{exciton.id}.cube",
-        "electron": output_directory / f"avg_elec_state_{exciton.id}.cube",
-    }
-    outputs = list(output_paths.values())
-    if bundle_prefix is not None:
-        prefix = Path(bundle_prefix).expanduser()
-        outputs.extend((prefix.with_suffix(".json"), prefix.with_suffix(".npz")))
-    if not force:
-        existing = [str(path) for path in output_paths.values() if path.exists()]
-        if existing:
-            raise ValueError(f"Average-density output already exists: {existing}")
-
+    output_paths, outputs = _average_paths(
+        exciton, output_directory, bundle_prefix, force,
+    )
     requests = parse_control_for_cubes(control_file)
     _active_band_ranges(exciton)
     hole_map = {
@@ -218,29 +215,126 @@ def sum_average_density(
             "request_count": len(selected),
         }
 
+    return _write_average(
+        exciton, averages, report, used_files, bundle_prefix, force,
+        grid=(ref_origin, ref_spacing, ref_atoms.cell, ref_atoms.numbers, ref_atoms.positions),
+        bohr=Bohr, ref_atoms=ref_atoms,
+    )
+
+
+def _average_paths(exciton, output_directory, bundle_prefix, force):
+    output_directory = Path(output_directory).expanduser().absolute()
+    output_paths = {
+        "hole": output_directory / f"avg_hole_state_{exciton.id}.cube",
+        "electron": output_directory / f"avg_elec_state_{exciton.id}.cube",
+    }
+    outputs = list(output_paths.values())
+    if bundle_prefix is not None:
+        prefix = Path(bundle_prefix).expanduser()
+        outputs.extend((prefix.with_suffix(".json"), prefix.with_suffix(".npz")))
+    if not force:
+        existing = [str(path) for path in output_paths.values() if path.exists()]
+        if existing:
+            raise ValueError(f"Average-density output already exists: {existing}")
+
+    return output_paths, outputs
+
+
+def sum_abacus_average_density(exciton, provider, *, output_directory=".", bundle_prefix=None,
+                               density_unit="bohr^-3", force=False, source_root=None):
+    """Average all active native Bloch orbitals on the primitive-cell grid."""
+    if not isinstance(provider, (AbacusCubeProvider, NaoProvider)):
+        raise TypeError("Expected an ABACUS orbital provider.")
+    if density_unit not in ("bohr^-3", "angstrom^-3"):
+        raise ValueError("density_unit must be bohr^-3 or angstrom^-3.")
+    weights = _state_weights(exciton, amplitudes=True)
+    _active_band_ranges(exciton)
+    points = np.array([exciton.get_k_coords(k) for k in range(exciton.nk)])
+    _, inputs = _verified_provenance(exciton, source_root, dict(exciton.provenance))
+    binding = validate_route(provider, exciton, points, inputs)
+    bundle_prefix = bundle_prefix or Path(output_directory)/f"average_density_state_{exciton.id}"
+    paths, outputs = _average_paths(exciton, output_directory, bundle_prefix, force)
+    cubes = {path: (k, b) for (k, b, _), (path,) in getattr(provider, "files", {}).items()
+             if exciton.v_start <= b < exciton.c_start+exciton.nc}
+    sources = {*inputs, *exciton.input_paths, *provider.used_files}
+    ensure_outputs_do_not_overlap_inputs(outputs, [*sources, *cubes])
+    averages, norms = {}, {}
+    report = {"source_files": tuple(sorted(cubes)), "density_unit": density_unit}
+    for label, start, marginal in (("hole", exciton.v_start, weights.sum(axis=2)),
+                                   ("electron", exciton.c_start, weights.sum(axis=1))):
+        total = np.zeros(provider.shape)
+        for k, row in enumerate(marginal, 1):
+            if isinstance(provider, NaoProvider):
+                band_norms = np.zeros(len(row))
+                bands = range(start, start+len(row))
+                for ids, xyz in provider.tiles():
+                    rho = np.abs(provider.evaluate(xyz, k, bands))**2
+                    band_norms += rho.sum(0)*provider.voxel_volume
+                    total.ravel()[ids] += rho @ row
+            else:
+                band_norms = []
+                for band, weight in enumerate(row, start):
+                    psi, norm = provider.read_orbital(k, band)
+                    band_norms.append(norm)
+                    total += weight * np.abs(psi)**2
+            for band, norm in enumerate(band_norms, start):
+                if not abs(norm-1) <= 1e-3:
+                    raise ValueError(f"Invalid orbital norm {norm} at k={k}, band={band}.")
+                norms[f"{k},{band}"] = float(norm)
+        mass = float(marginal.sum())
+        averages[label] = total / mass
+        report[label] = dict(output=paths[label], full_weight=mass, retained_weight=mass,
+                             omitted_weight=0., request_count=marginal.size)
+    extra = dict(producer="abacus", abacus_binding=binding, orbital_norms=norms,
+                 source_sha256={str(p): sha256_file(p) for p in sorted(sources-set(cubes))})
+    if exciton.run_metadata is not None:
+        extra["run"] = exciton.run_metadata.to_run_summary()
+    return _write_average(
+        exciton, averages, report, cubes, bundle_prefix, force,
+        grid=(provider.origin, provider.spacing, provider.cell, *provider.atoms),
+        bohr=BOHR_TO_ANGSTROM, extra=extra,
+    )
+
+
+def _write_average(exciton, averages, report, used_files, bundle_prefix, force, *,
+                   grid, bohr, ref_atoms=None, extra=None):
+    fields = full_bse_fields(exciton)
+    ref_origin, ref_spacing, cell, numbers, positions = grid
+    output_directory = report["hole"]["output"].parent
+    density_unit = report["density_unit"]
     output_directory.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output_directory) as temporary_directory:
         temporary_directory = Path(temporary_directory)
         staged_cubes = []
         for label in ("hole", "electron"):
-            temporary_output = temporary_directory / output_paths[label].name
+            output = report[label]["output"]
+            temporary_output = temporary_directory / output.name
             comment = (
                 f"ExciView average {label} density; state={exciton.id}; "
                 f"retained_weight={report[label]['retained_weight']:.15g}; "
                 f"omitted_weight={report[label]['omitted_weight']:.15g}"
             )
-            with temporary_output.open("w") as file:
-                write_cube(
-                    file, ref_atoms, data=averages[label], origin=ref_origin, comment=comment
-                )
-            staged_cubes.append((temporary_output, output_paths[label]))
+            if fields:
+                comment += ("; fullbse=unrelaxed_difference_density; "
+                            f"promotion_number={fields['promotion_number']:.15g}")
+            if ref_atoms is None:
+                write_bvk_cube(temporary_output, averages[label], ref_origin, ref_spacing,
+                               numbers, positions, cube_output_unit=density_unit, comment=comment)
+                if density_unit == "bohr^-3":
+                    averages[label] *= bohr**3
+            else:
+                with temporary_output.open("w") as file:
+                    write_cube(
+                        file, ref_atoms, data=averages[label], origin=ref_origin, comment=comment
+                    )
+            staged_cubes.append((temporary_output, output))
 
         if bundle_prefix is None:
             _publish_files(staged_cubes, force=force)
         else:
             voxel_volume = abs(np.linalg.det(ref_spacing))
             integration_volume = (
-                voxel_volume / Bohr**3 if density_unit == "bohr^-3" else voxel_volume
+                voxel_volume / bohr**3 if density_unit == "bohr^-3" else voxel_volume
             )
             document = {
                 "schema_version": 1,
@@ -278,6 +372,8 @@ def sum_average_density(
                     for path in sorted(used_files)
                 ],
             }
+            document.update(extra or {})
+            document.update(fields or {})
             report["bundle"] = write_result_bundle(
                 bundle_prefix,
                 document,
@@ -286,9 +382,9 @@ def sum_average_density(
                     "electron_density": averages["electron"],
                     "origin_angstrom": ref_origin,
                     "spacing_angstrom": ref_spacing,
-                    "cell_angstrom": np.asarray(ref_atoms.cell),
-                    "atomic_numbers": ref_atoms.numbers,
-                    "positions_angstrom": ref_atoms.positions,
+                    "cell_angstrom": np.asarray(cell),
+                    "atomic_numbers": numbers,
+                    "positions_angstrom": positions,
                 },
                 force=force,
                 staged_files=staged_cubes,
