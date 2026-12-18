@@ -1040,6 +1040,7 @@ void MolecularLri::add_batched_screened(std::vector<Complex> &matrix,
     // cal_cvc_mo_k_onthefly. Per k pair:
     //   D[P][(m3 m4)] = sum_Q W_PQ(q) C^Q_{m3 m4}
     //   T[(m1 m2)][(m3 m4)] = sum_P C^P_{m1 m2} D[P][(m3 m4)]
+    // (or E = C^T W first when the left MO pair index is the narrower one)
     // and T is reordered into the (j,b,i,a) block layout.
     const std::size_t nocc = options_.nocc;
     const std::size_t nvirt = options_.nvirt;
@@ -1109,6 +1110,9 @@ void MolecularLri::add_batched_screened(std::vector<Complex> &matrix,
     std::vector<Complex> screened_contracted_right;
     auto screened_contracted_right_memory =
         watch_memory("screened_contracted_right", screened_contracted_right);
+    std::vector<Complex> screened_contracted_left;
+    auto screened_contracted_left_memory =
+        watch_memory("screened_contracted_left", screened_contracted_left);
     std::vector<Complex> screened_pair_product;
     auto screened_pair_product_memory =
         watch_memory("screened_pair_product", screened_pair_product);
@@ -1165,17 +1169,41 @@ void MolecularLri::add_batched_screened(std::vector<Complex> &matrix,
                 screened_seconds_coefficients += MPI_Wtime() - screened_coefficients_start;
 
                 const double screened_gemm_start = MPI_Wtime();
-                screened_contracted_right.resize(screened_auxiliary_rows * screened_right_width);
                 screened_pair_product.resize(screened_left_width * screened_right_width);
-                // D[P][(m3 m4)] = sum_Q W_PQ(q) C^Q_{m3 m4}
-                row_major_gemm('N', 'N', screened_auxiliary_rows, screened_right_width,
-                               screened_auxiliary_columns, screened_interaction_q.data(),
-                               screened_right_coefficients.data(),
-                               screened_contracted_right.data());
-                // T[(m1 m2)][(m3 m4)] = sum_P C^P_{m1 m2} D[P][(m3 m4)]
-                row_major_gemm('T', 'N', screened_left_width, screened_right_width,
-                               screened_auxiliary_rows, screened_left_coefficients.data(),
-                               screened_contracted_right.data(), screened_pair_product.data());
+                // T = C_left^T W C_right. Contract W with the narrower MO pair
+                // index first: the W product costs N_aux^2 times that width.
+                // For A the left index (j,i) has nocc^2 columns and the right
+                // index (b,a) has nvirt^2, so the left side goes first.
+                if (screened_left_width < screened_right_width)
+                {
+                    screened_contracted_left.resize(
+                        screened_left_width * screened_auxiliary_columns);
+                    // E[(m1 m2)][Q] = sum_P C^P_{m1 m2} W_PQ(q)
+                    row_major_gemm('T', 'N', screened_left_width, screened_auxiliary_columns,
+                                   screened_auxiliary_rows, screened_left_coefficients.data(),
+                                   screened_interaction_q.data(),
+                                   screened_contracted_left.data());
+                    // T[(m1 m2)][(m3 m4)] = sum_Q E[(m1 m2)][Q] C^Q_{m3 m4}
+                    row_major_gemm('N', 'N', screened_left_width, screened_right_width,
+                                   screened_auxiliary_columns, screened_contracted_left.data(),
+                                   screened_right_coefficients.data(),
+                                   screened_pair_product.data());
+                }
+                else
+                {
+                    screened_contracted_right.resize(
+                        screened_auxiliary_rows * screened_right_width);
+                    // D[P][(m3 m4)] = sum_Q W_PQ(q) C^Q_{m3 m4}
+                    row_major_gemm('N', 'N', screened_auxiliary_rows, screened_right_width,
+                                   screened_auxiliary_columns, screened_interaction_q.data(),
+                                   screened_right_coefficients.data(),
+                                   screened_contracted_right.data());
+                    // T[(m1 m2)][(m3 m4)] = sum_P C^P_{m1 m2} D[P][(m3 m4)]
+                    row_major_gemm('T', 'N', screened_left_width, screened_right_width,
+                                   screened_auxiliary_rows, screened_left_coefficients.data(),
+                                   screened_contracted_right.data(),
+                                   screened_pair_product.data());
+                }
                 screened_seconds_gemm += MPI_Wtime() - screened_gemm_start;
 
                 RI::Tensor<Complex> screened_block({nocc, nvirt, nocc, nvirt});
