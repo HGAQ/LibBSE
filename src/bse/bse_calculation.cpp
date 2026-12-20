@@ -63,7 +63,6 @@ void add_qp_diagonal(std::vector<Complex> &matrix,
     const int pair_dimension = options.nocc * options.nvirt;
     for (int ik = 0; ik != qp.nk; ++ik)
     {
-        const auto band_offset = static_cast<std::size_t>(ik) * qp.nbands;
         for (int i = 0; i != options.nocc; ++i)
         {
             for (int a = 0; a != options.nvirt; ++a)
@@ -72,11 +71,10 @@ void add_qp_diagonal(std::vector<Complex> &matrix,
                 const int local_row = descriptor.indx_g2l_r(global);
                 const int local_col = descriptor.indx_g2l_c(global);
                 if (local_row < 0 || local_col < 0) continue;
-                // A(k ia, k ia) += E_a(k) - E_i(k)
+                // A(k ia, k ia) += E_a(k+Q) - E_i(k)
                 matrix[static_cast<std::size_t>(local_row)
                        + static_cast<std::size_t>(local_col) * descriptor.lld()]
-                    += qp.energies_ry[band_offset + options.nocc + a]
-                       - qp.energies_ry[band_offset + i];
+                    += qp.transition_ry(ik, i, options.nocc + a);
             }
         }
     }
@@ -114,7 +112,7 @@ fs::path bse_matrix_file(const InputParameters &options,
 // channel matrix A or B, with global pair indices, so that the files of all
 // ranks together hold the full matrix. No data are gathered on one rank.
 //   pair index p = ik * nocc * nvirt + i * nvirt + a  (0-based)
-//   A(p,q) = delta_pq (e_a(k) - e_i(k)) + c_H * Hartree(p,q) + c_W * screened(p,q)
+//   A(p,q) = delta_pq (e_a(k+Q) - e_i(k)) + c_H * Hartree(p,q) + c_W * screened(p,q)
 //   B(p,q) = c_H * Hartree_B(p,q) + c_W * screened_B(p,q)
 //   full BSE: [[A, B], [-B^*, -A^*]] (X, Y) = E (X, Y)
 void write_bse_matrix_local(const fs::path &file,
@@ -150,9 +148,12 @@ void write_bse_matrix_local(const fs::path &file,
               " i, a count the occupied and empty bands of the BSE window"
               " from the lowest\n"
            << "# kernel coefficients: hartree " << coefficients.hartree
-           << " screened " << coefficients.screened << '\n'
-           << "# full BSE: [[A, B], [-conj(B), -conj(A)]]\n"
-           << "# columns: row col real imag (Ry)\n";
+           << " screened " << coefficients.screened << '\n';
+    if (options.finite_q())
+        output << "# hole k, electron k+Q (see exciton_momentum.dat)\n";
+    else
+        output << "# full BSE: [[A, B], [-conj(B), -conj(A)]]\n";
+    output << "# columns: row col real imag (Ry)\n";
     output << std::scientific << std::setprecision(16);
 
     for (int local_column = 0; local_column < descriptor.n_loc(); ++local_column)
@@ -209,13 +210,11 @@ IpaSolution solve_ipa_tda(const QuasiparticleBands &qp,
     auto gaps_memory = libbse::watch_memory("bse_calculation.gaps", gaps);
     for (int ik = 0; ik < qp.nk; ++ik)
     {
-        const auto offset = static_cast<std::size_t>(ik) * qp.nbands;
         for (int i = 0; i < options.nocc; ++i)
             for (int a = 0; a < options.nvirt; ++a)
             {
                 const int pair = ik * pair_dimension + i * options.nvirt + a;
-                gaps[pair] = qp.energies_ry[offset + options.nocc + a]
-                             - qp.energies_ry[offset + i];
+                gaps[pair] = qp.transition_ry(ik, i, options.nocc + a);
             }
     }
 
@@ -257,6 +256,14 @@ void run_bse(const InputParameters &options,
     MPI_Comm_size(dataset->comm_h.comm, &nranks);
     fs::create_directories(options.output_dir);
 
+    if (options.finite_q()
+        && (options.solve_full() || options.spectrum_only() || options.bse_solver == "lanczos"))
+        throw std::invalid_argument("finite bse_q requires a TDA calculation");
+
+    const auto momentum_path = fs::path(options.output_dir) / "exciton_momentum.dat";
+    if (!options.finite_q() && fs::exists(momentum_path))
+        throw std::invalid_argument("finite-Q output found, use a separate output_dir for Q=0");
+
     // Read quasiparticle bands from the dataset and report the gaps.
     QuasiparticleBands qp;
     auto qp_memory = watch_memory("qp", qp);
@@ -272,6 +279,20 @@ void run_bse(const InputParameters &options,
                       << qp.indirect_gap_ry * PARAM.constants.ry_to_ev << '\n'
                       << "  direct gap (eV): "
                       << qp.direct_gap_ry * PARAM.constants.ry_to_ev << '\n' << '\n';
+            if (options.finite_q())
+            {
+                const auto &q = qp.momentum.q();
+                std::cout << "  Q-sector gap (eV): "
+                          << qp.transition_gap_ry * PARAM.constants.ry_to_ev
+                          << "\n  Finite Q: skipping vertical optical spectra.\n";
+                std::ofstream map(momentum_path);
+                if (!map) throw std::runtime_error("cannot write exciton_momentum.dat");
+                map << std::setprecision(17) << "# Q (fractional) "
+                    << q[0] << ' ' << q[1] << ' ' << q[2]
+                    << "\n# hole k, electron k+Q (zero-based BSE grid indices)\n";
+                for (int k = 0; k < qp.nk; ++k)
+                    map << k << ' ' << qp.momentum.plus(k) << '\n';
+            }
         }
 
     }
@@ -417,6 +438,7 @@ void run_bse(const InputParameters &options,
                 channel.amplitudes_x);
         }
 
+        if (options.finite_q()) return;
         if (rank == 0)
             std::cout << "Preparing fine-grid velocity_mo for velocity gauge...\n";
         FineVelocityMo velocity;
@@ -905,9 +927,10 @@ void run_bse(const InputParameters &options,
                                   << " TDA lowest excitation (eV): "
                                   << solution.energies_ry.front()*PARAM.constants.ry_to_ev << '\n'
                                   << spin_type << " TDA binding energy (eV): "
-                                  << (qp.direct_gap_ry-solution.energies_ry.front())*PARAM.constants.ry_to_ev << '\n';
+                                  << (qp.transition_gap_ry-solution.energies_ry.front())*PARAM.constants.ry_to_ev << '\n';
                     }
                 }
+                if (options.finite_q()) continue;
                 FineVelocityMo velocity;
                 auto velocity_memory = watch_memory("velocity", velocity);
                 {
@@ -948,7 +971,7 @@ void run_bse(const InputParameters &options,
                               << channel.energies.front()
                                      * PARAM.constants.ry_to_ev << '\n'
                               << spin_type << " TDA binding energy (eV): "
-                              << (qp.direct_gap_ry - channel.energies.front())
+                              << (qp.transition_gap_ry - channel.energies.front())
                                      * PARAM.constants.ry_to_ev << '\n';
                 }
             }
@@ -962,7 +985,7 @@ void run_bse(const InputParameters &options,
                     channel.amplitudes_x);
             }
 
-            tda_solutions.push_back(std::move(channel));
+            if (!options.finite_q()) tda_solutions.push_back(std::move(channel));
         }
     }
     // full BSE calculation
@@ -1076,7 +1099,7 @@ void run_bse(const InputParameters &options,
                               << channel.energies.front()
                                      * PARAM.constants.ry_to_ev << '\n'
                               << spin_type << " full-BSE binding energy (eV): "
-                              << (qp.direct_gap_ry - channel.energies.front())
+                              << (qp.transition_gap_ry - channel.energies.front())
                                      * PARAM.constants.ry_to_ev << '\n';
                 }
             }

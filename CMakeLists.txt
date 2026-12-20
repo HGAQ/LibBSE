@@ -141,6 +141,15 @@ if(LIBBSE_BUILD_TESTING)
     set_tests_properties(LibBSE_memory_${ranks} PROPERTIES TIMEOUT 30)
   endforeach()
 
+  add_executable(test_finite_q regression_test/general_testcase/test_finite_q.cpp)
+  target_link_libraries(test_finite_q PRIVATE libbse_core)
+  foreach(ranks IN ITEMS 1 2 4)
+    add_test(NAME LibBSE_finite_q_${ranks}
+      COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${ranks} $<TARGET_FILE:test_finite_q>)
+    set_tests_properties(LibBSE_finite_q_${ranks} PROPERTIES PROCESSORS ${ranks}
+      ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1")
+  endforeach()
+
   add_executable(test_spectrum_mpi regression_test/general_testcase/test_spectrum_mpi.cpp)
   target_link_libraries(test_spectrum_mpi PRIVATE libbse_core)
   add_test(NAME LibBSE_spectrum_mpi
@@ -348,7 +357,7 @@ option(LIBBSE_TEST_REAL_SI "Register bundled Si 222 2v2c regression tests" ON)
 if(LIBBSE_BUILD_TESTING AND LIBBSE_TEST_REAL_SI)
   foreach(si_case IN ITEMS native_w chi0_headwing native_w_1v1c dynamic
       native_w_unbatched native_w_mpi2 chi0_headwing_mpi2 boundary
-      native_w_all_symmetry native_w_all_symmetry_mpi2 native_w_ab_mpi2)
+      native_w_all_symmetry native_w_all_symmetry_mpi2 native_w_ab_mpi2 finite_q)
     add_test(NAME LibBSE_real_Si222_${si_case}
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/regression_test/backend/run_real_si.py
         --executable $<TARGET_FILE:LibBSE>

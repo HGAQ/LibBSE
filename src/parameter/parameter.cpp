@@ -90,6 +90,31 @@ std::vector<std::string> parse_string_list(std::string value)
     return result;
 }
 
+std::array<double, 3> parse_momentum(std::string value)
+{
+    std::replace(value.begin(), value.end(), ',', ' ');
+    std::istringstream input(value);
+    std::array<double, 3> q{};
+    std::string token;
+    for (double &x : q)
+    {
+        if (!(input >> token)) throw std::invalid_argument("bse_q needs three coordinates");
+        const auto slash = token.find('/');
+        x = parse_double("bse_q", token.substr(0, slash));
+        if (slash != std::string::npos)
+        {
+            const double denominator = parse_double("bse_q", token.substr(slash + 1));
+            if (!std::isfinite(denominator) || denominator == 0.)
+                throw std::invalid_argument("invalid denominator in bse_q");
+            x /= denominator;
+        }
+        if (!std::isfinite(x)) throw std::invalid_argument("non-finite bse_q");
+        x -= std::floor(x + 0.5);
+    }
+    if (input >> token) throw std::invalid_argument("bse_q needs three coordinates");
+    return q;
+}
+
 // Three positive integers "n1 n2 n3" (commas allowed) of a uniform q grid.
 std::array<int, 3> parse_grid(const std::string &key, std::string value)
 {
@@ -167,6 +192,12 @@ double read_strict_2d_head_scale(const fs::path &input_dir)
 } // namespace
 
 Parameter PARAM;
+
+bool InputParameters::finite_q() const noexcept
+{
+    return std::any_of(bse_q.begin(), bse_q.end(),
+                       [](double x) { return x != std::round(x); });
+}
 
 bool InputParameters::solve_tda() const noexcept
 {
@@ -310,7 +341,9 @@ void Parameter::parse(const std::string &contents, const fs::path &base_director
         inp.bse_lanczos_max_steps = parse_integer("bse_lanczos_max_steps", value);
     if (auto value = take("bse_spin_types"); !value.empty())
         inp.bse_spin_types = parse_string_list(value);
+    if (auto value = take("bse_q"); !value.empty()) inp.bse_q = parse_momentum(value);
     if (auto value = take("bse_tda"); !value.empty()) inp.bse_tda = lower(value);
+    else if (inp.finite_q()) inp.bse_tda = "tda";
     if (auto value = take("bse_use_fine_kgrid"); !value.empty())
         inp.bse_use_fine_kgrid = parse_integer("bse_use_fine_kgrid", value);
     if (auto value = take("out_bse_ab"); !value.empty())
@@ -477,6 +510,15 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
             "bse_lanczos_tolerance and bse_lanczos_max_steps must be positive");
     if (inp.bse_tda != "tda" && inp.bse_tda != "full" && inp.bse_tda != "both")
         throw std::invalid_argument("bse_tda must be tda, full, or both");
+    if (inp.finite_q())
+    {
+        if (inp.solve_full() || inp.spectrum_only() || inp.bse_solver == "lanczos")
+            throw std::invalid_argument("finite bse_q supports TDA energies and amplitudes only");
+        if (!inp.ipa_only() && (!inp.bse_memory_optimized || inp.bse_ri_batch_blocks == 0))
+            throw std::invalid_argument("finite bse_q requires the batched RI path");
+        if (inp.bse_plasma_energy_ev > 0)
+            throw std::invalid_argument("effective dynamical screening does not support finite bse_q");
+    }
     if (inp.bse_spin_types.empty())
         throw std::invalid_argument("bse_spin_types must not be empty");
     std::set<std::string> unique_spin_types;
@@ -608,6 +650,7 @@ void Parameter::print(std::ostream &output) const
            << "  bse_2d_full_v_for_w: " << inp.bse_2d_full_v_for_w << '\n'
            << "  bse_3d_lr_correction: " << inp.bse_3d_lr_correction << '\n'
            << "  bse_3d_eps_inf: " << inp.bse_3d_eps_inf << '\n'
+           << "  bse_q: " << inp.bse_q[0] << ' ' << inp.bse_q[1] << ' ' << inp.bse_q[2] << '\n'
            << "  bse_tda: " << inp.bse_tda << '\n'
            << "  out_bse_ab: " << inp.out_bse_ab << '\n'
            << "  bse_use_fine_kgrid: " << inp.bse_use_fine_kgrid << '\n'

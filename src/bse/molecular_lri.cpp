@@ -187,7 +187,8 @@ std::vector<Complex> apply_wavefunction_gauge(
 
 MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
                            const InputParameters &options,
-                           const QuasiparticleBands &qp)
+                           const QuasiparticleBands &qp,
+                           InputSource source)
     : dataset_(dataset), options_(options), qp_(qp)
 {
     int rank = 0;
@@ -195,9 +196,13 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
     nk_ = dataset_.mf_band.get_n_kpoints();
     screened_period_ = dataset_.pbc.period_array;
     pair_dimension_ = options_.nocc * options_.nvirt;
-    log_.open(fs::path(options_.output_dir)
-              / ("libri_rank_" + std::to_string(rank) + ".log"));
-    if (!log_) throw std::runtime_error("cannot create LibRI log file");
+    // In-memory clients can leave the stream unopened to discard diagnostics.
+    if (!options_.output_dir.empty())
+    {
+        log_.open(fs::path(options_.output_dir)
+                  / ("libri_rank_" + std::to_string(rank) + ".log"));
+        if (!log_) throw std::runtime_error("cannot create LibRI log file");
+    }
 
     std::vector<KPoint> kpoints(static_cast<std::size_t>(nk_));
     auto kpoints_memory = libbse::watch_memory("molecular_lri.kpoints", kpoints);
@@ -206,9 +211,26 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
         const auto &k = dataset_.kfrac_band_list.at(static_cast<std::size_t>(ik));
         kpoints[static_cast<std::size_t>(ik)] = {k.x, k.y, k.z};
     }
+    momentum_ = ExcitonMomentum(kpoints, options_.bse_q);
+    if (momentum_.finite() && (!options_.bse_memory_optimized || options_.bse_ri_batch_blocks <= 0))
+        throw std::invalid_argument("finite bse_q requires the batched RI path");
     lr_.init(std::move(kpoints), options_.nocc, options_.nvirt);
     lr_.set_parallel(dataset_.comm_h.comm, dataset_.atoms.size(),
                      static_cast<std::size_t>(nk_), dataset_.pbc.period_array);
+    if (momentum_.finite())
+    {
+        // The pair decomposition still owns (hole k1, hole k2). Also
+        // transform the electron states needed by this rank, without
+        // creating additional k pairs or changing the BLACS descriptors.
+        std::set<int> needed(lr_.k_indices.begin(), lr_.k_indices.end());
+        for (int k : lr_.k1_indices) needed.insert(momentum_.plus(k));
+        for (int k : lr_.k2_indices)
+        {
+            needed.insert(momentum_.plus(k));
+            needed.insert(momentum_.minus(k));
+        }
+        lr_.k_indices.assign(needed.begin(), needed.end());
+    }
     memory_ = std::make_unique<MemoryWatch>([this](MemoryVisitor &v) {
         visit_memory(v, w_boundary_tensors_, "LibRI.w_boundary_tensors");
         visit_memory(v, hartree_coulomb_gamma_, "hartree_coulomb_gamma");
@@ -220,12 +242,17 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
     // Correct W(q) after its Fourier transform and before the RI contraction.
     if (options_.bse_w_boundary_average || options_.bse_2d_lr_correction
         || options_.bse_3d_lr_correction)
-        lr_.lrik.screened_q_correction = WBoundaryCorrection{this};
+        correct_w_ = [this](int i, int j, const KPoint &q, RI::Tensor<Complex> &w) {
+            apply_w_boundary_correction(i, j, q, w);
+        };
     build_exact_q_map();
     for (int kernel_atom = 0; kernel_atom != static_cast<int>(dataset_.atoms.size());
          ++kernel_atom)
         kernel_all_atoms_.push_back(kernel_atom);
-    use_shared_kernel_ = select_shared_kernel();
+    // The shared kernel contracts vertical band pairs with V(Gamma).
+    // Finite Q needs shifted electron states and V(Q) from the V(R) map.
+    use_shared_kernel_ = source == InputSource::dataset && !momentum_.finite()
+                         && select_shared_kernel();
     // The shared kernel transforms LibRPA's real RI tensors itself. Analytic
     // head and wings keep the complex LibRI copy: their tensors are owned by
     // single ranks and are gathered in initialize().
@@ -438,7 +465,7 @@ void MolecularLri::initialize(TensorMap<Complex> &Cs_in,
         }
         {
             ScopedTimer timer(global::profiler, "libri_Csk_ao_mo", "Transform RI coefficients AO to MO", dataset_.comm_h.comm);
-            lr_.cal_Csk_ao_mo("Cs_", log_);
+            if (!lr_.k_indices.empty()) lr_.cal_Csk_ao_mo("Cs_", log_);
         }
     }
     MemoryTracker::instance().checkpoint();
@@ -1079,7 +1106,7 @@ void build_dense_interaction_q(
     const RI::LRI_k<int, int, 3, Complex> &interaction_lrik,
     const std::string &interaction_save_name,
     const KPoint &interaction_q,
-    const bool interaction_apply_correction,
+    const std::function<void(int, int, const KPoint &, RI::Tensor<Complex> &)> &correct_w,
     const AuxiliaryLayout &interaction_row_layout,
     const AuxiliaryLayout &interaction_column_layout,
     std::vector<Complex> &interaction_dense_q)
@@ -1136,9 +1163,8 @@ void build_dense_interaction_q(
                                         interaction_pair_q, interaction_phase);
             }
         }
-        if (interaction_apply_correction && interaction_lrik.screened_q_correction)
-            interaction_lrik.screened_q_correction(interaction_row_atom, interaction_column_atom,
-                                                   interaction_q, interaction_pair_q);
+        if (correct_w)
+            correct_w(interaction_row_atom, interaction_column_atom, interaction_q, interaction_pair_q);
         if (interaction_pair_q.empty()) continue;
 
         const std::size_t interaction_block_rows =
@@ -1582,11 +1608,8 @@ void MolecularLri::add_batched_hartree(std::vector<Complex> &matrix,
                                        double coefficient, bool is_a)
 {
     // Hartree kernel of this rank's atom pairs (summed over ranks later):
-    //   A^H_{ia,jb}(k1,k2) = sum_{P in I, Q in J} C^P_{ia}(k1) V_PQ(q=0) C^Q_{jb}(k2)^*
-    //   (B: the same without the conjugation of C^Q).
-    // Step 1, once per k2:      D[P][jb] = sum_Q V_PQ(0) C^Q_{jb}(k2)
-    // Step 2, per (k1,k2) block: A[jb][ia] = sum_P D[P][jb] C^P_{ia}(k1)
-    // The block is stored as (j,b,i,a), as the LibRI on-the-fly kernel returns it.
+    // Rows are v(k1) c*(k1+Q). For A the columns are v*(k2) c(k2+Q),
+    // for B they are v(k2) c*(k2-Q). Both contractions use V(Q).
     const std::size_t nocc = options_.nocc;
     const std::size_t nvirt = options_.nvirt;
     const std::size_t hartree_pair_width = nocc * nvirt;
@@ -1629,9 +1652,8 @@ void MolecularLri::add_batched_hartree(std::vector<Complex> &matrix,
     const AuxiliaryLayout hartree_column_layout =
         build_auxiliary_layout(lr_.list_J, lr_.Csk_ao_mo, lr_.k_indices);
 
-    std::vector<Complex> hartree_coulomb_q0;
-    auto hartree_coulomb_q0_memory = watch_memory("hartree_coulomb_q0", hartree_coulomb_q0);
-    const Complex *hartree_coulomb_values = nullptr;
+    std::vector<Complex> hartree_coulomb_q;
+    auto hartree_coulomb_q_memory = watch_memory("hartree_coulomb_q", hartree_coulomb_q);
     std::vector<Complex> hartree_column_coefficients;
     auto hartree_column_coefficients_memory =
         watch_memory("hartree_column_coefficients", hartree_column_coefficients);
@@ -1652,11 +1674,11 @@ void MolecularLri::add_batched_hartree(std::vector<Complex> &matrix,
 
     if (hartree_batches > 0)
     {
-        // V_PQ(q=0) = sum_R V_PQ(R), built once for the whole stage.
+        // V_PQ(Q) = sum_R exp(i 2 pi Q.R) V_PQ(R), built once for the whole stage.
         const double hartree_interaction_start = MPI_Wtime();
-        build_dense_interaction_q(lr_.lrik, "Vs_", KPoint{0.0, 0.0, 0.0}, false,
+        build_dense_interaction_q(lr_.lrik, "Vs_", momentum_.q(), {},
                                   hartree_row_layout, hartree_column_layout,
-                                  hartree_coulomb_q0);
+                                  hartree_coulomb_q);
         hartree_seconds_interaction += MPI_Wtime() - hartree_interaction_start;
     }
     MemoryTracker::instance().checkpoint();
@@ -1694,13 +1716,14 @@ void MolecularLri::add_batched_hartree(std::vector<Complex> &matrix,
                     // C^Q_{jb}(k2) (conjugated for A), rows over list_J
                     build_stacked_mo_coefficients(
                         lr_.Csk_ao_mo, lr_.map_psi, hartree_column_layout,
-                        hartree_k2, hartree_k2, "O", "V", nocc, nvirt, is_a,
+                        hartree_k2, is_a ? momentum_.plus(hartree_k2) : momentum_.minus(hartree_k2),
+                        "O", "V", nocc, nvirt, is_a,
                         hartree_column_coefficients);
                     hartree_seconds_coefficients += MPI_Wtime() - hartree_coefficients_start;
                     const double hartree_gemm_start = MPI_Wtime();
-                    // D[P][jb] = sum_Q V_PQ(0) C^Q_{jb}(k2)
+                    // D[P][jb] = sum_Q V_PQ(Q) C^Q_{jb}(k2)
                     row_major_gemm('N', 'N', hartree_auxiliary_rows, hartree_pair_width,
-                                   hartree_auxiliary_columns, hartree_coulomb_q0.data(),
+                                   hartree_auxiliary_columns, hartree_coulomb_q.data(),
                                    hartree_column_coefficients.data(),
                                    hartree_contracted_columns.data()
                                        + (hartree_column - hartree_column_begin)
@@ -1718,7 +1741,7 @@ void MolecularLri::add_batched_hartree(std::vector<Complex> &matrix,
                 // C^P_{ia}(k1), rows over list_I
                 build_stacked_mo_coefficients(
                     lr_.Csk_ao_mo, lr_.map_psi, hartree_row_layout,
-                    hartree_k1, hartree_k1, "O", "V", nocc, nvirt, false,
+                    hartree_k1, momentum_.plus(hartree_k1), "O", "V", nocc, nvirt, false,
                     hartree_row_coefficients);
                 hartree_seconds_coefficients += MPI_Wtime() - hartree_coefficients_start;
                 for (std::size_t hartree_column = hartree_column_begin;
@@ -1750,7 +1773,7 @@ void MolecularLri::add_batched_hartree(std::vector<Complex> &matrix,
     }
     hartree_batch_blocks.clear();
     if (rank == 0)
-        std::cout << "RI streaming Hartree seconds on rank 0: V(q=0) "
+        std::cout << "RI streaming Hartree seconds on rank 0: V(Q) "
                   << hartree_seconds_interaction << ", MO coefficients "
                   << hartree_seconds_coefficients << ", gemm " << hartree_seconds_gemm
                   << ", block exchange " << hartree_seconds_exchange << std::endl;
@@ -1761,10 +1784,10 @@ void MolecularLri::add_batched_screened(std::vector<Complex> &matrix,
                                         double coefficient, bool is_a)
 {
     // Screened kernel of this rank's atom pairs (summed over ranks later):
-    //   A: A^W_{ia,jb}(k1,k2) = sum_{P in I, Q in J} C^P_{j*i}[k2,k1] W_PQ(q) C^Q_{b a*}[k2,k1]
-    //   B: B^W_{ia,jb}(k1,k2) = sum_{P in I, Q in J} C^P_{b*i}[k2,k1] W_PQ(q) C^Q_{j a*}[k2,k1]
-    // with q the canonical fine-mesh transfer of (k1,k2), as in LibRI
-    // cal_cvc_mo_k_onthefly. Per k pair:
+    // A pairs the holes (k2,k1) and electrons (k2+Q,k1+Q).
+    // B pairs (k2-Q,k1) and (k2,k1+Q). With the left coefficient
+    // conjugated on its first index, W takes q=k2-k1 and q=k2-k1-Q,
+    // respectively. The constant shift preserves grouping by transfer.
     //   D[P][(m3 m4)] = sum_Q W_PQ(q) C^Q_{m3 m4}
     //   T[(m1 m2)][(m3 m4)] = sum_P C^P_{m1 m2} D[P][(m3 m4)]
     // and T is reordered into the (j,b,i,a) block layout.
@@ -1797,7 +1820,13 @@ void MolecularLri::add_batched_screened(std::vector<Complex> &matrix,
             if (screened_use_hermitian
                 && !retain_screened_k_pair(screened_k_pair.first, screened_k_pair.second))
                 continue;
-            screened_pair_q.push_back(screened_q);
+            KPoint transfer = screened_q;
+            if (!is_a && momentum_.finite())
+            {
+                for (int d = 0; d < 3; ++d) transfer[d] -= momentum_.q()[d];
+                transfer = canonical_uniform_q(transfer, fine_qmesh_);
+            }
+            screened_pair_q.push_back(transfer);
             screened_pair_k.push_back(screened_k_pair);
         }
     const unsigned long long screened_batches =
@@ -1870,7 +1899,7 @@ void MolecularLri::add_batched_screened(std::vector<Complex> &matrix,
                 {
                     const double screened_interaction_start = MPI_Wtime();
                     // W_PQ(q) = sum_R exp(i 2 pi q.R) W_PQ(R) (+ boundary correction)
-                    build_dense_interaction_q(lr_.lrik, "Ws_", screened_q, true,
+                    build_dense_interaction_q(lr_.lrik, "Ws_", screened_q, correct_w_,
                                               screened_row_layout, screened_column_layout,
                                               screened_interaction_q);
                     screened_seconds_interaction += MPI_Wtime() - screened_interaction_start;
@@ -1879,15 +1908,15 @@ void MolecularLri::add_batched_screened(std::vector<Complex> &matrix,
                 }
 
                 const double screened_coefficients_start = MPI_Wtime();
-                // A: C^P_{j*i}[k2,k1]; B: C^P_{b*i}[k2,k1] (rows over list_I)
                 build_stacked_mo_coefficients(
-                    lr_.Csk_ao_mo, lr_.map_psi, screened_row_layout, screened_k2, screened_k1,
+                    lr_.Csk_ao_mo, lr_.map_psi, screened_row_layout,
+                    is_a ? screened_k2 : momentum_.minus(screened_k2), screened_k1,
                     screened_mo_types[0], screened_mo_types[1], nocc, nvirt, true,
                     screened_left_coefficients);
-                // A: C^Q_{b a*}[k2,k1]; B: C^Q_{j a*}[k2,k1] (rows over list_J)
                 build_stacked_mo_coefficients(
-                    lr_.Csk_ao_mo, lr_.map_psi, screened_column_layout, screened_k2,
-                    screened_k1, screened_mo_types[2], screened_mo_types[3], nocc, nvirt,
+                    lr_.Csk_ao_mo, lr_.map_psi, screened_column_layout,
+                    is_a ? momentum_.plus(screened_k2) : screened_k2,
+                    momentum_.plus(screened_k1), screened_mo_types[2], screened_mo_types[3], nocc, nvirt,
                     false, screened_right_coefficients);
                 screened_seconds_coefficients += MPI_Wtime() - screened_coefficients_start;
 
@@ -2035,7 +2064,7 @@ void MolecularLri::add_shared_hartree(std::vector<Complex> &matrix,
         }
         else
         {
-            build_dense_interaction_q(lr_.lrik, "Vs_", KPoint{0.0, 0.0, 0.0}, false,
+            build_dense_interaction_q(lr_.lrik, "Vs_", KPoint{0.0, 0.0, 0.0}, {},
                                       hartree_layout, hartree_layout, hartree_coulomb_q0);
             hartree_coulomb_values = hartree_coulomb_q0.data();
         }
@@ -2302,7 +2331,7 @@ void MolecularLri::add_shared_screened(std::vector<Complex> &matrix,
                     {
                         build_dense_interaction_q(
                             lr_.lrik, "Ws_", kernel_q_point(screened_q_index, fine_qmesh_),
-                            true, screened_layout, screened_layout, screened_interaction_q);
+                            correct_w_, screened_layout, screened_layout, screened_interaction_q);
                     }
                     screened_seconds_interaction += MPI_Wtime() - screened_interaction_start;
                     screened_cached_q_index = screened_q_index;
@@ -2540,6 +2569,29 @@ void MolecularLri::add_hartree_b(std::vector<Complex> &matrix,
         matrix, blocks, descriptor, nk_, pair_dimension_, coefficient);
 }
 
+// Only the legacy contraction builds W(q) inside LibRI. A stock LibRI
+// without the optional hook can still run all batched contractions.
+namespace
+{
+template<class LR, class Correction>
+auto set_legacy_correction(LR &lr, const Correction &correction, int)
+    -> decltype(lr.screened_q_correction = correction, void())
+{
+    lr.screened_q_correction = correction;
+}
+
+template<class LR, class Correction>
+void set_legacy_correction(LR &, const Correction &, ...)
+{
+    throw std::invalid_argument("legacy W corrections need LibRI screened_q_correction; use batched RI");
+}
+}
+
+void MolecularLri::prepare_legacy_screening()
+{
+    if (correct_w_) set_legacy_correction(lr_.lrik, correct_w_, 0);
+}
+
 void MolecularLri::add_screened_a(std::vector<Complex> &matrix,
                                   const librpa_int::ArrayDesc &descriptor,
                                   double coefficient)
@@ -2550,6 +2602,7 @@ void MolecularLri::add_screened_a(std::vector<Complex> &matrix,
         return;
     }
 
+    prepare_legacy_screening();
     auto blocks = lr_.cal_cvc_mo_k_onthefly(
         {"O", "O", "V", "V"}, "Ws_", true);
     auto blocks_memory = watch_memory("LibRI.blocks", blocks);
@@ -2567,6 +2620,7 @@ void MolecularLri::add_screened_b(std::vector<Complex> &matrix,
         return;
     }
 
+    prepare_legacy_screening();
     auto blocks = lr_.cal_cvc_mo_k_onthefly(
         {"V", "O", "O", "V"}, "Ws_", false);
     auto blocks_memory = watch_memory("LibRI.blocks", blocks);

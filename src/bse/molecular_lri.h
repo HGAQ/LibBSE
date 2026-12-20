@@ -4,6 +4,7 @@
 #include "bse_types.h"
 #include "interaction_ownership.h"
 #include "kernel_coefficients.h"
+#include "exciton_momentum.h"
 #include "lr_2d.h"
 #include "lr_3d.h"
 #include "molecular_lri_comm.h"
@@ -15,6 +16,7 @@
 #include <RI/physics/LR.h>
 
 #include <fstream>
+#include <functional>
 #include <map>
 #include <vector>
 
@@ -35,9 +37,13 @@ std::vector<Complex> apply_wavefunction_gauge(
 class MolecularLri
 {
 public:
+    // Callers supplying C, V and W as tensor maps need the LibRI path
+    // even on meshes eligible for the dataset's node-shared storage.
+    enum class InputSource { dataset, tensor_maps };
     MolecularLri(librpa_int::Dataset &dataset,
                  const InputParameters &options,
-                 const QuasiparticleBands &qp);
+                 const QuasiparticleBands &qp,
+                 InputSource source = InputSource::dataset);
 
     // Atoms whose interaction blocks this rank reads. Shared-interaction mode:
     // all atoms (interaction_ownership() then names the one rank of the node
@@ -116,7 +122,7 @@ public:
     void release_interactions();
 
 private:
-    // Memory-bounded path (bse_ri_batch_blocks > 0). The interaction V(q=0)
+    // Memory-bounded path (bse_ri_batch_blocks > 0). The interaction V(Q)
     // or W(q) is assembled once per q as a dense rank-local auxiliary matrix,
     // and each returned k-pair block is formed by two threaded BLAS-3 products.
     void add_batched(std::vector<Complex> &matrix,
@@ -160,15 +166,8 @@ private:
                              const librpa_int::ArrayDesc &descriptor,
                              double coefficient, bool is_a);
 
-    // LibRI calls this object with the atom pair, q, and the W(q) tensor.
-    struct WBoundaryCorrection
-    {
-        const MolecularLri *owner; // Non-owning; the callback stays inside owner.
-        void operator()(int iatom, int jatom, const KPoint &qfrac,
-                        RI::Tensor<Complex> &w_pair) const{
-            owner->apply_w_boundary_correction(iatom, jatom, qfrac, w_pair);
-        }
-    };
+    std::function<void(int, int, const KPoint &, RI::Tensor<Complex> &)> correct_w_;
+    void prepare_legacy_screening();
 
     // Add the boundary correction to w_boundary_pair in place.
     void apply_w_boundary_correction(
@@ -184,6 +183,7 @@ private:
     LongRange3DState lr_3d_;
     std::array<int, 3> fine_qmesh_{0, 0, 0};
     std::array<int, 3> screened_period_{};
+    ExcitonMomentum momentum_;
     int nk_ = 0;
     int pair_dimension_ = 0;
     bool use_shared_kernel_ = false;

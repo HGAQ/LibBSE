@@ -1,6 +1,7 @@
 #pragma once
 
 #include "parameter/parameter.h"
+#include "exciton_momentum.h"
 
 #include <RI/global/Tensor.h>
 
@@ -30,6 +31,15 @@ struct QuasiparticleBands
     std::vector<double> energies_ry;
     double indirect_gap_ry = 0.0;
     double direct_gap_ry = 0.0;
+    double transition_gap_ry = 0.0;
+    ExcitonMomentum momentum;
+
+    // Absolute band indices within the selected window.
+    double transition_ry(int k, int v, int c) const
+    {
+        return energies_ry[static_cast<std::size_t>(momentum.plus(k)) * nbands + c]
+             - energies_ry[static_cast<std::size_t>(k) * nbands + v];
+    }
 };
 
 struct EigenSolution

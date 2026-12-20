@@ -100,6 +100,7 @@
   <a href="#bse_lanczos_tolerance">bse_lanczos_tolerance</a>
   <a href="#bse_lanczos_max_steps">bse_lanczos_max_steps</a>
   <a href="#bse_spin_types">bse_spin_types</a>
+  <a href="#bse_q">bse_q</a>
   <a href="#bse_tda">bse_tda</a>
   <b>Dynamical kernel</b>
   <a href="#bse_plasma_energy_ev">bse_plasma_energy_ev</a>
@@ -404,10 +405,16 @@ out_bse_eigenvectors  false</pre>
 <p>Which channels to solve; each gets its own matrix and its own output files. The coefficients are in the <a href="#equations">equations</a> table. <code>singlet</code> is the optical one. <code>singlet</code> and <code>rpa</code> use the bare exchange term \(V\), built from the RI coefficients; <code>singlet</code> and <code>triplet</code> need screening; <code>ipa</code> alone needs <a href="#bse_tda"><code>bse_tda tda</code></a>. The default solves two channels, which doubles the time; the examples set <code>singlet</code> only.</p>
 </div>
 
+<div class="opt" id="bse_q"><h3><a href="#bse_q">bse_q</a></h3>
+<p class="meta"><b>three fractional reciprocal coordinates</b> · default <code>0 0 0</code></p>
+<p>Exciton momentum Q pairs a hole at k with an electron at k+Q. Enter decimals or fractions. For example, <code>bse_q 1/3 0 0</code> requires a multiple of three points along the first direction. Translation by Q must permute the complete uniform BSE mesh.</p>
+<p>At finite Q the <code>LibBSE</code> executable solves the static TDA problem or computes independent-particle transitions. Interacting channels require <a href="#bse_memory_optimized"><code>bse_memory_optimized true</code></a> and a positive <a href="#bse_ri_batch_blocks"><code>bse_ri_batch_blocks</code></a>. The driver writes the zero-based hole and electron indices to <code>exciton_momentum.dat</code> and skips vertical spectra. Use a separate output directory for each Q. Spectrum restarts and dynamical corrections are unavailable at finite Q.</p>
+</div>
+
 <div class="opt" id="bse_tda"><h3><a href="#bse_tda">bse_tda</a></h3>
-<p class="meta"><b>string</b> · default <code>both</code> · values <code>tda</code>, <code>full</code>, <code>both</code></p>
+<p class="meta"><b>string</b> · default <code>both</code> at zero momentum, <code>tda</code> at finite momentum · values <code>tda</code>, <code>full</code>, <code>both</code></p>
 <p><code>tda</code> diagonalizes \(A\) only. <code>full</code> solves the coupled problem with \(A\) and \(B\) through the ELPA skew-symmetric interface and writes energies and X/Y amplitudes with a <code>full</code> tag in the file name. <code>both</code> does the two in turn for every channel. The full problem is twice the size, so budget \(2 \times 16 N^2\) bytes. The effective dynamical kernel requires <code>tda</code>.</p>
-<div class="warn">The default is <code>both</code>. Write <code>bse_tda tda</code> unless you really want both sets.</div>
+<div class="warn">The driver accepts <code>full</code> and <code>both</code> only at zero exciton momentum. See <a href="#bse_q"><code>bse_q</code></a>.</div>
 </div>
 
 <h2>Dynamical kernel</h2>

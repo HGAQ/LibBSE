@@ -22,7 +22,8 @@ int main(int argc,char **argv) {
         const auto qp=libbse::read_qp_bands(options,*ds);
         libbse::apply_wavefunction_gauge(*ds,options,qp);
         auto bare=LibRPA_API::build_bare_coulomb(*ds);
-        libbse::MolecularLri molecular(*ds,options,qp);
+        using Lri = libbse::MolecularLri;
+        Lri molecular(*ds, options, qp, Lri::InputSource::tensor_maps);
         libbse::Chi0Screening dielectric(options,*ds);
         auto screened=libbse::read_aims_screened_interaction(options,*ds,
             molecular.local_i_atoms(),molecular.local_j_atoms(),&dielectric);

@@ -105,6 +105,9 @@ struct InputParameters
     int bse_lanczos_max_steps = 5000;
     std::vector<std::string> bse_spin_types{"singlet", "triplet"};
     std::string bse_tda = "both";
+    // Total exciton momentum in fractional reciprocal coordinates.
+    std::array<double, 3> bse_q{};
+    bool finite_q() const noexcept;
     int bse_use_fine_kgrid = 1;
     // Write the assembled BSE matrices A (and B for the full BSE) of every
     // spin channel: one text file per MPI rank with its local block-cyclic

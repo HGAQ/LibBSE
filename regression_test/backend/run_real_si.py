@@ -140,18 +140,53 @@ def check_bse_ab_output(output, dimension, ranks):
     return bse_ab_metrics
 
 
+def check_finite_q(executable, work):
+    """Validate a nonvertical ELPA run without any optical input or output."""
+    fixture = work / 'fixture'
+    (fixture / 'electronic/velocity_matrix').unlink(missing_ok=True)
+    options = options_for(fixture, {'options': {
+        'bse_q': '1/2 0 0', 'screened_format': 'fhi_aims_w',
+        'bse_spin_types': 'singlet triplet ipa', 'out_bse_ab': 'true',
+        'bse_ri_batch_blocks': '3'}})
+    del options['bse_tda']  # finite Q defaults to TDA
+    reference = {}
+    for ranks in (1, 2):
+        case = work / f'mpi{ranks}'
+        options['out_bse_eigenvectors'] = 'true' if ranks == 1 else 'false'
+        run_bse(executable, case, options, ranks)
+        output = case / 'libbse.d'
+        if any(output.glob('spectrum_*')) or any(output.glob('oscillator_strength_*')):
+            raise ValueError('finite Q produced a vertical optical observable')
+        k = np.arange(8)
+        np.testing.assert_array_equal(np.loadtxt(output / 'exciton_momentum.dat'),
+                                      np.column_stack((k, (k + 4) % 8)))
+        for spin in ('singlet', 'triplet', 'ipa'):
+            a, count = read_bse_matrix(output, 'A', spin, 32)
+            if count != ranks:
+                raise ValueError('wrong number of distributed A files')
+            np.testing.assert_allclose(a, a.conj().T, atol=1e-10, rtol=0)
+            energies = np.loadtxt(output / f'Excitation_Energy_{spin}.dat')
+            np.testing.assert_allclose(energies, np.linalg.eigvalsh(a), atol=1e-8, rtol=0)
+            if ranks == 1:
+                reference[spin] = a
+            else:
+                np.testing.assert_allclose(a, reference[spin], atol=1e-10, rtol=0)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--executable', type=Path, required=True)
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--case', required=True)
     args = parser.parse_args()
-    definition = tomllib.loads((FIXTURE_ROOT / 'cases.toml').read_text())[args.case]
     work = (args.work / (args.case + '_' + str(time.time_ns()))).resolve()
     work.mkdir(parents=True)
     extract_verified('inputs.tar.xz', work / 'fixture')
-    extract_verified('references.tar.gz', work / 'references')
     restore_screening(work / 'fixture')
+    if args.case == 'finite_q':
+        return check_finite_q(args.executable.resolve(), work)
+    definition = tomllib.loads((FIXTURE_ROOT / 'cases.toml').read_text())[args.case]
+    extract_verified('references.tar.gz', work / 'references')
     symmetry_metrics = None
     if definition.get('w_all_symmetry', False):
         extract_verified('w_all_symmetry.tar.xz', work / 'fixture')

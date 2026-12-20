@@ -172,6 +172,19 @@ void test_velocity_kgrid_options()
             "IPA was treated as needing chi0 head/wing");
 }
 
+void test_exciton_momentum()
+{
+    libbse::Parameter parameter;
+    parameter.parse("input_dir data\nbse_q 1/3, -0.25, 0\n", "/tmp");
+    require(parameter.inp.finite_q() && !parameter.inp.solve_full() && parameter.inp.solve_tda()
+            && parameter.inp.bse_q == std::array<double,3>{1./3, -.25, 0.},
+            "finite bse_q or the TDA default was not parsed correctly");
+    libbse::Parameter gamma;
+    gamma.parse("input_dir data\nbse_q 1 -1 0\nbse_tda both\n", "/tmp");
+    require(!gamma.inp.finite_q() && gamma.inp.solve_full(),
+            "reciprocal translations should retain the vertical solver");
+}
+
 void test_invalid_or_unsupported_parameters_are_rejected()
 {
     const auto rejected = [](const std::string &contents)
@@ -188,6 +201,12 @@ void test_invalid_or_unsupported_parameters_are_rejected()
         return false;
     };
 
+    for (const char *value : {"1/3 0", "0 0 0 0", "nan 0 0", "1/0 0 0", "1/2/3 0 0"})
+        require(rejected(std::string("bse_q ") + value + "\n"), "invalid bse_q was accepted");
+    for (const char *option : {"bse_tda full", "bse_tda both", "bse_solver spectrum",
+                               "bse_ri_batch_blocks 0", "bse_memory_optimized false"})
+        require(rejected(std::string("bse_q 1/3 0 0\n") + option + "\n"),
+                std::string("finite bse_q accepted ") + option);
     require(rejected("screened_format librpa_chi0\nbse_plasma_energy_ev 15\nbse_tda tda\nbse_spin_types ipa\n"), "IPA silently accepted an effective screening model");
     require(rejected("bse_plasma_energy_ev nan\n"), "nonfinite plasma energy was accepted");
     require(rejected("bse_plasma_energy_ev 15\nbse_tda tda\n"), "dynamic model accepted a W-only input");
@@ -230,6 +249,8 @@ void test_invalid_or_unsupported_parameters_are_rejected()
     const std::string lanczos_input =
         "bse_solver lanczos\nbse_spin_types singlet\nbse_tda tda\nout_bse_eigenvectors false\n";
     require(!rejected(lanczos_input), "a valid Lanczos input was rejected");
+    require(rejected(lanczos_input + "bse_q 1/3 0 0\n"),
+            "the vertical Lanczos spectrum was accepted at finite momentum");
     require(rejected("bse_solver lanczos\nbse_spin_types singlet\nbse_tda tda\n"),
             "bse_solver lanczos was accepted with eigenvector output");
     require(rejected("bse_solver lanczos\nbse_spin_types singlet triplet\nbse_tda tda\nout_bse_eigenvectors false\n"),
@@ -543,6 +564,7 @@ int main()
         test_out_bse_ab_and_hermitian_default();
         test_coarse_kgrid_mode();
         test_velocity_kgrid_options();
+        test_exciton_momentum();
         test_invalid_or_unsupported_parameters_are_rejected();
         test_long_range_parameter_validation_accepts_valid_combinations();
         test_long_range_sidecar_is_validated_early();

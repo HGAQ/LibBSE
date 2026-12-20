@@ -290,6 +290,20 @@ void test_coarse_qp_reader(const fs::path &input_dir)
     if (std::abs(qp.direct_gap_ry - 0.7) > 1.0e-13
         || std::abs(qp.indirect_gap_ry - 0.7) > 1.0e-13)
         throw std::runtime_error("coarse-grid quasiparticle gap is incorrect");
+
+    // Keep the rounded 1/7 input above for the nonuniform vertical case.
+    std::ifstream input(input_dir / "energy_qp");
+    std::string text((std::istreambuf_iterator<char>(input)), {});
+    text.replace(text.find("0.1429"), 6, "0.5000");
+    std::ofstream(input_dir / "energy_qp") << text;
+    dataset.kfrac_band_list[1].x = 0.5;
+    options.bse_q = {0.5, 0., 0.};
+    const auto shifted = libbse::read_qp_bands(options, dataset);
+    if (std::abs(shifted.transition_ry(0, 0, 1) - 0.9) > 1.e-13
+        || std::abs(shifted.transition_ry(1, 0, 1) - 0.8) > 1.e-13
+        || std::abs(shifted.transition_gap_ry - 0.8) > 1.e-13
+        || std::abs(shifted.direct_gap_ry - 0.7) > 1.e-13)
+        throw std::runtime_error("finite-Q quasiparticle gap is incorrect");
 }
 
 void test_aims_reader_view(const fs::path &input_dir, const fs::path &output_dir)

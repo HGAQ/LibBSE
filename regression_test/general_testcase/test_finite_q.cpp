@@ -1,0 +1,158 @@
+#include "bse/molecular_lri.h"
+#include "interface/librpa_api.h"
+
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+namespace
+{
+using libbse::Complex;
+using Blocks = libbse::TensorMap<Complex>;
+
+// One translated, asymmetric RI block on a shuffled, shifted k mesh.
+// The complex phases distinguish the two orientations of a pair product.
+constexpr int nk = 4;
+constexpr double x[nk]{0.375, -0.125, 0.125, -0.375};
+constexpr double coeff[2][2]{{0.21, 0.63}, {-0.42, 0.95}};
+constexpr double tau = 2 * libbse::Constants::pi;
+
+Complex orbital(int k, int band, int i)
+{
+    const double a = 0.35 + k * 0.17;
+    if (i == 0) return band == 0 ? std::cos(a) : -std::sin(a);
+    return std::polar(band == 0 ? std::sin(a) : std::cos(a), 0.42 * k);
+}
+
+Complex product(int k, int m, int l, int n)
+{
+    Complex value{};
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j)
+            value += coeff[i][j] * (
+                std::conj(orbital(k,m,i)) * orbital(l,n,j) * std::polar(1., tau*x[l])
+              + std::conj(orbital(k,m,j)) * orbital(l,n,i) * std::polar(1., -tau*x[k]));
+    return value;
+}
+
+int shifted(int k, double q)
+{
+    for (int l = 0; l < nk; ++l)
+        if (std::abs(std::remainder(x[l] - x[k] - q, 1.)) < 1.e-12) return l;
+    throw std::runtime_error("missing reference k point");
+}
+
+Blocks interaction(double onsite, double neighbor)
+{
+    Blocks out;
+    for (int r : {-1, 0, 1})
+    {
+        RI::Tensor<Complex> t({1, 1});
+        t(0,0) = r == 0 ? onsite : neighbor;
+        out[0][{0, {r,0,0}}] = t;
+    }
+    return out;
+}
+
+void check(librpa_int::Dataset &ds, double q, bool interpolate = false)
+{
+    libbse::InputParameters options;
+    options.output_dir.clear();
+    options.nocc = options.nvirt = 1;
+    options.bse_q = {q, 0, 0};
+    options.bse_ri_batch_blocks = 3;
+    options.bse_w_boundary_average = interpolate;
+    libbse::QuasiparticleBands qp;
+    qp.nk = nk;
+    qp.nbands = 2;
+    libbse::MolecularLri lri(ds, options, qp, libbse::MolecularLri::InputSource::tensor_maps);
+    Blocks cs, vs = interaction(2., 0.3), ws = interaction(1., 0.2);
+    if (interpolate)
+    {
+        // Coarse W(0)=1.4, W(1/2)=0.6. The two-cell inverse transform has
+        // a single Nyquist image. Averaging its phase recovers W(+/-1/4)=1.
+        lri.set_screened_period({2,1,1});
+        ws[0].erase({0, {-1,0,0}});
+        ws[0].at({0, {1,0,0}})(0,0) = 0.4;
+    }
+    RI::Tensor<Complex> t({1,2,2});
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j)
+            t(0,i,j) = coeff[i][j];
+    cs[0][{0,{1,0,0}}] = t;
+    lri.initialize(cs, vs, ws);
+
+    librpa_int::ArrayDesc desc(ds.blacs_h);
+    if (desc.init(nk,nk,1,1,0,0)) throw std::runtime_error("descriptor failed");
+    std::vector<Complex> xa(static_cast<std::size_t>(desc.lld()) * desc.n_loc());
+    auto xb = xa, da = xa, db = xa;
+    // LibBSE's matrix output is in Ry. Compare in the input unit (Ha).
+    lri.add_hartree_a(xa, desc, 0.5);
+    lri.add_hartree_b(xb, desc, 0.5);
+    lri.add_screened_a(da, desc, 0.5);
+    lri.add_screened_b(db, desc, 0.5);
+    const double v = 2. + 0.6 * std::cos(tau*q);
+    auto w = [](double p) { return 1. + 0.4 * std::cos(tau*p); };
+    for (int col = 0; col < desc.n_loc(); ++col)
+        for (int row = 0; row < desc.m_loc(); ++row)
+        {
+            const int k = desc.indx_l2g_r(row), l = desc.indx_l2g_c(col);
+            const int a = shifted(k,q), b = shifted(l,q), d = shifted(l,-q);
+            const auto idx = row + col * desc.lld();
+            auto expect = [&](const char *name, Complex actual, Complex ref) {
+                if (!(std::abs(actual - ref/double(nk)) < 1.e-11))
+                {
+                    std::cerr << name << " Q=" << q << " k,l=" << k << ',' << l
+                              << " got " << actual << " expected " << ref/double(nk) << '\n';
+                    throw std::runtime_error("finite-Q RI matrix mismatch");
+                }
+            };
+            const auto p = std::conj(product(k,0,a,1));
+            expect("XA", xa[idx], p * v * product(l,0,b,1));
+            expect("XB", xb[idx], p * v * std::conj(product(l,0,d,1)));
+            expect("DA", da[idx], std::conj(product(k,0,l,0)) * w(x[l]-x[k]) * product(a,1,b,1));
+            expect("DB", db[idx], std::conj(product(l,0,a,1) * product(k,0,d,1)) * w(x[a]-x[l]));
+        }
+}
+
+void run()
+{
+    librpa_int::Dataset ds(MPI_COMM_WORLD);
+    ds.atoms.types[0] = 1;
+    ds.atoms.coords[0] = librpa_int::coord_t(0,0,0);
+    ds.basis_aux = librpa_int::AtomicBasis(std::vector<std::size_t>{1});
+    ds.basis_wfc = librpa_int::AtomicBasis(std::vector<std::size_t>{2});
+    ds.pbc.set_latvec({8.,0.,0.,0.,8.,0.,0.,0.,8.});
+    ds.pbc.set_period(nk,1,1);
+    ds.mf_band = librpa_int::MeanField(1,nk,2,2);
+    for (int k = 0; k < nk; ++k)
+    {
+        ds.kfrac_band_list.emplace_back(x[k],0,0);
+        auto &u = ds.mf_band.get_eigenvectors()[0][0][k];
+        u.create(2,2);
+        for (int m = 0; m < 2; ++m)
+            for (int i = 0; i < 2; ++i)
+                u(m,i) = orbital(k,m,i);
+    }
+    for (double q : {0., 0.25, -0.25, 0.5, 1.25}) check(ds, q);
+    check(ds, 0.25, true);
+    try { check(ds, 1./3); }
+    catch (const std::invalid_argument &) { return; }
+    throw std::runtime_error("incommensurate Q was accepted");
+}
+}
+
+int main(int argc, char **argv)
+{
+    int provided;
+    MPI_Init_thread(&argc, &argv, MPI_THREAD_MULTIPLE, &provided);
+    LibRPA_API::initialize();
+    try { run(); }
+    catch (const std::exception &error)
+    {
+        std::cerr << error.what() << '\n';
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
+    LibRPA_API::finalize();
+    MPI_Finalize();
+}
