@@ -20,6 +20,9 @@
 #include <map>
 #include <vector>
 
+#define LIBBSE_HAS_MOMENTUM_REUSE 1
+#define LIBBSE_HAS_TENSOR_MAP_INPUT 1
+
 namespace libbse
 {
 
@@ -40,10 +43,18 @@ public:
     // Callers supplying C, V and W as tensor maps need the LibRI path
     // even on meshes eligible for the dataset's node-shared storage.
     enum class InputSource { dataset, tensor_maps };
+    // A scan needs every electron k on ranks owning a hole pair. Single-Q
+    // callers keep the original, smaller local set of shifted wavefunctions.
+    enum class MomentumScope { single, all };
     MolecularLri(librpa_int::Dataset &dataset,
                  const InputParameters &options,
                  const QuasiparticleBands &qp,
+                 MomentumScope scope = MomentumScope::single,
                  InputSource source = InputSource::dataset);
+
+    // In all-momenta mode, switch the electron permutations without
+    // rebuilding the AO-to-MO or interaction data.
+    void set_momentum(const KPoint &q);
 
     // Atoms whose interaction blocks this rank reads. Shared-interaction mode:
     // all atoms (interaction_ownership() then names the one rank of the node
@@ -183,6 +194,7 @@ private:
     LongRange3DState lr_3d_;
     std::array<int, 3> fine_qmesh_{0, 0, 0};
     std::array<int, 3> screened_period_{};
+    MomentumScope scope_;
     ExcitonMomentum momentum_;
     int nk_ = 0;
     int pair_dimension_ = 0;

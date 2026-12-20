@@ -188,8 +188,8 @@ std::vector<Complex> apply_wavefunction_gauge(
 MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
                            const InputParameters &options,
                            const QuasiparticleBands &qp,
-                           InputSource source)
-    : dataset_(dataset), options_(options), qp_(qp)
+                           MomentumScope scope, InputSource source)
+    : dataset_(dataset), options_(options), qp_(qp), scope_(scope)
 {
     int rank = 0;
     MPI_Comm_rank(dataset_.comm_h.comm, &rank);
@@ -212,12 +212,23 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
         kpoints[static_cast<std::size_t>(ik)] = {k.x, k.y, k.z};
     }
     momentum_ = ExcitonMomentum(kpoints, options_.bse_q);
-    if (momentum_.finite() && (!options_.bse_memory_optimized || options_.bse_ri_batch_blocks <= 0))
-        throw std::invalid_argument("finite bse_q requires the batched RI path");
+    if ((momentum_.finite() || scope_ == MomentumScope::all)
+        && (!options_.bse_memory_optimized || options_.bse_ri_batch_blocks <= 0))
+        throw std::invalid_argument("finite bse_q or a momentum scan requires the batched RI path");
     lr_.init(std::move(kpoints), options_.nocc, options_.nvirt);
     lr_.set_parallel(dataset_.comm_h.comm, dataset_.atoms.size(),
                      static_cast<std::size_t>(nk_), dataset_.pbc.period_array);
-    if (momentum_.finite())
+    if (scope_ == MomentumScope::all)
+    {
+        // The union of k +/- Q over the fine mesh is the complete mesh.
+        // Neither atom ownership nor the parallel (k1,k2) work list changes.
+        if (!lr_.k_indices.empty())
+        {
+            lr_.k_indices.resize(nk_);
+            std::iota(lr_.k_indices.begin(), lr_.k_indices.end(), 0);
+        }
+    }
+    else if (momentum_.finite())
     {
         // The pair decomposition still owns (hole k1, hole k2). Also
         // transform the electron states needed by this rank, without
@@ -251,8 +262,8 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
         kernel_all_atoms_.push_back(kernel_atom);
     // The shared kernel contracts vertical band pairs with V(Gamma).
     // Finite Q needs shifted electron states and V(Q) from the V(R) map.
-    use_shared_kernel_ = source == InputSource::dataset && !momentum_.finite()
-                         && select_shared_kernel();
+    use_shared_kernel_ = source == InputSource::dataset && scope_ == MomentumScope::single
+                         && !momentum_.finite() && select_shared_kernel();
     // The shared kernel transforms LibRPA's real RI tensors itself. Analytic
     // head and wings keep the complex LibRI copy: their tensors are owned by
     // single ranks and are gathered in initialize().
@@ -333,6 +344,14 @@ bool MolecularLri::select_shared_kernel() const
     MPI_Allreduce(&kernel_rank_is_complete, &kernel_all_ranks_complete, 1, MPI_INT, MPI_MIN,
                   dataset_.comm_h.comm);
     return kernel_all_ranks_complete == 1;
+}
+
+void MolecularLri::set_momentum(const KPoint &q)
+{
+    if (scope_ != MomentumScope::all)
+        throw std::logic_error("set_momentum requires MomentumScope::all");
+    // Validate first. An invalid request leaves the previous sector usable.
+    momentum_ = ExcitonMomentum(lr_.kindex_map, q);
 }
 
 // Add [averaged phase - original phase] * W_ij(R) for boundary cells.

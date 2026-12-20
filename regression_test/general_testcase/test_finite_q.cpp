@@ -54,7 +54,7 @@ Blocks interaction(double onsite, double neighbor)
     return out;
 }
 
-void check(librpa_int::Dataset &ds, double q, bool interpolate = false)
+void check(librpa_int::Dataset &ds, double q, bool interpolate = false, bool scan = false)
 {
     libbse::InputParameters options;
     options.output_dir.clear();
@@ -65,7 +65,9 @@ void check(librpa_int::Dataset &ds, double q, bool interpolate = false)
     libbse::QuasiparticleBands qp;
     qp.nk = nk;
     qp.nbands = 2;
-    libbse::MolecularLri lri(ds, options, qp, libbse::MolecularLri::InputSource::tensor_maps);
+    using Scope = libbse::MolecularLri::MomentumScope;
+    libbse::MolecularLri lri(ds, options, qp, scan ? Scope::all : Scope::single,
+                             libbse::MolecularLri::InputSource::tensor_maps);
     Blocks cs, vs = interaction(2., 0.3), ws = interaction(1., 0.2);
     if (interpolate)
     {
@@ -82,37 +84,54 @@ void check(librpa_int::Dataset &ds, double q, bool interpolate = false)
     cs[0][{0,{1,0,0}}] = t;
     lri.initialize(cs, vs, ws);
 
-    librpa_int::ArrayDesc desc(ds.blacs_h);
-    if (desc.init(nk,nk,1,1,0,0)) throw std::runtime_error("descriptor failed");
-    std::vector<Complex> xa(static_cast<std::size_t>(desc.lld()) * desc.n_loc());
-    auto xb = xa, da = xa, db = xa;
-    // LibBSE's matrix output is in Ry. Compare in the input unit (Ha).
-    lri.add_hartree_a(xa, desc, 0.5);
-    lri.add_hartree_b(xb, desc, 0.5);
-    lri.add_screened_a(da, desc, 0.5);
-    lri.add_screened_b(db, desc, 0.5);
-    const double v = 2. + 0.6 * std::cos(tau*q);
-    auto w = [](double p) { return 1. + 0.4 * std::cos(tau*p); };
-    for (int col = 0; col < desc.n_loc(); ++col)
-        for (int row = 0; row < desc.m_loc(); ++row)
+    auto verify = [&](double q) {
+        librpa_int::ArrayDesc desc(ds.blacs_h);
+        if (desc.init(nk,nk,1,1,0,0)) throw std::runtime_error("descriptor failed");
+        std::vector<Complex> xa(static_cast<std::size_t>(desc.lld()) * desc.n_loc());
+        auto xb = xa, da = xa, db = xa;
+        // LibBSE's matrix output is in Ry. Compare in the input unit (Ha).
+        lri.add_hartree_a(xa, desc, 0.5);
+        lri.add_hartree_b(xb, desc, 0.5);
+        lri.add_screened_a(da, desc, 0.5);
+        lri.add_screened_b(db, desc, 0.5);
+        const double v = 2. + 0.6 * std::cos(tau*q);
+        auto w = [](double p) { return 1. + 0.4 * std::cos(tau*p); };
+        for (int col = 0; col < desc.n_loc(); ++col)
+            for (int row = 0; row < desc.m_loc(); ++row)
+            {
+                const int k = desc.indx_l2g_r(row), l = desc.indx_l2g_c(col);
+                const int a = shifted(k,q), b = shifted(l,q), d = shifted(l,-q);
+                const auto idx = row + col * desc.lld();
+                auto expect = [&](const char *name, Complex actual, Complex ref) {
+                    if (!(std::abs(actual - ref/double(nk)) < 1.e-11))
+                    {
+                        std::cerr << name << " Q=" << q << " k,l=" << k << ',' << l
+                                  << " got " << actual << " expected " << ref/double(nk) << '\n';
+                        throw std::runtime_error("finite-Q RI matrix mismatch");
+                    }
+                };
+                const auto p = std::conj(product(k,0,a,1));
+                expect("XA", xa[idx], p * v * product(l,0,b,1));
+                expect("XB", xb[idx], p * v * std::conj(product(l,0,d,1)));
+                expect("DA", da[idx], std::conj(product(k,0,l,0)) * w(x[l]-x[k]) * product(a,1,b,1));
+                expect("DB", db[idx], std::conj(product(l,0,a,1) * product(k,0,d,1)) * w(x[a]-x[l]));
+            }
+    };
+    verify(q);
+    if (scan)
+    {
+        for (double next : {0.25, -0.25, 0.5, 1.25, 0.})
         {
-            const int k = desc.indx_l2g_r(row), l = desc.indx_l2g_c(col);
-            const int a = shifted(k,q), b = shifted(l,q), d = shifted(l,-q);
-            const auto idx = row + col * desc.lld();
-            auto expect = [&](const char *name, Complex actual, Complex ref) {
-                if (!(std::abs(actual - ref/double(nk)) < 1.e-11))
-                {
-                    std::cerr << name << " Q=" << q << " k,l=" << k << ',' << l
-                              << " got " << actual << " expected " << ref/double(nk) << '\n';
-                    throw std::runtime_error("finite-Q RI matrix mismatch");
-                }
-            };
-            const auto p = std::conj(product(k,0,a,1));
-            expect("XA", xa[idx], p * v * product(l,0,b,1));
-            expect("XB", xb[idx], p * v * std::conj(product(l,0,d,1)));
-            expect("DA", da[idx], std::conj(product(k,0,l,0)) * w(x[l]-x[k]) * product(a,1,b,1));
-            expect("DB", db[idx], std::conj(product(l,0,a,1) * product(k,0,d,1)) * w(x[a]-x[l]));
+            lri.set_momentum({next, 0, 0});
+            verify(next);
         }
+        try { lri.set_momentum({1./3, 0, 0}); }
+        catch (const std::invalid_argument &) { verify(0.); return; }
+        throw std::runtime_error("scan accepted incommensurate Q");
+    }
+    try { lri.set_momentum({0., 0, 0}); }
+    catch (const std::logic_error &) { return; }
+    throw std::runtime_error("single-momentum state allowed a scan");
 }
 
 void run()
@@ -136,6 +155,8 @@ void run()
     }
     for (double q : {0., 0.25, -0.25, 0.5, 1.25}) check(ds, q);
     check(ds, 0.25, true);
+    check(ds, 0., false, true);
+    check(ds, -0.25, true, true);
     try { check(ds, 1./3); }
     catch (const std::invalid_argument &) { return; }
     throw std::runtime_error("incommensurate Q was accepted");
