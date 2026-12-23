@@ -4,6 +4,8 @@
 #include "aims_symmetry_all.h"
 #include "interface/librpa_api.h"
 #include "chi0_screening.h"
+#include "bse/interaction_ownership.h"
+#include "io/node_shared_coulomb.h"
 #include <mpi.h>
 
 #include <algorithm>
@@ -276,13 +278,251 @@ void broadcast_aims_q_matrix(std::vector<Complex> &aims_q_matrix, int aims_owner
         aims_offset += aims_chunk_count;
     }
 }
+
+// Direct-W reader of the shared-interaction mode. W(q) of all atom pairs is
+// kept once per compute node in MPI shared memory instead of once per rank.
+// On every node, q point number n of the file list is parsed by node rank
+// n mod node_size; the same rank applies the symmetry operations and writes
+// the atom-pair blocks, so no matrix is sent between ranks. Then every
+// W(R) block is built by its owner rank:
+//   W(R,iw0) = (1/Nq) sum_q exp(-2*pi*i*q.R) W(q,iw0).
+TensorMap<Complex> read_aims_w_node_shared(
+    librpa_int::Dataset &dataset,
+    const std::vector<librpa_int::Vector3_Order<double>> &grid,
+    const std::map<int, std::vector<fs::path>> &files,
+    const std::map<int, Header> &headers,
+    bool use_symmetry_all,
+    const std::map<int, std::vector<const AimsSymmetryQMapping *>> &symmetry_targets,
+    const librpa_int::PeriodicBoundaryData &pbc,
+    int restored,
+    const InteractionOwnership &aims_screened_ownership)
+{
+    const std::size_t naux = dataset.basis_aux.nb_total;
+    const int aims_atom_count = aims_screened_ownership.ownership_atom_count;
+    const double aims_screened_q_loop_start_time = MPI_Wtime();
+
+    // Grid indices of the q points whose W(q) is stored: every target of the
+    // symmetry manifest, or else the q points of the files (the Fourier
+    // transform supplies -q through pbc.map_irk_ks).
+    std::vector<int> aims_stored_q_indices;
+    if (use_symmetry_all)
+    {
+        for (const auto &aims_representative_targets : symmetry_targets)
+        {
+            for (const AimsSymmetryQMapping *q_mapping : aims_representative_targets.second)
+            {
+                aims_stored_q_indices.push_back(grid_index(q_mapping->target_q, grid));
+            }
+        }
+        std::sort(aims_stored_q_indices.begin(), aims_stored_q_indices.end());
+    }
+    else
+    {
+        for (const auto &aims_q_files : files)
+        {
+            aims_stored_q_indices.push_back(aims_q_files.first);
+        }
+    }
+    // Position of each grid q in the store, -1 when it is not stored.
+    std::vector<long> aims_store_slot_of_grid_q(grid.size(), -1);
+    for (std::size_t aims_store_slot = 0; aims_store_slot < aims_stored_q_indices.size();
+         ++aims_store_slot)
+    {
+        aims_store_slot_of_grid_q[aims_stored_q_indices[aims_store_slot]] =
+            static_cast<long>(aims_store_slot);
+    }
+
+    // Block list of the store: stored q (outer), atom I, atom J (inner).
+    std::vector<CoulombBlockView> aims_screened_q_layout;
+    for (const int aims_stored_iq : aims_stored_q_indices)
+    {
+        for (int iat = 0; iat < aims_atom_count; ++iat)
+        {
+            for (int jat = 0; jat < aims_atom_count; ++jat)
+            {
+                CoulombBlockView aims_screened_q_block;
+                aims_screened_q_block.coulomb_iat = iat;
+                aims_screened_q_block.coulomb_jat = jat;
+                aims_screened_q_block.coulomb_q = grid[aims_stored_iq] * pbc.G;
+                aims_screened_q_block.coulomb_rows = dataset.basis_aux[iat];
+                aims_screened_q_block.coulomb_columns = dataset.basis_aux[jat];
+                aims_screened_q_layout.push_back(aims_screened_q_block);
+            }
+        }
+    }
+    NodeSharedCoulomb aims_screened_q_store;
+    aims_screened_q_store.allocate(dataset.comm_h.comm, aims_screened_q_layout,
+                                   "node_shared_aims_screened_q_blocks");
+    const int aims_node_rank = aims_screened_q_store.node_rank();
+    const int aims_node_size = aims_screened_q_store.node_size();
+
+    std::vector<int> aims_q_indices;
+    for (const auto &aims_q_files : files)
+    {
+        aims_q_indices.push_back(aims_q_files.first);
+    }
+
+    double aims_local_parse_seconds = 0.;
+    double aims_block_copy_seconds = 0.;
+    double aims_local_omega_minimum = std::numeric_limits<double>::infinity();
+    double aims_local_omega_maximum = -std::numeric_limits<double>::infinity();
+    long aims_written_block_count = 0;
+    std::string aims_read_error;
+    try
+    {
+        for (std::size_t aims_q_position = static_cast<std::size_t>(aims_node_rank);
+             aims_q_position < aims_q_indices.size();
+             aims_q_position += static_cast<std::size_t>(aims_node_size))
+        {
+            const int iq = aims_q_indices[aims_q_position];
+            std::vector<Complex> aims_screened_temp;
+            auto aims_screened_temp_memory = watch_memory("aims_screened_temp", aims_screened_temp);
+            double aims_q_omega = 0.;
+            const double aims_parse_start = MPI_Wtime();
+            read_aims_q_matrix(files.at(iq), headers.at(iq), aims_screened_temp, aims_q_omega);
+            aims_local_parse_seconds += MPI_Wtime() - aims_parse_start;
+            aims_local_omega_minimum = std::min(aims_local_omega_minimum, aims_q_omega);
+            aims_local_omega_maximum = std::max(aims_local_omega_maximum, aims_q_omega);
+
+            const double aims_copy_start = MPI_Wtime();
+            std::vector<const AimsSymmetryQMapping *> q_targets;
+            if (use_symmetry_all)
+            {
+                q_targets = symmetry_targets.at(iq);
+            }
+            else
+            {
+                q_targets.push_back(nullptr);
+            }
+            for (const auto *q_mapping : q_targets)
+            {
+                int target_iq = iq;
+                std::vector<Complex> aims_reconstructed_operator;
+                auto aims_reconstructed_operator_memory =
+                    watch_memory("aims_reconstructed_operator", aims_reconstructed_operator);
+                const std::vector<Complex> *aims_target_operator = &aims_screened_temp;
+                if (q_mapping)
+                {
+                    // Rotate the complete auxiliary matrix to the target q
+                    // before the atom-pair blocks are cut out.
+                    target_iq = grid_index(q_mapping->target_q, grid);
+                    auto aims_symmetry_delta = read_aims_symmetry_delta(*q_mapping, naux);
+                    auto aims_symmetry_delta_memory =
+                        watch_memory("aims_symmetry_delta", aims_symmetry_delta);
+                    aims_reconstructed_operator =
+                        reconstruct_symmetry_operator(aims_screened_temp, aims_symmetry_delta, naux,
+                                                      q_mapping->conjugate_representative);
+                    aims_target_operator = &aims_reconstructed_operator;
+                }
+                const long aims_store_slot = aims_store_slot_of_grid_q[target_iq];
+                if (aims_store_slot < 0)
+                {
+                    throw std::runtime_error("aims W q point has no place in the node-shared store");
+                }
+                std::size_t aims_block_index = static_cast<std::size_t>(aims_store_slot) *
+                                               static_cast<std::size_t>(aims_atom_count) *
+                                               static_cast<std::size_t>(aims_atom_count);
+                for (int iat = 0; iat < aims_atom_count; ++iat)
+                {
+                    for (int jat = 0; jat < aims_atom_count; ++jat)
+                    {
+                        const std::size_t ni = dataset.basis_aux[iat];
+                        const std::size_t nj = dataset.basis_aux[jat];
+                        Complex *aims_screened_block_values =
+                            aims_screened_q_store.block_values(aims_block_index);
+                        // W_IJ(q)[i, j] = W(q)[global(I, i), global(J, j)]
+                        for (std::size_t i = 0; i < ni; ++i)
+                        {
+                            const Complex *aims_operator_row =
+                                aims_target_operator->data() +
+                                dataset.basis_aux.get_global_index(iat, i) * naux;
+                            for (std::size_t j = 0; j < nj; ++j)
+                            {
+                                aims_screened_block_values[i * nj + j] =
+                                    aims_operator_row[dataset.basis_aux.get_global_index(jat, j)];
+                            }
+                        }
+                        ++aims_block_index;
+                        ++aims_written_block_count;
+                    }
+                }
+            }
+            aims_block_copy_seconds += MPI_Wtime() - aims_copy_start;
+        }
+    }
+    catch (const std::exception &aims_error)
+    {
+        aims_read_error = aims_error.what();
+    }
+    check_aims_reader_error(aims_read_error, dataset.comm_h.comm);
+
+    // Sum over the ranks of the node; this also waits for all their writes.
+    // Every block of the store must have been written exactly once.
+    long aims_node_block_count = aims_written_block_count;
+    MPI_Allreduce(MPI_IN_PLACE, &aims_node_block_count, 1, MPI_LONG, MPI_SUM,
+                  aims_screened_q_store.node_comm());
+    aims_read_error.clear();
+    if (aims_node_block_count != static_cast<long>(aims_screened_q_store.block_count()))
+    {
+        aims_read_error = "aims W reader filled " + std::to_string(aims_node_block_count) +
+                          " of " + std::to_string(aims_screened_q_store.block_count()) +
+                          " W(q) blocks of a node";
+    }
+    check_aims_reader_error(aims_read_error, dataset.comm_h.comm);
+
+    // All q points must give the same lowest frequency.
+    double aims_omega_bounds[2] = {aims_local_omega_minimum, -aims_local_omega_maximum};
+    MPI_Allreduce(MPI_IN_PLACE, aims_omega_bounds, 2, MPI_DOUBLE, MPI_MIN, dataset.comm_h.comm);
+    const double selected_omega = aims_omega_bounds[0];
+    if (-aims_omega_bounds[1] - aims_omega_bounds[0] > 1.e-12)
+    {
+        throw std::runtime_error("aims W lowest frequencies differ between q points");
+    }
+    double aims_reader_seconds[2] = {aims_local_parse_seconds, aims_block_copy_seconds};
+    MPI_Allreduce(MPI_IN_PLACE, aims_reader_seconds, 2, MPI_DOUBLE, MPI_MAX, dataset.comm_h.comm);
+
+    if (dataset.comm_h.myid == 0)
+    {
+        std::cout << "Finished reading FHI-aims w data and preparing full W(q).\n"
+                  << "  Selected frequency: " << selected_omega
+                  << " Ha (lowest available |omega|, used as a static approximation)\n"
+                  << "  q-points read from files: " << files.size() << '\n'
+                  << "  Additional q-points supplied by "
+                  << (use_symmetry_all ? "Delta symmetry: " : "time reversal: ") << restored << '\n'
+                  << "  Screening mesh: " << pbc.period.x << 'x' << pbc.period.y << 'x'
+                  << pbc.period.z << '\n'
+                  << "  BSE k-points: " << dataset.mf_band.get_n_kpoints() << '\n'
+                  << "  | Time of q loop on rank 0: " << MPI_Wtime() - aims_screened_q_loop_start_time
+                  << " s\n"
+                  << "  | Node-shared reader: each q point parsed by one of " << aims_node_size
+                  << " MPI ranks of a node; text parsing " << aims_reader_seconds[0]
+                  << " s, symmetry and block copies " << aims_reader_seconds[1]
+                  << " s (slowest rank); W(q) kept once per node\n";
+    }
+
+    // Do not add V: the aims writer exports W = Wc + v_cut, in Hartree.
+    // W(R,iw0) = (1/Nq) sum_q exp(-2*pi*i*q.R) W(q,iw0), each (I,J,R) block
+    // on its owner rank.
+    const double aims_screened_fourier_start_time = MPI_Wtime();
+    const std::vector<CoulombBlockView> aims_screened_q_views = aims_screened_q_store.list_blocks();
+    auto aims_screened_real_space = LibRPA_API::transform_screened_q_to_r(
+        dataset, pbc, aims_screened_q_views, &aims_screened_ownership);
+    aims_screened_q_store.release();
+    if (dataset.comm_h.myid == 0)
+    {
+        std::cout << "  | Time of W(q) -> W(R) Fourier transform on rank 0: "
+                  << MPI_Wtime() - aims_screened_fourier_start_time << " s" << std::endl;
+    }
+    return aims_screened_real_space;
+}
 } // namespace
 
 TensorMap<Complex> read_aims_screened_interaction(const InputParameters &options,
                                                   librpa_int::Dataset &dataset,
                                                   const std::vector<int> &local_i_atoms,
                                                   const std::vector<int> &local_j_atoms,
-                                                  Chi0Screening *screening)
+                                                  Chi0Screening *screening,
+                                                  const InteractionOwnership *aims_screened_ownership)
 {
     // Read aims W(q,iw) directly, or construct it from exported chi0(q,iw).
     // Both input paths return full W(R), restricted to this rank's atom pairs.
@@ -313,22 +553,110 @@ TensorMap<Complex> read_aims_screened_interaction(const InputParameters &options
     std::map<int, Header> headers;
     const std::regex pattern("periodic_gw_" + quantity + "_q_([0-9]+)_rank_([0-9]+)\\.dat");
 
+    // The matching files in sorted order, so that every rank holds the same
+    // list, and the q index written in each file name.
+    std::vector<fs::path> aims_file_paths;
+    std::vector<int> aims_file_name_q_indices;
     std::string aims_discovery_error;
     try
     {
         for (const auto &entry : fs::directory_iterator(options.screened_dir))
         {
-            std::smatch match;
             const auto name = entry.path().filename().string();
-            if (!entry.is_regular_file() || !std::regex_match(name, match, pattern))
+            if (!std::regex_match(name, pattern) || !entry.is_regular_file())
             {
                 continue;
             }
-            const auto h = read_header(entry.path(), quantity);
-            if (h.naux != static_cast<int>(dataset.basis_aux.nb_total) || h.iq != std::stoi(match[1]))
+            aims_file_paths.push_back(entry.path());
+        }
+        std::sort(aims_file_paths.begin(), aims_file_paths.end());
+        for (const auto &aims_file_path : aims_file_paths)
+        {
+            std::smatch match;
+            const auto name = aims_file_path.filename().string();
+            std::regex_match(name, match, pattern);
+            aims_file_name_q_indices.push_back(std::stoi(match[1]));
+        }
+        if (aims_file_paths.empty())
+        {
+            throw std::runtime_error("no matching periodic_gw matrix rank files in " +
+                                     options.screened_dir);
+        }
+    }
+    catch (const std::exception &aims_error)
+    {
+        aims_discovery_error = aims_error.what();
+    }
+    check_aims_reader_error(aims_discovery_error, dataset.comm_h.comm);
+
+    // The headers are gathered by file number, so the lists must agree.
+    const std::size_t aims_file_count = aims_file_paths.size();
+    long aims_file_count_bounds[2] = {static_cast<long>(aims_file_count),
+                                      -static_cast<long>(aims_file_count)};
+    MPI_Allreduce(MPI_IN_PLACE, aims_file_count_bounds, 2, MPI_LONG, MPI_MAX,
+                  dataset.comm_h.comm);
+    if (aims_file_count_bounds[0] != -aims_file_count_bounds[1])
+    {
+        throw std::runtime_error("MPI ranks see different lists of aims matrix files in " +
+                                 options.screened_dir);
+    }
+
+    // Opening a file costs one round trip to the file server, and there is
+    // one file per q point and aims MPI task. The headers are therefore split
+    // over the ranks: rank r parses the headers of files r, r + nranks, ...
+    int aims_header_rank_count = 1;
+    MPI_Comm_size(dataset.comm_h.comm, &aims_header_rank_count);
+    // Per file: naux, nfreq, producer q index; and the fractional q vector.
+    std::vector<int> aims_header_integers(3 * aims_file_count, 0);
+    std::vector<double> aims_header_q_fractional(3 * aims_file_count, 0.0);
+    try
+    {
+        for (std::size_t aims_file_index = static_cast<std::size_t>(dataset.comm_h.myid);
+             aims_file_index < aims_file_count;
+             aims_file_index += static_cast<std::size_t>(aims_header_rank_count))
+        {
+            const Header aims_file_header = read_header(aims_file_paths[aims_file_index], quantity);
+            aims_header_integers[3 * aims_file_index + 0] = aims_file_header.naux;
+            aims_header_integers[3 * aims_file_index + 1] = aims_file_header.nfreq;
+            aims_header_integers[3 * aims_file_index + 2] = aims_file_header.iq;
+            for (int aims_axis = 0; aims_axis < 3; ++aims_axis)
+            {
+                aims_header_q_fractional[3 * aims_file_index + aims_axis] =
+                    aims_file_header.q[aims_axis];
+            }
+        }
+    }
+    catch (const std::exception &aims_error)
+    {
+        aims_discovery_error = aims_error.what();
+    }
+    check_aims_reader_error(aims_discovery_error, dataset.comm_h.comm);
+    // Each entry was filled by one rank and is zero on the others, so the
+    // sum over the ranks is the complete header table.
+    MPI_Allreduce(MPI_IN_PLACE, aims_header_integers.data(),
+                  static_cast<int>(aims_header_integers.size()), MPI_INT, MPI_SUM,
+                  dataset.comm_h.comm);
+    MPI_Allreduce(MPI_IN_PLACE, aims_header_q_fractional.data(),
+                  static_cast<int>(aims_header_q_fractional.size()), MPI_DOUBLE, MPI_SUM,
+                  dataset.comm_h.comm);
+
+    try
+    {
+        for (std::size_t aims_file_index = 0; aims_file_index < aims_file_count; ++aims_file_index)
+        {
+            Header h;
+            h.naux = aims_header_integers[3 * aims_file_index + 0];
+            h.nfreq = aims_header_integers[3 * aims_file_index + 1];
+            h.iq = aims_header_integers[3 * aims_file_index + 2];
+            for (int aims_axis = 0; aims_axis < 3; ++aims_axis)
+            {
+                h.q[aims_axis] = aims_header_q_fractional[3 * aims_file_index + aims_axis];
+            }
+            if (h.naux != static_cast<int>(dataset.basis_aux.nb_total) ||
+                h.iq != aims_file_name_q_indices[aims_file_index])
             {
                 throw std::runtime_error("aims W auxiliary dimension/q index mismatch: " +
-                                         entry.path().string());
+                                         aims_file_paths[aims_file_index].string());
             }
             // h.iq is the producer's index; iq is our grid index. Match fractional
             // coordinates modulo reciprocal lattice vectors, not file numbering.
@@ -338,15 +666,8 @@ TensorMap<Complex> read_aims_screened_interaction(const InputParameters &options
             {
                 throw std::runtime_error("inconsistent aims W rank-file headers");
             }
-            files[iq].push_back(entry.path());
+            files[iq].push_back(aims_file_paths[aims_file_index]);
         }
-
-        if (files.empty())
-        {
-            throw std::runtime_error("no matching periodic_gw matrix rank files in " +
-                                     options.screened_dir);
-        }
-
     }
     catch (const std::exception &aims_error)
     {
@@ -417,6 +738,16 @@ TensorMap<Complex> read_aims_screened_interaction(const InputParameters &options
             }
             pbc.map_irk_ks[grid[ir] * pbc.G].push_back(grid[iq] * pbc.G);
         }
+    }
+
+    if (aims_screened_ownership != nullptr && quantity == "w")
+    {
+        // Shared-interaction mode: W(q) is kept once per compute node and
+        // each W(R) block is built by one rank of the node.
+        screening->pbc = pbc;
+        return read_aims_w_node_shared(dataset, grid, files, headers, use_symmetry_all,
+                                       symmetry_targets, pbc, restored,
+                                       *aims_screened_ownership);
     }
 
     LibRPA_API::ScreenedQBlocks aims_screened_q_blocks;
@@ -637,7 +968,9 @@ TensorMap<Complex> read_aims_screened_interaction(const InputParameters &options
     // use, then transform the selected-frequency W blocks to real space.
     screening->pbc = pbc;
     const double aims_screened_fourier_start_time = MPI_Wtime();
-    auto aims_screened_real_space = LibRPA_API::transform_screened_q_to_r(dataset, pbc, aims_screened_q_blocks);
+    // With an ownership, each W(R) block is built by one rank of the node.
+    auto aims_screened_real_space = LibRPA_API::transform_screened_q_to_r(
+        dataset, pbc, aims_screened_q_blocks, aims_screened_ownership);
     aims_screened_q_blocks.clear();
     if (dataset.comm_h.myid == 0)
     {

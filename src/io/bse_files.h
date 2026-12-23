@@ -7,17 +7,31 @@ namespace librpa_int
 class Dataset;
 }
 
+namespace LibRPA_API
+{
+class BareCoulombCellTransform;
+}
+
 namespace libbse
 {
+
+struct InteractionOwnership;
 
 QuasiparticleBands read_qp_bands(const InputParameters &options,
                                  const librpa_int::Dataset &dataset);
 
-TensorMap<Complex> read_screened_interaction(const InputParameters &options,
-                                             const TensorMap<Complex> &bare_coulomb,
-                                             std::size_t cell_count,
-                                             const std::vector<int> &local_i_atoms,
-                                             const std::vector<int> &local_j_atoms);
+// W(R) = V(R) + Wc(R) from LibRPA's Wc files of the local atom pairs.
+// With wc_ownership, only the (I, J, iR) files owned by this rank are read.
+// With wc_bare_transform, V_IJ(R) is computed for each file that is read and
+// bare_coulomb is not used.
+TensorMap<Complex> read_screened_interaction(
+    const InputParameters &options,
+    const TensorMap<Complex> &bare_coulomb,
+    std::size_t cell_count,
+    const std::vector<int> &local_i_atoms,
+    const std::vector<int> &local_j_atoms,
+    const InteractionOwnership *wc_ownership = nullptr,
+    const LibRPA_API::BareCoulombCellTransform *wc_bare_transform = nullptr);
 
 // Velocity on consecutive fine k points, in the storage of LibRPA's velocity_matrix
 // (element [row][column] = <column|v|row>, Hartree atomic units).

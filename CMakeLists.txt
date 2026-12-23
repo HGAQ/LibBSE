@@ -59,8 +59,14 @@ add_library(libbse_core
   src/bse/bse_calculation.cpp
   src/bse/distributed_amplitudes.cpp
   src/bse/elpa_solver.cpp
+  src/bse/kernel_coefficients.cpp
+  src/bse/interaction_ownership.cpp
+  src/bse/screened_cells.cpp
+  src/bse/kernel_pairs.cpp
+  src/bse/kernel_block_exchange.cpp
   src/bse/matrix_checks.cpp
   src/bse/molecular_lri.cpp
+  src/bse/real_coefficient_transform.cpp
   src/bse/spectrum.cpp
   src/interface/librpa_api.cpp
   src/io/aims_screened.cpp
@@ -71,10 +77,14 @@ add_library(libbse_core
   src/io/libbse_chi0.cpp
   src/io/bse_files.cpp
   src/io/calculation_reader.cpp
+  src/io/coulomb_text_reader.cpp
+  src/io/node_shared_coulomb.cpp
+  src/io/node_shared_coefficients.cpp
   src/io/aims_adapter.cpp
   src/parameter/parameter.cpp
   src/utils/profiler.cpp
   src/utils/memory.cpp
+  src/utils/node_shared_array.cpp
 )
 
 target_compile_features(libbse_core PUBLIC cxx_std_17)
@@ -180,6 +190,43 @@ if(LIBBSE_BUILD_TESTING)
   add_executable(test_bse_files regression_test/general_testcase/test_bse_files.cpp)
   target_link_libraries(test_bse_files PRIVATE libbse_core)
   add_test(NAME LibBSE_bse_files COMMAND test_bse_files)
+
+  add_executable(test_coulomb_text_reader
+    regression_test/general_testcase/test_coulomb_text_reader.cpp)
+  target_link_libraries(test_coulomb_text_reader PRIVATE libbse_core)
+  add_test(NAME LibBSE_coulomb_text_reader COMMAND test_coulomb_text_reader)
+  set_tests_properties(LibBSE_coulomb_text_reader PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=3")
+
+  add_executable(test_node_shared_coefficients
+    regression_test/general_testcase/test_node_shared_coefficients.cpp)
+  target_link_libraries(test_node_shared_coefficients PRIVATE libbse_core)
+  foreach(ranks IN ITEMS 1 2 3)
+    add_test(NAME LibBSE_node_shared_coefficients_${ranks}
+      COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${ranks}
+              $<TARGET_FILE:test_node_shared_coefficients>)
+  endforeach()
+
+  add_executable(test_screened_cell_store
+    regression_test/general_testcase/test_screened_cell_store.cpp)
+  target_link_libraries(test_screened_cell_store PRIVATE libbse_core)
+  foreach(ranks IN ITEMS 1 3)
+    add_test(NAME LibBSE_screened_cell_store_${ranks}
+      COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${ranks}
+              $<TARGET_FILE:test_screened_cell_store>)
+    set_tests_properties(LibBSE_screened_cell_store_${ranks}
+      PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2")
+  endforeach()
+
+  add_executable(test_kernel_block_exchange
+    regression_test/general_testcase/test_kernel_block_exchange.cpp)
+  target_link_libraries(test_kernel_block_exchange PRIVATE libbse_core)
+  foreach(ranks IN ITEMS 1 2 3 4)
+    add_test(NAME LibBSE_kernel_block_exchange_${ranks}
+      COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${ranks}
+              $<TARGET_FILE:test_kernel_block_exchange>)
+    set_tests_properties(LibBSE_kernel_block_exchange_${ranks}
+      PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
+  endforeach()
 
   add_test(NAME LibBSE_aims_w_converter
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/regression_test/general_testcase/test_aims_w_to_librpa.py)

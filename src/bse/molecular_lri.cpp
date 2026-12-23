@@ -4,6 +4,9 @@
 #include "molecular_lri.h"
 #include "uniform_qmesh.h"
 #include "screened_hermitian.h"
+#include "kernel_pairs.h"
+#include "kernel_block_exchange.h"
+#include "real_coefficient_transform.h"
 
 #include <RI/global/Array_Operator.h>
 #include <RI/global/Blas_Interface.h>
@@ -13,6 +16,7 @@
 #include <malloc.h>
 
 #include <mpi.h>
+#include <omp.h>
 
 #include <algorithm>
 #include <cmath>
@@ -206,6 +210,7 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
                      static_cast<std::size_t>(nk_), dataset_.pbc.period_array);
     memory_ = std::make_unique<MemoryWatch>([this](MemoryVisitor &v) {
         visit_memory(v, w_boundary_tensors_, "LibRI.w_boundary_tensors");
+        visit_memory(v, hartree_coulomb_gamma_, "hartree_coulomb_gamma");
         visit_memory(v, lr_.map_psi, "LibRI.wavefunctions");
         visit_memory(v, lr_.Csk_ao_mo, "LibRI.Csk_ao_mo");
         for (const auto &entry : lr_.lrik.data_pool)
@@ -216,6 +221,90 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
         || options_.bse_3d_lr_correction)
         lr_.lrik.screened_q_correction = WBoundaryCorrection{this};
     build_exact_q_map();
+    for (int kernel_atom = 0; kernel_atom != static_cast<int>(dataset_.atoms.size());
+         ++kernel_atom)
+        kernel_all_atoms_.push_back(kernel_atom);
+    use_shared_kernel_ = select_shared_kernel();
+    // The shared kernel transforms LibRPA's real RI tensors itself. Analytic
+    // head and wings keep the complex LibRI copy: their tensors are owned by
+    // single ranks and are gathered in initialize().
+    use_real_coefficients_ =
+        use_shared_kernel_ && !(options_.screens_with_chi0() && options_.chi0_headwing);
+    use_shared_interaction_ = select_shared_interaction();
+    if (use_shared_interaction_)
+        interaction_ownership_ = build_interaction_ownership(
+            dataset_.comm_h.comm, static_cast<int>(dataset_.atoms.size()),
+            dataset_.pbc.Rlist.size());
+    if (rank == 0 && options_.bse_memory_optimized && options_.bse_ri_batch_blocks > 0)
+    {
+        std::cout << "RI kernel distribution: "
+                  << (use_shared_kernel_
+                          ? "k pairs by transfer q, node-shared AO->MO coefficients"
+                          : "LibRI atom and k blocks")
+                  << std::endl;
+        if (use_shared_interaction_)
+            std::cout << "RI interaction storage: node-shared W(R), V(q=0) only" << std::endl;
+    }
+}
+
+bool MolecularLri::select_shared_interaction() const
+{
+    // The node-shared W(R) store serves the shared-kernel path with W read
+    // as W(R) blocks. Kernels that need the V(R) or W(R) maps afterwards
+    // (chi0 screening, long-range corrections, the effective BSE that
+    // replaces W) keep the rank-local LibRI maps.
+    return use_shared_kernel_ && interaction_options_allow_sharing();
+}
+
+bool MolecularLri::interaction_options_allow_sharing() const
+{
+    if (!options_.requires_screened()) return false;
+    if (options_.screened_format != "librpa_wc" && options_.screened_format != "fhi_aims_w")
+        return false;
+    if (options_.screens_with_chi0() || options_.builds_chi0()) return false;
+    if (options_.bse_2d_lr_correction || options_.bse_3d_lr_correction
+        || options_.bse_2d_full_v_for_w)
+        return false;
+    if (options_.bse_plasma_energy_ev > 0) return false;
+    return true;
+}
+
+void MolecularLri::set_hartree_coulomb_gamma(std::vector<Complex> &&hartree_coulomb_gamma)
+{
+    hartree_coulomb_gamma_ = std::move(hartree_coulomb_gamma);
+}
+
+bool MolecularLri::select_shared_kernel() const
+{
+    if (!options_.bse_memory_optimized || options_.bse_ri_batch_blocks <= 0) return false;
+    // q ownership needs integer transfers on a complete uniform k mesh.
+    if (fine_qmesh_[0] <= 0) return false;
+
+    int mpi_size = 1;
+    MPI_Comm_size(dataset_.comm_h.comm, &mpi_size);
+    // Every rank needs work: at least one retained k pair per rank.
+    const unsigned long long kernel_retained_pairs =
+        static_cast<unsigned long long>(nk_) * (static_cast<unsigned long long>(nk_) + 1) / 2;
+    if (kernel_retained_pairs < static_cast<unsigned long long>(mpi_size)) return false;
+
+    // The shared path sums all atom pairs on every rank and reads the
+    // wavefunctions of all k points on every rank. With W(R) in the
+    // node-shared store it takes nothing from LibRI's rank-local maps (real
+    // RI tensors, V(q=0), W(R) store), so any number of atoms works. Every
+    // other case reads LibRI's V(R)/W(R) maps or its complex coefficient
+    // copy, which hold only the atoms LibRI gave to the rank: those cases
+    // need all atoms on every rank (many k points, few atoms).
+    int kernel_rank_is_complete = 1;
+    const std::size_t kernel_atom_total = dataset_.atoms.size();
+    if (!interaction_options_allow_sharing()
+        && (lr_.list_I.size() != kernel_atom_total || lr_.list_J.size() != kernel_atom_total))
+        kernel_rank_is_complete = 0;
+    for (int ik = 0; ik != nk_; ++ik)
+        if (dataset_.mf_band.find_wfc(0, 0, ik) == nullptr) kernel_rank_is_complete = 0;
+    int kernel_all_ranks_complete = 0;
+    MPI_Allreduce(&kernel_rank_is_complete, &kernel_all_ranks_complete, 1, MPI_INT, MPI_MIN,
+                  dataset_.comm_h.comm);
+    return kernel_all_ranks_complete == 1;
 }
 
 // Add [averaged phase - original phase] * W_ij(R) for boundary cells.
@@ -296,18 +385,28 @@ void MolecularLri::initialize(TensorMap<Complex> &Cs_in,
         Cs_in = RI::Communicate_Tensors_Map_Judge::comm_map2_first(
             dataset_.comm_h.comm, Cs_in, set_ij, all_atoms);
     }
-    lr_.set_Cs(Cs_in, PARAM.constants.cs_threshold, set_ij, all_atoms);
+    // With use_real_coefficients_ the AO->MO transform below reads the real
+    // tensors of the dataset, so LibRI gets no coefficient map.
+    if (!use_real_coefficients_)
+        lr_.set_Cs(Cs_in, PARAM.constants.cs_threshold, set_ij, all_atoms);
     libbse::MemoryTracker::instance().checkpoint();
     Cs_in.clear();
-    lr_.set_Vs(Vs_in, PARAM.constants.coulomb_threshold, set_i, set_j);
+    // Shared-interaction mode: no V(R) map (hartree_coulomb_gamma_ holds
+    // V(q=0)), and W(R) goes into the node-shared store instead of LibRI.
+    if (!use_shared_interaction_)
+        lr_.set_Vs(Vs_in, PARAM.constants.coulomb_threshold, set_i, set_j);
     libbse::MemoryTracker::instance().checkpoint();
     Vs_in.clear();
-    if (options_.requires_screened())
+    if (use_shared_interaction_)
+        fill_screened_cells(Ws_in);
+    else if (options_.requires_screened())
         lr_.set_Ws(Ws_in, PARAM.constants.coulomb_threshold, set_i, set_j);
     libbse::MemoryTracker::instance().checkpoint();
     // Retain only endpoint tensors needed by the phase correction. RI tensors
     // share their payload here; the original input map can still be cleared.
-    if(options_.bse_w_boundary_average && options_.requires_screened()) {
+    // (The node-shared store averages the boundary phases itself.)
+    if(options_.bse_w_boundary_average && options_.requires_screened()
+       && !use_shared_interaction_) {
         w_boundary_tensors_.clear();
         for(const auto &[w_iatom,w_atom_pairs]:lr_.lrik.data_pool.at("Ws_").Ds_ab)
             for(const auto &[w_pair_key,w_pair_tensor]:w_atom_pairs) {
@@ -325,16 +424,299 @@ void MolecularLri::initialize(TensorMap<Complex> &Cs_in,
     }
     Ws_in.clear();
 
-    {
-        ScopedTimer timer(global::profiler, "libri_wavefunctions", "Prepare LibRI wavefunctions", dataset_.comm_h.comm);
-        build_wavefunctions();
-    }
+    if (use_shared_kernel_)
     {
         ScopedTimer timer(global::profiler, "libri_Csk_ao_mo", "Transform RI coefficients AO to MO", dataset_.comm_h.comm);
-        lr_.cal_Csk_ao_mo("Cs_", log_);
+        fill_kernel_coefficients();
+    }
+    else
+    {
+        {
+            ScopedTimer timer(global::profiler, "libri_wavefunctions", "Prepare LibRI wavefunctions", dataset_.comm_h.comm);
+            build_wavefunctions();
+        }
+        {
+            ScopedTimer timer(global::profiler, "libri_Csk_ao_mo", "Transform RI coefficients AO to MO", dataset_.comm_h.comm);
+            lr_.cal_Csk_ao_mo("Cs_", log_);
+        }
     }
     MemoryTracker::instance().checkpoint();
     lr_.free_Cs();
+}
+
+void MolecularLri::fill_kernel_coefficients()
+{
+    const std::vector<std::size_t> kernel_atom_orbital_counts =
+        dataset_.basis_wfc.get_atom_nbs();
+    const std::vector<std::size_t> kernel_atom_auxiliary_counts =
+        dataset_.basis_aux.get_atom_nbs();
+    const std::size_t kernel_band_total =
+        static_cast<std::size_t>(options_.nocc + options_.nvirt);
+    std::size_t kernel_orbital_total = 0;
+    std::size_t kernel_values_per_k = 0;
+    for (std::size_t kernel_atom = 0; kernel_atom != kernel_atom_orbital_counts.size();
+         ++kernel_atom)
+    {
+        kernel_orbital_total += kernel_atom_orbital_counts[kernel_atom];
+        kernel_values_per_k += kernel_atom_auxiliary_counts[kernel_atom] * kernel_band_total
+                               * kernel_atom_orbital_counts[kernel_atom];
+    }
+    kernel_coefficients_.allocate(dataset_.comm_h.comm, static_cast<std::size_t>(nk_),
+                                  kernel_atom_auxiliary_counts, kernel_atom_orbital_counts,
+                                  static_cast<std::size_t>(options_.nocc),
+                                  static_cast<std::size_t>(options_.nvirt));
+
+    // Selected wavefunctions c_k(m, s) of all k points (small, per rank).
+    std::vector<Complex> kernel_k_wavefunctions(kernel_band_total * kernel_orbital_total);
+    for (int ik = 0; ik != nk_; ++ik)
+    {
+        const auto *wavefunctions = dataset_.mf_band.find_wfc(0, 0, ik);
+        if (wavefunctions == nullptr)
+            throw std::runtime_error("fine-grid wavefunction is missing at k-point "
+                                     + std::to_string(ik));
+        if (qp_.ncore + options_.nocc + options_.nvirt > wavefunctions->nr
+            || static_cast<int>(kernel_orbital_total) != wavefunctions->nc)
+            throw std::runtime_error("fine-grid wavefunction dimensions do not cover BSE bands");
+        for (std::size_t ib = 0; ib != kernel_band_total; ++ib)
+            for (std::size_t iw = 0; iw != kernel_orbital_total; ++iw)
+                kernel_k_wavefunctions[ib * kernel_orbital_total + iw] = (*wavefunctions)(
+                    qp_.ncore + static_cast<int>(ib), static_cast<int>(iw));
+        kernel_coefficients_.set_wavefunctions(ik, kernel_k_wavefunctions.data());
+    }
+
+    // AO->MO transform C_k(P, s, m) = sum_{nu R t} C_P(s, t; nu, R) e^{i 2 pi k.R} c_k(m, t)
+    // of this rank's k range, in chunks through LibRI; each chunk is copied
+    // into the node-shared store and dropped, so the rank-local copy stays small.
+    int kernel_fill_first = 0;
+    int kernel_fill_count = 0;
+    kernel_coefficients_.fill_range(kernel_fill_first, kernel_fill_count);
+    const std::size_t kernel_chunk_byte_target = static_cast<std::size_t>(256) << 20;
+    const std::size_t kernel_bytes_per_k =
+        std::max<std::size_t>(1, kernel_values_per_k * sizeof(Complex));
+    const int kernel_fill_chunk = static_cast<int>(std::min<std::size_t>(
+        64, std::max<std::size_t>(1, kernel_chunk_byte_target / kernel_bytes_per_k)));
+    if (use_real_coefficients_)
+    {
+        fill_kernel_coefficients_from_real(kernel_fill_first, kernel_fill_count);
+        kernel_coefficients_.finish_fill();
+        return;
+    }
+    for (int kernel_chunk_first = kernel_fill_first;
+         kernel_chunk_first < kernel_fill_first + kernel_fill_count;
+         kernel_chunk_first += kernel_fill_chunk)
+    {
+        const int kernel_chunk_end = std::min(kernel_chunk_first + kernel_fill_chunk,
+                                              kernel_fill_first + kernel_fill_count);
+        lr_.k_indices.clear();
+        for (int ik = kernel_chunk_first; ik < kernel_chunk_end; ++ik)
+            lr_.k_indices.push_back(ik);
+        lr_.map_psi.clear();
+        build_wavefunctions();
+        lr_.cal_Csk_ao_mo("Cs_", log_);
+        MemoryTracker::instance().checkpoint();
+        for (const int ik : lr_.k_indices)
+            for (const int kernel_atom : lr_.list_IJ)
+                kernel_coefficients_.store_atom_coefficients(
+                    ik, kernel_atom, lr_.Csk_ao_mo.at(ik).at(kernel_atom));
+        lr_.Csk_ao_mo.clear();
+    }
+    lr_.map_psi.clear();
+    lr_.k_indices.clear();
+    kernel_coefficients_.finish_fill();
+}
+
+void MolecularLri::fill_kernel_coefficients_from_real(int kernel_fill_first,
+                                                      int kernel_fill_count)
+{
+    const std::vector<std::size_t> kernel_atom_orbital_counts =
+        dataset_.basis_wfc.get_atom_nbs();
+    const std::vector<std::size_t> kernel_atom_auxiliary_counts =
+        dataset_.basis_aux.get_atom_nbs();
+    const std::size_t kernel_atom_total = kernel_atom_orbital_counts.size();
+    const std::size_t kernel_band_total =
+        static_cast<std::size_t>(options_.nocc + options_.nvirt);
+    std::vector<std::size_t> kernel_atom_orbital_offsets(kernel_atom_total, 0);
+    std::size_t kernel_orbital_total = 0;
+    std::size_t kernel_pair_value_maximum = 1;
+    for (std::size_t kernel_atom = 0; kernel_atom != kernel_atom_total; ++kernel_atom)
+    {
+        kernel_atom_orbital_offsets[kernel_atom] = kernel_orbital_total;
+        kernel_orbital_total += kernel_atom_orbital_counts[kernel_atom];
+    }
+    for (std::size_t kernel_row_atom = 0; kernel_row_atom != kernel_atom_total;
+         ++kernel_row_atom)
+        for (std::size_t kernel_column_atom = 0; kernel_column_atom != kernel_atom_total;
+             ++kernel_column_atom)
+            kernel_pair_value_maximum = std::max(
+                kernel_pair_value_maximum,
+                kernel_atom_auxiliary_counts[kernel_row_atom]
+                    * kernel_atom_orbital_counts[kernel_row_atom]
+                    * kernel_atom_orbital_counts[kernel_column_atom]);
+
+    // k points per chunk: the Fourier sums C_k(P, s, t) of one atom pair and
+    // all k of a chunk stay below 64 MiB, and at most 8 k are handled at once.
+    const std::size_t kernel_fourier_byte_target = static_cast<std::size_t>(64) << 20;
+    const int kernel_real_chunk = static_cast<int>(std::min<std::size_t>(
+        8, std::max<std::size_t>(
+               1, kernel_fourier_byte_target / (kernel_pair_value_maximum * sizeof(Complex)))));
+
+    // The real tensors: once per node in the reader's store, or this rank's
+    // own copies in the dataset. Both lists are ordered by (I, J, R).
+    const bool kernel_reads_shared_coefficients =
+        shared_real_coefficients_ != nullptr && shared_real_coefficients_->allocated();
+    std::vector<RealCoefficientView> kernel_coefficient_views;
+    if (kernel_reads_shared_coefficients)
+        kernel_coefficient_views = shared_real_coefficients_->list_tensors();
+    else
+        kernel_coefficient_views = list_real_coefficients(dataset_.cs_data);
+
+    // Real tensors C_P(s, t; nu, R) of every row atom, grouped by column atom.
+    std::vector<std::vector<std::vector<KernelRealCoefficientCell>>> kernel_real_cells(
+        kernel_atom_total);
+    for (std::size_t kernel_row_atom = 0; kernel_row_atom != kernel_atom_total;
+         ++kernel_row_atom)
+        kernel_real_cells[kernel_row_atom] = list_real_coefficient_cells(
+            dataset_, kernel_coefficient_views, static_cast<int>(kernel_row_atom));
+
+    std::vector<Complex> kernel_fourier_work;
+    std::vector<Complex> kernel_chunk_wavefunction_values;
+    for (int kernel_chunk_first = kernel_fill_first;
+         kernel_chunk_first < kernel_fill_first + kernel_fill_count;
+         kernel_chunk_first += kernel_real_chunk)
+    {
+        const int kernel_chunk_end = std::min(kernel_chunk_first + kernel_real_chunk,
+                                              kernel_fill_first + kernel_fill_count);
+        const std::size_t kernel_chunk_count =
+            static_cast<std::size_t>(kernel_chunk_end - kernel_chunk_first);
+
+        // Fractional k and selected wavefunctions c_k(m, t) of the chunk.
+        std::vector<KPoint> kernel_chunk_kpoints(kernel_chunk_count);
+        kernel_chunk_wavefunction_values.resize(kernel_chunk_count * kernel_band_total
+                                                * kernel_orbital_total);
+        for (std::size_t kernel_chunk_k = 0; kernel_chunk_k != kernel_chunk_count;
+             ++kernel_chunk_k)
+        {
+            const int ik = kernel_chunk_first + static_cast<int>(kernel_chunk_k);
+            kernel_chunk_kpoints[kernel_chunk_k] = lr_.kindex_map[static_cast<std::size_t>(ik)];
+            const auto *wavefunctions = dataset_.mf_band.find_wfc(0, 0, ik);
+            Complex *kernel_k_wavefunction_values =
+                kernel_chunk_wavefunction_values.data()
+                + kernel_chunk_k * kernel_band_total * kernel_orbital_total;
+            for (std::size_t ib = 0; ib != kernel_band_total; ++ib)
+                for (std::size_t iw = 0; iw != kernel_orbital_total; ++iw)
+                    kernel_k_wavefunction_values[ib * kernel_orbital_total + iw] =
+                        (*wavefunctions)(qp_.ncore + static_cast<int>(ib),
+                                         static_cast<int>(iw));
+        }
+
+        for (std::size_t kernel_row_atom = 0; kernel_row_atom != kernel_atom_total;
+             ++kernel_row_atom)
+        {
+            const std::size_t kernel_pair_row_count =
+                kernel_atom_auxiliary_counts[kernel_row_atom]
+                * kernel_atom_orbital_counts[kernel_row_atom];
+            // C_k(P, s, m) of the row atom for every k of the chunk, zero at first.
+            std::vector<RI::Tensor<Complex>> kernel_chunk_atom_coefficients;
+            std::vector<Complex *> kernel_chunk_coefficient_values(kernel_chunk_count);
+            for (std::size_t kernel_chunk_k = 0; kernel_chunk_k != kernel_chunk_count;
+                 ++kernel_chunk_k)
+            {
+                kernel_chunk_atom_coefficients.emplace_back(
+                    RI::Shape_Vector{kernel_atom_auxiliary_counts[kernel_row_atom],
+                                     kernel_atom_orbital_counts[kernel_row_atom],
+                                     kernel_band_total});
+                kernel_chunk_coefficient_values[kernel_chunk_k] =
+                    kernel_chunk_atom_coefficients[kernel_chunk_k].ptr();
+            }
+
+            // C_k(P, s, m) = sum_{nu R t} C_P(s, t; nu, R) e^{i 2 pi k.R} c_k(m, t)
+            for (std::size_t kernel_column_atom = 0; kernel_column_atom != kernel_atom_total;
+                 ++kernel_column_atom)
+            {
+                std::vector<const Complex *> kernel_chunk_wavefunctions(kernel_chunk_count);
+                for (std::size_t kernel_chunk_k = 0; kernel_chunk_k != kernel_chunk_count;
+                     ++kernel_chunk_k)
+                    kernel_chunk_wavefunctions[kernel_chunk_k] =
+                        kernel_chunk_wavefunction_values.data()
+                        + kernel_chunk_k * kernel_band_total * kernel_orbital_total
+                        + kernel_atom_orbital_offsets[kernel_column_atom];
+                add_real_coefficient_transform(
+                    kernel_real_cells[kernel_row_atom][kernel_column_atom],
+                    kernel_pair_row_count, kernel_atom_orbital_counts[kernel_column_atom],
+                    kernel_chunk_kpoints, kernel_chunk_wavefunctions, kernel_orbital_total,
+                    kernel_band_total, kernel_chunk_coefficient_values, kernel_fourier_work);
+            }
+
+            for (std::size_t kernel_chunk_k = 0; kernel_chunk_k != kernel_chunk_count;
+                 ++kernel_chunk_k)
+                kernel_coefficients_.store_atom_coefficients(
+                    kernel_chunk_first + static_cast<int>(kernel_chunk_k),
+                    static_cast<int>(kernel_row_atom),
+                    kernel_chunk_atom_coefficients[kernel_chunk_k]);
+        }
+    }
+    MemoryTracker::instance().checkpoint();
+    // The real tensors are not needed after the transform (the complex-copy
+    // route frees them in convert_lri_coefficients()).
+    kernel_real_cells.clear();
+    kernel_coefficient_views.clear();
+    if (kernel_reads_shared_coefficients) shared_real_coefficients_->release();
+    dataset_.cs_data.clear();
+}
+
+void MolecularLri::fill_screened_cells(TensorMap<Complex> &screened_owned_blocks)
+{
+    // W(R) lives on the SCF BvK cell here; LibRI uses the same period for
+    // its cell % period wrap.
+    if (screened_period_ != dataset_.pbc.period_array)
+        throw std::runtime_error("the node-shared W(R) store needs W on the SCF BvK cell");
+    screened_cells_.allocate(dataset_.comm_h.comm, screened_period_,
+                             dataset_.basis_aux.get_atom_nbs());
+    screened_cells_.zero_local_share();
+    screened_cells_.wait_for_node();
+
+    // Flat list of this rank's blocks for the threaded copy.
+    std::vector<int> screened_owned_row_atoms;
+    std::vector<const AtomCell *> screened_owned_keys;
+    std::vector<const RI::Tensor<Complex> *> screened_owned_tensors;
+    for (const auto &[screened_iat, screened_atom_blocks] : screened_owned_blocks)
+    {
+        for (const auto &[screened_key, screened_tensor] : screened_atom_blocks)
+        {
+            screened_owned_row_atoms.push_back(screened_iat);
+            screened_owned_keys.push_back(&screened_key);
+            screened_owned_tensors.push_back(&screened_tensor);
+        }
+    }
+    const long long screened_owned_count =
+        static_cast<long long>(screened_owned_tensors.size());
+    int screened_copy_error = 0;
+    std::string screened_copy_error_message;
+#pragma omp parallel for schedule(dynamic)
+    for (long long screened_owned = 0; screened_owned < screened_owned_count; ++screened_owned)
+    {
+        const std::size_t screened_owned_index = static_cast<std::size_t>(screened_owned);
+        // An exception must not leave the OpenMP region.
+        try
+        {
+            screened_cells_.store_pair_block(
+                screened_owned_row_atoms[screened_owned_index],
+                screened_owned_keys[screened_owned_index]->first,
+                screened_owned_keys[screened_owned_index]->second,
+                *screened_owned_tensors[screened_owned_index]);
+        }
+        catch (const std::exception &screened_copy_exception)
+        {
+#pragma omp critical(screened_cells_copy_error_report)
+            {
+                screened_copy_error = 1;
+                screened_copy_error_message = screened_copy_exception.what();
+            }
+        }
+    }
+    if (screened_copy_error) throw std::runtime_error(screened_copy_error_message);
+    screened_owned_blocks.clear();
+    screened_cells_.wait_for_node();
 }
 
 void MolecularLri::build_exact_q_map()
@@ -874,16 +1256,320 @@ void report_batch_progress(const char *progress_stage, unsigned long long progre
     std::cout << progress_line.str() << std::endl;
 }
 
+// Row-major product with explicit row strides (LibRI wrapper):
+//   product_out[m][n] = scale * op(left)[m][k] op(right)[k][n] + keep * product_out[m][n]
+void row_major_gemm_strided(const char left_operation, const char right_operation,
+                            std::size_t product_rows, std::size_t product_columns,
+                            std::size_t product_inner,
+                            const Complex product_scale,
+                            const Complex *product_left, std::size_t product_left_stride,
+                            const Complex *product_right, std::size_t product_right_stride,
+                            const Complex product_keep,
+                            Complex *product_out, std::size_t product_out_stride)
+{
+    if (product_rows == 0 || product_columns == 0 || product_inner == 0) return;
+    RI::Blas_Interface::gemm(left_operation, right_operation,
+                             checked_blas_dimension(product_rows),
+                             checked_blas_dimension(product_columns),
+                             checked_blas_dimension(product_inner),
+                             product_scale,
+                             product_left, checked_blas_dimension(product_left_stride),
+                             product_right, checked_blas_dimension(product_right_stride),
+                             product_keep,
+                             product_out, checked_blas_dimension(product_out_stride));
+}
+
+// Auxiliary layout of all atoms in the order of the node-shared store.
+AuxiliaryLayout build_store_auxiliary_layout(const KernelCoefficientStore &layout_store)
+{
+    AuxiliaryLayout auxiliary_layout;
+    for (std::size_t layout_atom = 0; layout_atom < layout_store.atom_count(); ++layout_atom)
+    {
+        auxiliary_layout.atoms.push_back(static_cast<int>(layout_atom));
+        auxiliary_layout.offsets.push_back(layout_store.auxiliary_offset(layout_atom));
+        auxiliary_layout.sizes.push_back(layout_store.auxiliary_count(layout_atom));
+    }
+    auxiliary_layout.total = layout_store.auxiliary_total();
+    return auxiliary_layout;
+}
+
+// Hartree coefficients of the local matrix indices [hartree_local_begin,
+// hartree_local_end) of one dimension (rows or columns). Global index
+// g = k * pair_width + (o * nvirt + v), so
+//   hartree_local_coefficients[local - begin][P] = M^P_{ov}(k, k)
+// (or its conjugate). Local indices ascend with g, hence the indices of one
+// k point are consecutive and each k point is transformed once.
+void fill_hartree_local_coefficients(
+    const KernelCoefficientStore &hartree_store,
+    const std::vector<int> &hartree_local_to_global,
+    const std::size_t hartree_local_begin, const std::size_t hartree_local_end,
+    const std::size_t hartree_pair_width, const bool hartree_conjugate,
+    std::vector<Complex> &hartree_local_coefficients)
+{
+    const std::size_t hartree_auxiliary_total = hartree_store.auxiliary_total();
+    hartree_local_coefficients.resize(
+        (hartree_local_end - hartree_local_begin) * hartree_auxiliary_total);
+
+    // Runs [run_begin, run_end) of consecutive local indices with the same k.
+    std::vector<std::size_t> hartree_run_begins;
+    for (std::size_t hartree_local = hartree_local_begin; hartree_local < hartree_local_end;
+         ++hartree_local)
+    {
+        const std::size_t hartree_k =
+            static_cast<std::size_t>(hartree_local_to_global[hartree_local]) / hartree_pair_width;
+        if (hartree_local == hartree_local_begin
+            || hartree_k
+                   != static_cast<std::size_t>(hartree_local_to_global[hartree_local - 1])
+                          / hartree_pair_width)
+            hartree_run_begins.push_back(hartree_local);
+    }
+    const long long hartree_run_count = static_cast<long long>(hartree_run_begins.size());
+
+#pragma omp parallel
+    {
+        // Work buffers of this thread: M^P_{ov}(k, k) of one k point, [P][(o v)].
+        std::vector<Complex> hartree_k_coefficients(hartree_auxiliary_total * hartree_pair_width);
+        std::vector<Complex> hartree_left_product_work;
+        std::vector<Complex> hartree_right_product_work;
+#pragma omp for schedule(dynamic)
+        for (long long hartree_run = 0; hartree_run < hartree_run_count; ++hartree_run)
+        {
+            const std::size_t hartree_run_begin =
+                hartree_run_begins[static_cast<std::size_t>(hartree_run)];
+            const std::size_t hartree_run_end = hartree_run + 1 < hartree_run_count
+                ? hartree_run_begins[static_cast<std::size_t>(hartree_run) + 1]
+                : hartree_local_end;
+            const int hartree_k = static_cast<int>(
+                static_cast<std::size_t>(hartree_local_to_global[hartree_run_begin])
+                / hartree_pair_width);
+            // M^P_{ov}(k, k) = sum_s conj(c_k(o,s)) C_k(P,s,v) + sum_s conj(C_k(P,s,o)) c_k(v,s)
+            hartree_store.write_pair_coefficients(
+                hartree_k, hartree_k, false, true, hartree_conjugate,
+                hartree_k_coefficients.data(), hartree_pair_width, 0,
+                hartree_left_product_work, hartree_right_product_work);
+            for (std::size_t hartree_local = hartree_run_begin; hartree_local < hartree_run_end;
+                 ++hartree_local)
+            {
+                const std::size_t hartree_pair_in_k =
+                    static_cast<std::size_t>(hartree_local_to_global[hartree_local])
+                    % hartree_pair_width;
+                Complex *hartree_local_row =
+                    hartree_local_coefficients.data()
+                    + (hartree_local - hartree_local_begin) * hartree_auxiliary_total;
+                for (std::size_t hartree_p = 0; hartree_p < hartree_auxiliary_total; ++hartree_p)
+                    hartree_local_row[hartree_p] =
+                        hartree_k_coefficients[hartree_p * hartree_pair_width
+                                               + hartree_pair_in_k];
+            }
+        }
+    }
+}
+
+// Screened blocks of a chunk of k pairs (k1, k2) that share W(q), q = k2 - k1.
+// With M the MO-pair coefficients of KernelCoefficientStore:
+//   left  L[P][(p, m1 m2)] = M^P_{m1 m2}(k2, k1)        A: (m1 m2) = (j i),  B: (b i)
+//   right R[Q][(p, m3 m4)] = conj(M^Q_{m3 m4}(k2, k1))  A: (m3 m4) = (b a),  B: (j a)
+//   T_p[(m1 m2)][(m3 m4)] = sum_{PQ} L[P][(p, m1 m2)] W_PQ(q) R[Q][(p, m3 m4)]
+// for every pair p of the chunk. W is contracted with the narrower side, for
+// all pairs of the chunk in one product:
+//   right first: D[P][(p, m3 m4)] = sum_Q W_PQ R[Q][(p, m3 m4)],  T_p = L_p^T D_p
+//   left first:  D[Q][(p, m1 m2)] = sum_P W_PQ L[P][(p, m1 m2)],  T_p = D_p^T R_p
+// T_p is stored in the (j,b,i,a) block layout:
+//   A: block(j,b,i,a) = T[(j i)][(b a)],  B: block(j,b,i,a) = T[(b i)][(j a)]
+// and, for the Hermitian A reconstruction, the partner A(k2,k1) = A(k1,k2)^H.
+// All work vectors belong to the calling thread; BLAS runs on that thread
+// when the chunks are distributed over OpenMP threads.
+void compute_screened_chunk_blocks(
+    const KernelCoefficientStore &screened_store,
+    const std::vector<Complex> &screened_interaction_q,
+    const KernelPair *screened_chunk_pairs, const std::size_t screened_chunk_size,
+    const bool is_a, const bool screened_use_hermitian,
+    std::vector<Complex> &screened_left_coefficients,
+    std::vector<Complex> &screened_right_coefficients,
+    std::vector<Complex> &screened_contracted,
+    std::vector<Complex> &screened_pair_product,
+    std::vector<Complex> &screened_left_product_work,
+    std::vector<Complex> &screened_right_product_work,
+    RI::Tensor<Complex> *screened_chunk_blocks,
+    RI::Tensor<Complex> *screened_chunk_reverse_blocks,
+    double &screened_seconds_coefficients,
+    double &screened_seconds_gemm)
+{
+    const std::size_t nocc = screened_store.band_count(false);
+    const std::size_t nvirt = screened_store.band_count(true);
+    const std::size_t screened_auxiliary_total = screened_store.auxiliary_total();
+    // Band types of (m1, m2) and (m3, m4): false = occupied, true = virtual.
+    const bool screened_m1_is_virtual = !is_a;
+    const bool screened_m2_is_virtual = false;
+    const bool screened_m3_is_virtual = is_a;
+    const bool screened_m4_is_virtual = true;
+    const std::size_t screened_left_width =
+        screened_store.band_count(screened_m1_is_virtual)
+        * screened_store.band_count(screened_m2_is_virtual);
+    const std::size_t screened_right_width =
+        screened_store.band_count(screened_m3_is_virtual)
+        * screened_store.band_count(screened_m4_is_virtual);
+    const std::size_t screened_left_stride = screened_left_width * screened_chunk_size;
+    const std::size_t screened_right_stride = screened_right_width * screened_chunk_size;
+
+    const double screened_coefficients_start = MPI_Wtime();
+    screened_left_coefficients.resize(screened_auxiliary_total * screened_left_stride);
+    screened_right_coefficients.resize(screened_auxiliary_total * screened_right_stride);
+    for (std::size_t screened_pair = 0; screened_pair < screened_chunk_size; ++screened_pair)
+    {
+        const int screened_k1 = screened_chunk_pairs[screened_pair].kernel_k1;
+        const int screened_k2 = screened_chunk_pairs[screened_pair].kernel_k2;
+        // L[P][(p, m1 m2)] = M^P_{m1 m2}(k2, k1)
+        screened_store.write_pair_coefficients(
+            screened_k2, screened_k1, screened_m1_is_virtual, screened_m2_is_virtual, false,
+            screened_left_coefficients.data(), screened_left_stride,
+            screened_pair * screened_left_width,
+            screened_left_product_work, screened_right_product_work);
+        // R[Q][(p, m3 m4)] = conj(M^Q_{m3 m4}(k2, k1))
+        screened_store.write_pair_coefficients(
+            screened_k2, screened_k1, screened_m3_is_virtual, screened_m4_is_virtual, true,
+            screened_right_coefficients.data(), screened_right_stride,
+            screened_pair * screened_right_width,
+            screened_left_product_work, screened_right_product_work);
+    }
+    screened_seconds_coefficients += MPI_Wtime() - screened_coefficients_start;
+
+    const double screened_gemm_start = MPI_Wtime();
+    const bool screened_contract_left = screened_left_width < screened_right_width;
+    if (screened_contract_left)
+    {
+        screened_contracted.resize(screened_auxiliary_total * screened_left_stride);
+        // D[Q][(p, m1 m2)] = sum_P W_PQ(q) L[P][(p, m1 m2)]
+        row_major_gemm_strided('T', 'N', screened_auxiliary_total, screened_left_stride,
+                               screened_auxiliary_total, Complex(1.0, 0.0),
+                               screened_interaction_q.data(), screened_auxiliary_total,
+                               screened_left_coefficients.data(), screened_left_stride,
+                               Complex(0.0, 0.0),
+                               screened_contracted.data(), screened_left_stride);
+    }
+    else
+    {
+        screened_contracted.resize(screened_auxiliary_total * screened_right_stride);
+        // D[P][(p, m3 m4)] = sum_Q W_PQ(q) R[Q][(p, m3 m4)]
+        row_major_gemm_strided('N', 'N', screened_auxiliary_total, screened_right_stride,
+                               screened_auxiliary_total, Complex(1.0, 0.0),
+                               screened_interaction_q.data(), screened_auxiliary_total,
+                               screened_right_coefficients.data(), screened_right_stride,
+                               Complex(0.0, 0.0),
+                               screened_contracted.data(), screened_right_stride);
+    }
+
+    screened_pair_product.resize(screened_left_width * screened_right_width);
+    const std::size_t screened_transition_count = nocc * nvirt;
+    for (std::size_t screened_pair = 0; screened_pair < screened_chunk_size; ++screened_pair)
+    {
+        if (screened_contract_left)
+            // T_p[(m1 m2)][(m3 m4)] = sum_Q D[Q][(p, m1 m2)] R[Q][(p, m3 m4)]
+            row_major_gemm_strided(
+                'T', 'N', screened_left_width, screened_right_width, screened_auxiliary_total,
+                Complex(1.0, 0.0),
+                screened_contracted.data() + screened_pair * screened_left_width,
+                screened_left_stride,
+                screened_right_coefficients.data() + screened_pair * screened_right_width,
+                screened_right_stride,
+                Complex(0.0, 0.0), screened_pair_product.data(), screened_right_width);
+        else
+            // T_p[(m1 m2)][(m3 m4)] = sum_P L[P][(p, m1 m2)] D[P][(p, m3 m4)]
+            row_major_gemm_strided(
+                'T', 'N', screened_left_width, screened_right_width, screened_auxiliary_total,
+                Complex(1.0, 0.0),
+                screened_left_coefficients.data() + screened_pair * screened_left_width,
+                screened_left_stride,
+                screened_contracted.data() + screened_pair * screened_right_width,
+                screened_right_stride,
+                Complex(0.0, 0.0), screened_pair_product.data(), screened_right_width);
+
+        RI::Tensor<Complex> screened_block({nocc, nvirt, nocc, nvirt});
+        Complex *screened_block_values = screened_block.ptr();
+        const Complex *screened_product_values = screened_pair_product.data();
+        // Reorder T into the (j,b,i,a) block:
+        //   A: block(j,b,i,a) = T[(j,i)][(b,a)]
+        //   B: block(j,b,i,a) = T[(b,i)][(j,a)]
+        for (std::size_t screened_j = 0; screened_j < nocc; ++screened_j)
+            for (std::size_t screened_b = 0; screened_b < nvirt; ++screened_b)
+                for (std::size_t screened_i = 0; screened_i < nocc; ++screened_i)
+                {
+                    Complex *screened_block_row =
+                        screened_block_values
+                        + ((screened_j * nvirt + screened_b) * nocc + screened_i) * nvirt;
+                    const Complex *screened_product_row = is_a
+                        ? screened_product_values
+                              + (screened_j * nocc + screened_i) * screened_right_width
+                              + screened_b * nvirt
+                        : screened_product_values
+                              + (screened_b * nocc + screened_i) * screened_right_width
+                              + screened_j * nvirt;
+                    for (std::size_t screened_a = 0; screened_a < nvirt; ++screened_a)
+                        screened_block_row[screened_a] = screened_product_row[screened_a];
+                }
+        if (screened_use_hermitian
+            && screened_chunk_pairs[screened_pair].kernel_k1
+                   != screened_chunk_pairs[screened_pair].kernel_k2)
+        {
+            // Partner block A(k2,k1) = A(k1,k2)^H.
+            RI::Tensor<Complex> screened_reverse_block({nocc, nvirt, nocc, nvirt});
+            conjugate_screened_k_block(screened_block.ptr(), screened_reverse_block.ptr(),
+                                       screened_transition_count);
+            screened_chunk_reverse_blocks[screened_pair] = std::move(screened_reverse_block);
+        }
+        screened_chunk_blocks[screened_pair] = std::move(screened_block);
+    }
+    screened_seconds_gemm += MPI_Wtime() - screened_gemm_start;
+}
+
+// Print the maximum and the mean over MPI ranks of per-rank stage seconds.
+void report_rank_seconds(MPI_Comm report_comm, const char *report_title,
+                         const std::vector<std::string> &report_stage_names,
+                         const std::vector<double> &report_stage_seconds)
+{
+    int rank = 0;
+    int mpi_size = 1;
+    MPI_Comm_rank(report_comm, &rank);
+    MPI_Comm_size(report_comm, &mpi_size);
+    const int report_stage_count = static_cast<int>(report_stage_seconds.size());
+    std::vector<double> report_maximum_seconds(report_stage_seconds.size(), 0.0);
+    std::vector<double> report_total_seconds(report_stage_seconds.size(), 0.0);
+    MPI_Reduce(report_stage_seconds.data(), report_maximum_seconds.data(), report_stage_count,
+               MPI_DOUBLE, MPI_MAX, 0, report_comm);
+    MPI_Reduce(report_stage_seconds.data(), report_total_seconds.data(), report_stage_count,
+               MPI_DOUBLE, MPI_SUM, 0, report_comm);
+    if (rank != 0) return;
+    std::ostringstream report_line;
+    report_line << report_title << " seconds, max / mean over " << mpi_size << " ranks:";
+    for (std::size_t report_stage = 0; report_stage < report_stage_seconds.size();
+         ++report_stage)
+        report_line << (report_stage == 0 ? " " : ", ") << report_stage_names[report_stage]
+                    << ' ' << std::fixed << std::setprecision(2)
+                    << report_maximum_seconds[report_stage] << " / "
+                    << report_total_seconds[report_stage] / mpi_size;
+    std::cout << report_line.str() << std::endl;
+}
+
 } // namespace
 
 void MolecularLri::add_batched(std::vector<Complex> &matrix,
                                 const librpa_int::ArrayDesc &descriptor,
                                 double coefficient, bool hartree, bool is_a)
 {
-    if (hartree)
-        add_batched_hartree(matrix, descriptor, coefficient, is_a);
+    if (use_shared_kernel_)
+    {
+        if (hartree)
+            add_shared_hartree(matrix, descriptor, coefficient, is_a);
+        else
+            add_shared_screened(matrix, descriptor, coefficient, is_a);
+    }
     else
-        add_batched_screened(matrix, descriptor, coefficient, is_a);
+    {
+        if (hartree)
+            add_batched_hartree(matrix, descriptor, coefficient, is_a);
+        else
+            add_batched_screened(matrix, descriptor, coefficient, is_a);
+    }
     malloc_trim(0);
 }
 
@@ -941,6 +1627,7 @@ void MolecularLri::add_batched_hartree(std::vector<Complex> &matrix,
 
     std::vector<Complex> hartree_coulomb_q0;
     auto hartree_coulomb_q0_memory = watch_memory("hartree_coulomb_q0", hartree_coulomb_q0);
+    const Complex *hartree_coulomb_values = nullptr;
     std::vector<Complex> hartree_column_coefficients;
     auto hartree_column_coefficients_memory =
         watch_memory("hartree_column_coefficients", hartree_column_coefficients);
@@ -1277,6 +1964,511 @@ void MolecularLri::add_batched_screened(std::vector<Complex> &matrix,
                   << ", block exchange " << screened_seconds_exchange << std::endl;
 }
 
+void MolecularLri::add_shared_hartree(std::vector<Complex> &matrix,
+                                      const librpa_int::ArrayDesc &descriptor,
+                                      double coefficient, bool is_a)
+{
+    // Hartree kernel with all atoms on this rank, written directly into the
+    // block-cyclic part owned by this rank (no block exchange between ranks).
+    // Global row r = (k1, i a), global column c = (k2, j b):
+    //   A^H[r][c] = f sum_{PQ} conj(M^P_{ia}(k1,k1)) V_PQ(q=0) M^Q_{jb}(k2,k2)
+    //   B^H[r][c] = f sum_{PQ} conj(M^P_{ia}(k1,k1)) V_PQ(q=0) conj(M^Q_{jb}(k2,k2))
+    // with f = coefficient * (Hartree -> Rydberg) / nk as in transform_k_2dlocal.
+    // Step 1: Y[r][P] = conj(M^P_{ia}(k1,k1))            for the local rows
+    // Step 2: X[c][Q] = M^Q_{jb}(k2,k2) (B: conjugated)  for a batch of local columns
+    // Step 3: D[c][P] = sum_Q X[c][Q] V_PQ(0)
+    // Step 4: matrix[r][c] += f sum_P Y[r][P] D[c][P]
+    const std::size_t hartree_pair_width = static_cast<std::size_t>(pair_dimension_);
+    const std::size_t hartree_auxiliary_total = kernel_coefficients_.auxiliary_total();
+    const std::size_t hartree_local_rows = static_cast<std::size_t>(descriptor.m_loc());
+    const std::size_t hartree_local_columns = static_cast<std::size_t>(descriptor.n_loc());
+    const std::size_t hartree_local_stride = static_cast<std::size_t>(descriptor.lld());
+    const double hartree_factor = coefficient * PARAM.constants.ha_to_ry
+                                  / static_cast<double>(nk_);
+    if (matrix.size() != hartree_local_stride * hartree_local_columns)
+        throw std::invalid_argument("invalid local BSE matrix storage");
+
+    int rank = 0;
+    MPI_Comm_rank(descriptor.comm(), &rank);
+    // Columns per batch: X and D of one batch stay below about 256 MiB each.
+    const std::size_t hartree_batch_byte_target = static_cast<std::size_t>(256) << 20;
+    const std::size_t hartree_columns_per_batch = std::max<std::size_t>(
+        1, hartree_batch_byte_target
+               / (std::max<std::size_t>(1, hartree_auxiliary_total) * sizeof(Complex)));
+    if (rank == 0)
+        std::cout << "RI shared Hartree: " << hartree_local_rows << " x "
+                  << hartree_local_columns << " local matrix on rank 0, "
+                  << hartree_columns_per_batch << " columns per batch" << std::endl;
+
+    const AuxiliaryLayout hartree_layout = build_store_auxiliary_layout(kernel_coefficients_);
+    std::vector<Complex> hartree_coulomb_q0;
+    auto hartree_coulomb_q0_memory = watch_memory("hartree_coulomb_q0", hartree_coulomb_q0);
+    const Complex *hartree_coulomb_values = nullptr;
+    std::vector<Complex> hartree_row_coefficients;
+    auto hartree_row_coefficients_memory =
+        watch_memory("hartree_row_coefficients", hartree_row_coefficients);
+    std::vector<Complex> hartree_column_coefficients;
+    auto hartree_column_coefficients_memory =
+        watch_memory("hartree_column_coefficients", hartree_column_coefficients);
+    std::vector<Complex> hartree_contracted_columns;
+    auto hartree_contracted_columns_memory =
+        watch_memory("hartree_contracted_columns", hartree_contracted_columns);
+
+    double hartree_seconds_interaction = 0.0;
+    double hartree_seconds_coefficients = 0.0;
+    double hartree_seconds_gemm = 0.0;
+    if (hartree_local_rows > 0 && hartree_local_columns > 0)
+    {
+        // V_PQ(q=0) = sum_R V_PQ(R), all atom pairs.
+        const double hartree_interaction_start = MPI_Wtime();
+        if (use_shared_interaction_)
+        {
+            // Supplied directly as Re V_PQ(q=0) (set_hartree_coulomb_gamma).
+            if (hartree_coulomb_gamma_.size()
+                != hartree_auxiliary_total * hartree_auxiliary_total)
+                throw std::runtime_error("V(q=0) was not set for the Hartree kernel");
+            hartree_coulomb_values = hartree_coulomb_gamma_.data();
+        }
+        else
+        {
+            build_dense_interaction_q(lr_.lrik, "Vs_", KPoint{0.0, 0.0, 0.0}, false,
+                                      hartree_layout, hartree_layout, hartree_coulomb_q0);
+            hartree_coulomb_values = hartree_coulomb_q0.data();
+        }
+        hartree_seconds_interaction += MPI_Wtime() - hartree_interaction_start;
+
+        // Step 1: Y[r][P] = conj(M^P_{ia}(k1,k1))
+        const double hartree_row_start = MPI_Wtime();
+        fill_hartree_local_coefficients(kernel_coefficients_, descriptor.l2g_r(), 0,
+                                        hartree_local_rows, hartree_pair_width, true,
+                                        hartree_row_coefficients);
+        hartree_seconds_coefficients += MPI_Wtime() - hartree_row_start;
+        MemoryTracker::instance().checkpoint();
+
+        for (std::size_t hartree_column_begin = 0; hartree_column_begin < hartree_local_columns;
+             hartree_column_begin += hartree_columns_per_batch)
+        {
+            const std::size_t hartree_column_end = std::min(
+                hartree_column_begin + hartree_columns_per_batch, hartree_local_columns);
+            const std::size_t hartree_batch_columns = hartree_column_end - hartree_column_begin;
+
+            // Step 2: X[c][Q] = M^Q_{jb}(k2,k2) for A, conj(M^Q_{jb}(k2,k2)) for B
+            const double hartree_column_start = MPI_Wtime();
+            fill_hartree_local_coefficients(kernel_coefficients_, descriptor.l2g_c(),
+                                            hartree_column_begin, hartree_column_end,
+                                            hartree_pair_width, !is_a,
+                                            hartree_column_coefficients);
+            hartree_seconds_coefficients += MPI_Wtime() - hartree_column_start;
+
+            const double hartree_gemm_start = MPI_Wtime();
+            hartree_contracted_columns.resize(hartree_batch_columns * hartree_auxiliary_total);
+            // Step 3: D[c][P] = sum_Q X[c][Q] V_PQ(0)
+            row_major_gemm_strided('N', 'T', hartree_batch_columns, hartree_auxiliary_total,
+                                   hartree_auxiliary_total, Complex(1.0, 0.0),
+                                   hartree_column_coefficients.data(), hartree_auxiliary_total,
+                                   hartree_coulomb_values, hartree_auxiliary_total,
+                                   Complex(0.0, 0.0),
+                                   hartree_contracted_columns.data(), hartree_auxiliary_total);
+            // Step 4: matrix[r][c] += f sum_P D[c][P] Y[r][P]. The local matrix
+            // is column-major, i.e. row-major in (c, r) with row stride lld.
+            row_major_gemm_strided('N', 'T', hartree_batch_columns, hartree_local_rows,
+                                   hartree_auxiliary_total, Complex(hartree_factor, 0.0),
+                                   hartree_contracted_columns.data(), hartree_auxiliary_total,
+                                   hartree_row_coefficients.data(), hartree_auxiliary_total,
+                                   Complex(1.0, 0.0),
+                                   matrix.data() + hartree_column_begin * hartree_local_stride,
+                                   hartree_local_stride);
+            hartree_seconds_gemm += MPI_Wtime() - hartree_gemm_start;
+            MemoryTracker::instance().checkpoint();
+        }
+    }
+    report_rank_seconds(descriptor.comm(), "RI shared Hartree",
+                        {"V(q=0)", "MO coefficients", "gemm"},
+                        {hartree_seconds_interaction, hartree_seconds_coefficients,
+                         hartree_seconds_gemm});
+}
+
+void MolecularLri::add_shared_screened(std::vector<Complex> &matrix,
+                                       const librpa_int::ArrayDesc &descriptor,
+                                       double coefficient, bool is_a)
+{
+    // Screened kernel with all atoms on this rank and "q ownership" of the
+    // k pairs (build_local_kernel_pairs): each rank holds a contiguous slice
+    // of the pairs ordered by (q, k1), so W(q) is built once per q.
+    //   A: A^W_{ia,jb}(k1,k2) = sum_{PQ} M^P_{ji}(k2,k1) W_PQ(q) conj(M^Q_{ba}(k2,k1))
+    //   B: B^W_{ia,jb}(k1,k2) = sum_{PQ} M^P_{bi}(k2,k1) W_PQ(q) conj(M^Q_{ja}(k2,k1))
+    // (the same contraction as add_batched_screened; M from the node-shared
+    // AO->MO coefficients). See compute_screened_chunk_blocks for the steps.
+    const std::size_t nocc = options_.nocc;
+    const std::size_t nvirt = options_.nvirt;
+    const std::size_t screened_block_limit =
+        static_cast<std::size_t>(options_.bse_ri_batch_blocks);
+    const bool screened_use_hermitian = is_a && options_.bse_screened_a_hermitian;
+    // Count original and conjugate partner blocks against the memory limit.
+    const std::size_t screened_pair_limit = screened_use_hermitian
+        ? screened_block_limit / 2 : screened_block_limit;
+
+    int rank = 0;
+    int mpi_size = 1;
+    MPI_Comm_rank(descriptor.comm(), &rank);
+    MPI_Comm_size(descriptor.comm(), &mpi_size);
+    unsigned long long screened_global_pairs = 0;
+    const std::vector<KernelPair> screened_pairs = build_local_kernel_pairs(
+        lr_.kindex_map, fine_qmesh_, screened_use_hermitian, rank, mpi_size,
+        screened_global_pairs);
+    auto screened_pairs_memory = watch_memory("screened_pairs", screened_pairs);
+
+    // Every rank runs its own batches. The blocks go to their owner ranks
+    // through screened_block_exchange, which has no global rounds: a rank
+    // never waits for the batch of another rank.
+    const unsigned long long screened_batches =
+        (screened_pairs.size() + screened_pair_limit - 1) / screened_pair_limit;
+    if (rank == 0)
+        std::cout << "RI shared screened: " << screened_global_pairs << " k pairs in total"
+                  << (screened_use_hermitian ? " (Hermitian half)" : "") << ", "
+                  << screened_pairs.size() << " on rank 0, max " << screened_block_limit
+                  << " k-pair blocks per batch, " << screened_batches
+                  << " batches on rank 0, block exchange without global rounds" << std::endl;
+    KernelBlockExchange screened_block_exchange(matrix, descriptor, nk_, pair_dimension_,
+                                                coefficient);
+
+    const AuxiliaryLayout screened_layout = build_store_auxiliary_layout(kernel_coefficients_);
+    // Pairs per chunk: about screened_chunk_column_target MO-pair columns in
+    // one W(q) product, a width at which the BLAS-3 kernel runs efficiently.
+    const std::size_t screened_chunk_column_target = 256;
+    const std::size_t screened_widest_side = std::max(
+        is_a ? nocc * nocc : nvirt * nocc, is_a ? nvirt * nvirt : nocc * nvirt);
+    const std::size_t screened_chunk_pair_target = std::max<std::size_t>(
+        1, screened_chunk_column_target / std::max<std::size_t>(1, screened_widest_side));
+
+    std::vector<Complex> screened_interaction_q;
+    auto screened_interaction_q_memory =
+        watch_memory("screened_interaction_q", screened_interaction_q);
+    // Shared-interaction mode: partial sums S(q1, q2; R3) of the W(R) store,
+    // rebuilt only when (q1, q2) changes along this rank's q-ordered pairs.
+    std::vector<Complex> screened_axis_sums;
+    auto screened_axis_sums_memory = watch_memory("screened_axis_sums", screened_axis_sums);
+    // The partial sums cost n3 * N_aux^2 values on every rank. Above this size
+    // W(q) is summed over all cells in one pass instead (no buffer).
+    const std::size_t screened_axis_sum_byte_limit =
+        static_cast<std::size_t>(1024) * 1024 * 1024;
+    const bool screened_use_axis_sums =
+        use_shared_interaction_
+        && screened_cells_.axis_sum_bytes() <= screened_axis_sum_byte_limit;
+    int screened_cached_axis_sum_index = -1;
+    unsigned long long screened_axis_sum_builds = 0;
+    // One set of work buffers per OpenMP thread.
+    const std::size_t screened_thread_count =
+        static_cast<std::size_t>(std::max(1, omp_get_max_threads()));
+    std::vector<std::vector<Complex>> screened_left_coefficients(screened_thread_count);
+    auto screened_left_coefficients_memory =
+        watch_memory("screened_left_coefficients", screened_left_coefficients);
+    std::vector<std::vector<Complex>> screened_right_coefficients(screened_thread_count);
+    auto screened_right_coefficients_memory =
+        watch_memory("screened_right_coefficients", screened_right_coefficients);
+    std::vector<std::vector<Complex>> screened_contracted(screened_thread_count);
+    auto screened_contracted_memory = watch_memory("screened_contracted", screened_contracted);
+    std::vector<std::vector<Complex>> screened_pair_product(screened_thread_count);
+    auto screened_pair_product_memory =
+        watch_memory("screened_pair_product", screened_pair_product);
+    std::vector<std::vector<Complex>> screened_left_product_work(screened_thread_count);
+    auto screened_left_product_work_memory =
+        watch_memory("screened_left_product_work", screened_left_product_work);
+    std::vector<std::vector<Complex>> screened_right_product_work(screened_thread_count);
+    auto screened_right_product_work_memory =
+        watch_memory("screened_right_product_work", screened_right_product_work);
+    // Blocks of the k pairs of the current q, in pair order; moved into
+    // screened_batch_blocks after the threaded loop.
+    std::vector<RI::Tensor<Complex>> screened_group_blocks;
+    auto screened_group_blocks_memory =
+        watch_memory("screened_group_blocks", screened_group_blocks);
+    std::vector<RI::Tensor<Complex>> screened_group_reverse_blocks;
+    auto screened_group_reverse_blocks_memory =
+        watch_memory("screened_group_reverse_blocks", screened_group_reverse_blocks);
+    KMatrixMap screened_batch_blocks;
+    auto screened_batch_blocks_memory =
+        watch_memory("screened_batch_blocks", screened_batch_blocks);
+
+    const double screened_start = MPI_Wtime();
+    double screened_seconds_interaction = 0.0;
+    double screened_seconds_coefficients = 0.0;
+    double screened_seconds_gemm = 0.0;
+    double screened_seconds_exchange = 0.0;
+    double screened_seconds_final_wait = 0.0;
+    unsigned long long screened_interaction_builds = 0;
+    int screened_cached_q_index = -1;
+    // Steps between two looks at the incoming blocks. A step is one chunk on
+    // every thread (threaded group) or one chunk (BLAS-threaded group). The
+    // count follows the measured time of a step: about screened_poll_seconds
+    // between two looks, at most screened_slice_step_limit steps.
+    const double screened_poll_seconds = 0.25;
+    const long long screened_slice_step_limit = 8;
+    long long screened_slice_steps = 1;
+    // Time of the last memory checkpoint in the batch loop.
+    double screened_checkpoint_time = 0.0;
+
+    for (unsigned long long screened_batch = 0; screened_batch < screened_batches;
+         ++screened_batch)
+    {
+        screened_batch_blocks.clear();
+        // The q groups of this batch.
+        {
+            const std::size_t screened_pair_begin = screened_batch * screened_pair_limit;
+            const std::size_t screened_pair_end =
+                std::min(screened_pair_begin + screened_pair_limit, screened_pairs.size());
+            std::size_t screened_group_begin = screened_pair_begin;
+            while (screened_group_begin < screened_pair_end)
+            {
+                // The pairs are in q order: [group_begin, group_end) share one W(q).
+                const int screened_q_index = screened_pairs[screened_group_begin].kernel_q_index;
+                std::size_t screened_group_end = screened_group_begin + 1;
+                while (screened_group_end < screened_pair_end
+                       && screened_pairs[screened_group_end].kernel_q_index == screened_q_index)
+                    ++screened_group_end;
+                const std::size_t screened_group_size =
+                    screened_group_end - screened_group_begin;
+
+                if (screened_q_index != screened_cached_q_index)
+                {
+                    const double screened_interaction_start = MPI_Wtime();
+                    // W_PQ(q) = sum_R exp(i 2 pi q.R) W_PQ(R) (+ boundary correction)
+                    if (use_shared_interaction_ && !screened_use_axis_sums)
+                    {
+                        // W(q) = sum_R f1 f2 f3 W(R), one pass over the cells
+                        const KPoint screened_q_point =
+                            kernel_q_point(screened_q_index, fine_qmesh_);
+                        screened_cells_.build_interaction_q_direct(
+                            screened_q_point[0], screened_q_point[1], screened_q_point[2],
+                            options_.bse_w_boundary_average, screened_interaction_q);
+                    }
+                    else if (use_shared_interaction_)
+                    {
+                        const KPoint screened_q_point =
+                            kernel_q_point(screened_q_index, fine_qmesh_);
+                        // q index = (qx * ny + qy) * nz + qz: (q1, q2) is index / nz.
+                        const int screened_axis_sum_index = screened_q_index / fine_qmesh_[2];
+                        if (screened_axis_sum_index != screened_cached_axis_sum_index)
+                        {
+                            // S(q1, q2; R3) = sum_{R1 R2} f1 f2 W(R)
+                            screened_cells_.build_axis_sums(
+                                screened_q_point[0], screened_q_point[1],
+                                options_.bse_w_boundary_average, screened_axis_sums);
+                            screened_cached_axis_sum_index = screened_axis_sum_index;
+                            ++screened_axis_sum_builds;
+                        }
+                        // W(q) = sum_{R3} f3 S(q1, q2; R3)
+                        screened_cells_.build_interaction_q(
+                            screened_q_point[2], options_.bse_w_boundary_average,
+                            screened_axis_sums, screened_interaction_q);
+                    }
+                    else
+                    {
+                        build_dense_interaction_q(
+                            lr_.lrik, "Ws_", kernel_q_point(screened_q_index, fine_qmesh_),
+                            true, screened_layout, screened_layout, screened_interaction_q);
+                    }
+                    screened_seconds_interaction += MPI_Wtime() - screened_interaction_start;
+                    screened_cached_q_index = screened_q_index;
+                    ++screened_interaction_builds;
+                }
+
+                screened_group_blocks.clear();
+                screened_group_blocks.resize(screened_group_size);
+                screened_group_reverse_blocks.clear();
+                screened_group_reverse_blocks.resize(screened_group_size);
+
+                // Chunks of pairs. A group with at least one pair per thread is
+                // spread over the threads (one chunk per thread at a time, BLAS
+                // on the calling thread). A smaller group is one chunk whose
+                // BLAS products use all threads.
+                const bool screened_group_threaded =
+                    screened_group_size >= screened_thread_count;
+                const std::size_t screened_chunk_pairs = screened_group_threaded
+                    ? std::max<std::size_t>(
+                          1, std::min(screened_chunk_pair_target,
+                                      screened_group_size / screened_thread_count))
+                    : std::min(screened_chunk_pair_target, screened_group_size);
+                const long long screened_chunk_count = static_cast<long long>(
+                    (screened_group_size + screened_chunk_pairs - 1) / screened_chunk_pairs);
+                int screened_group_error = 0;
+                std::string screened_group_error_message;
+                // Seconds of this q group, summed over its threads.
+                double screened_group_seconds_coefficients = 0.0;
+                double screened_group_seconds_gemm = 0.0;
+                // The chunks run in slices; between two slices this rank takes in
+                // the blocks that other ranks have sent to it.
+                long long screened_slice_begin = 0;
+                while (screened_slice_begin < screened_chunk_count)
+                {
+                    const long long screened_step_chunks = screened_group_threaded
+                        ? static_cast<long long>(screened_thread_count) : 1;
+                    const long long screened_slice_chunks =
+                        screened_slice_steps * screened_step_chunks;
+                    const long long screened_slice_end = std::min(
+                        screened_slice_begin + screened_slice_chunks, screened_chunk_count);
+                    const double screened_slice_start = MPI_Wtime();
+#pragma omp parallel for schedule(dynamic) if (screened_group_threaded) \
+    reduction(+ : screened_group_seconds_coefficients, screened_group_seconds_gemm)
+                    for (long long screened_chunk = screened_slice_begin;
+                         screened_chunk < screened_slice_end; ++screened_chunk)
+                    {
+                        const std::size_t screened_chunk_begin =
+                            static_cast<std::size_t>(screened_chunk) * screened_chunk_pairs;
+                        const std::size_t screened_chunk_size = std::min(
+                            screened_chunk_pairs, screened_group_size - screened_chunk_begin);
+                        const std::size_t screened_thread =
+                            static_cast<std::size_t>(omp_get_thread_num());
+                        // An exception must not leave the OpenMP region.
+                        try
+                        {
+                            compute_screened_chunk_blocks(
+                                kernel_coefficients_, screened_interaction_q,
+                                screened_pairs.data() + screened_group_begin + screened_chunk_begin,
+                                screened_chunk_size, is_a, screened_use_hermitian,
+                                screened_left_coefficients[screened_thread],
+                                screened_right_coefficients[screened_thread],
+                                screened_contracted[screened_thread],
+                                screened_pair_product[screened_thread],
+                                screened_left_product_work[screened_thread],
+                                screened_right_product_work[screened_thread],
+                                screened_group_blocks.data() + screened_chunk_begin,
+                                screened_group_reverse_blocks.data() + screened_chunk_begin,
+                                screened_group_seconds_coefficients, screened_group_seconds_gemm);
+                        }
+                        catch (const std::exception &screened_chunk_exception)
+                        {
+#pragma omp critical(screened_shared_error_report)
+                            {
+                                screened_group_error = 1;
+                                screened_group_error_message = screened_chunk_exception.what();
+                            }
+                        }
+                    }
+                    if (screened_group_error)
+                        throw std::runtime_error(screened_group_error_message);
+                    const double screened_poll_start = MPI_Wtime();
+                    screened_block_exchange.receive_available();
+                    screened_seconds_exchange += MPI_Wtime() - screened_poll_start;
+                    // steps of the next slice = poll interval / (seconds of one step)
+                    const double screened_slice_step_count = std::max(
+                        1.0, static_cast<double>(screened_slice_end - screened_slice_begin)
+                                 / static_cast<double>(screened_step_chunks));
+                    const double screened_step_seconds =
+                        (screened_poll_start - screened_slice_start) / screened_slice_step_count;
+                    if (screened_step_seconds * static_cast<double>(screened_slice_step_limit)
+                        <= screened_poll_seconds)
+                        screened_slice_steps = screened_slice_step_limit;
+                    else
+                        screened_slice_steps = std::max<long long>(
+                            1, static_cast<long long>(screened_poll_seconds
+                                                      / screened_step_seconds));
+                    screened_slice_begin = screened_slice_end;
+                }
+                // Wall-time share of each stage: thread sum / thread count
+                // for a threaded group, the plain sum otherwise.
+                const double screened_group_thread_divisor = screened_group_threaded
+                    ? static_cast<double>(screened_thread_count) : 1.0;
+                screened_seconds_coefficients +=
+                    screened_group_seconds_coefficients / screened_group_thread_divisor;
+                screened_seconds_gemm +=
+                    screened_group_seconds_gemm / screened_group_thread_divisor;
+
+                // Serial: the k-block map is not thread safe. Every (k1,k2)
+                // block is produced exactly once in the whole job.
+                for (std::size_t screened_group_index = 0;
+                     screened_group_index < screened_group_size; ++screened_group_index)
+                {
+                    const KernelPair &screened_pair =
+                        screened_pairs[screened_group_begin + screened_group_index];
+                    if (!screened_group_reverse_blocks[screened_group_index].empty())
+                        screened_batch_blocks[screened_pair.kernel_k2][screened_pair.kernel_k1] =
+                            std::move(screened_group_reverse_blocks[screened_group_index]);
+                    screened_batch_blocks[screened_pair.kernel_k1][screened_pair.kernel_k2] =
+                        std::move(screened_group_blocks[screened_group_index]);
+                }
+                screened_group_begin = screened_group_end;
+            }
+        }
+        // The memory checkpoint walks all tracked arrays: with many short
+        // batches it runs for the first batch and then about once per second.
+        const bool screened_checkpoint_due =
+            screened_batch == 0 || MPI_Wtime() - screened_checkpoint_time >= 1.0;
+        if (screened_checkpoint_due)
+            MemoryTracker::instance().checkpoint();
+        // A(k1 ia, k2 jb) += factor * block(k1, k2): local parts now, the
+        // other parts as messages to their owner ranks.
+        const double screened_exchange_start = MPI_Wtime();
+        screened_block_exchange.send_blocks(screened_batch_blocks);
+        screened_seconds_exchange += MPI_Wtime() - screened_exchange_start;
+        if (screened_checkpoint_due)
+        {
+            MemoryTracker::instance().checkpoint();
+            screened_checkpoint_time = MPI_Wtime();
+        }
+        if (rank == 0)
+            report_batch_progress("screened", screened_batch, screened_batches,
+                                  screened_start);
+    }
+    screened_batch_blocks.clear();
+    // Take in the remaining blocks; returns when every rank is done.
+    const double screened_final_wait_start = MPI_Wtime();
+    screened_block_exchange.finish();
+    screened_seconds_final_wait = MPI_Wtime() - screened_final_wait_start;
+    unsigned long long screened_exchange_peak_bytes =
+        static_cast<unsigned long long>(screened_block_exchange.peak_buffer_bytes());
+    unsigned long long screened_largest_exchange_peak_bytes = 0;
+    MPI_Reduce(&screened_exchange_peak_bytes, &screened_largest_exchange_peak_bytes, 1,
+               MPI_UNSIGNED_LONG_LONG, MPI_MAX, 0, descriptor.comm());
+    unsigned long long screened_total_interaction_builds = 0;
+    MPI_Reduce(&screened_interaction_builds, &screened_total_interaction_builds, 1,
+               MPI_UNSIGNED_LONG_LONG, MPI_SUM, 0, descriptor.comm());
+    unsigned long long screened_total_axis_sum_builds = 0;
+    MPI_Reduce(&screened_axis_sum_builds, &screened_total_axis_sum_builds, 1,
+               MPI_UNSIGNED_LONG_LONG, MPI_SUM, 0, descriptor.comm());
+    if (rank == 0)
+    {
+        std::cout << "RI shared screened: " << screened_total_interaction_builds
+                  << " W(q) builds over all ranks" << std::endl;
+        if (use_shared_interaction_ && screened_use_axis_sums)
+            std::cout << "RI shared screened: " << screened_total_axis_sum_builds
+                      << " partial W(q) sums over all ranks, "
+                      << screened_cells_.axis_sum_bytes() / (1024.0 * 1024.0)
+                      << " MiB per rank" << std::endl;
+        if (use_shared_interaction_ && !screened_use_axis_sums)
+            std::cout << "RI shared screened: W(q) summed over all cells in one pass "
+                      << "(partial sums would need "
+                      << screened_cells_.axis_sum_bytes() / (1024.0 * 1024.0)
+                      << " MiB per rank)" << std::endl;
+    }
+    if (rank == 0)
+        std::cout << "RI shared screened: block exchange buffers at most "
+                  << screened_largest_exchange_peak_bytes / (1024.0 * 1024.0)
+                  << " MiB on a rank" << std::endl;
+    report_rank_seconds(descriptor.comm(), "RI shared screened",
+                        {"W(q)", "MO coefficients", "gemm", "block exchange",
+                         "wait for the last rank"},
+                        {screened_seconds_interaction, screened_seconds_coefficients,
+                         screened_seconds_gemm, screened_seconds_exchange,
+                         screened_seconds_final_wait});
+    // Where the exchange seconds go ("take in" contains "wait for arrivals",
+    // "add to matrix" and the wait for the last rank).
+    report_rank_seconds(descriptor.comm(), "RI shared screened exchange",
+                        {"wait for arrivals", "pack", "take in", "add to matrix"},
+                        {screened_block_exchange.flow_wait_seconds(),
+                         screened_block_exchange.pack_seconds(),
+                         screened_block_exchange.receive_seconds(),
+                         screened_block_exchange.add_seconds()});
+    unsigned long long screened_exchange_counts[2] = {
+        screened_block_exchange.sent_message_count(), screened_block_exchange.poll_count()};
+    unsigned long long screened_total_exchange_counts[2] = {0, 0};
+    MPI_Reduce(screened_exchange_counts, screened_total_exchange_counts, 2,
+               MPI_UNSIGNED_LONG_LONG, MPI_SUM, 0, descriptor.comm());
+    if (rank == 0)
+        std::cout << "RI shared screened exchange: " << screened_total_exchange_counts[0]
+                  << " messages and " << screened_total_exchange_counts[1]
+                  << " looks at the incoming messages over all ranks" << std::endl;
+}
+
 void MolecularLri::add_hartree_a(std::vector<Complex> &matrix,
                                  const librpa_int::ArrayDesc &descriptor,
                                  double coefficient)
@@ -1350,6 +2542,8 @@ void MolecularLri::replace_screened(TensorMap<Complex> &screened)
     if (options_.bse_2d_lr_correction || options_.bse_3d_lr_correction)
         throw std::runtime_error(
             "dynamical replace_screened cannot be combined with long-range W subtraction/addition");
+    if (use_shared_interaction_)
+        throw std::runtime_error("replace_screened needs the rank-local W(R) map");
     lr_.free_Ws();
     const std::set<int> rows(lr_.list_I.begin(), lr_.list_I.end());
     const std::set<int> cols(lr_.list_J.begin(), lr_.list_J.end());
@@ -1358,10 +2552,25 @@ void MolecularLri::replace_screened(TensorMap<Complex> &screened)
     screened.clear();
 }
 
+void MolecularLri::release_hartree_coulomb_gamma()
+{
+    std::vector<Complex>().swap(hartree_coulomb_gamma_);
+}
+
 void MolecularLri::release_interactions()
 {
     lr_.free_Vs();
     lr_.free_Ws();
+    // The one-shot effective BSE (bse_plasma_energy_ev > 0) builds another
+    // screened kernel after this call; otherwise the node-shared coefficients
+    // are no longer needed and must not stay allocated during the eigensolver.
+    if (use_shared_kernel_ && !(options_.bse_plasma_energy_ev > 0))
+        kernel_coefficients_.release();
+    if (use_shared_interaction_)
+    {
+        screened_cells_.release();
+        std::vector<Complex>().swap(hartree_coulomb_gamma_);
+    }
 }
 
 } // namespace libbse

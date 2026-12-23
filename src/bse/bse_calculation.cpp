@@ -11,6 +11,7 @@
 #include "molecular_lri.h"
 #include "spectrum.h"
 #include "io/bse_files.h"
+#include "io/node_shared_coefficients.h"
 #include "interface/librpa_api.h"
 #include "utils/profiler.h"
 #include "utils/memory_views.h"
@@ -71,10 +72,11 @@ void add_qp_diagonal(std::vector<Complex> &matrix,
                 const int local_row = descriptor.indx_g2l_r(global);
                 const int local_col = descriptor.indx_g2l_c(global);
                 if (local_row < 0 || local_col < 0) continue;
+                // A(k ia, k ia) += E_a(k) - E_i(k)
                 matrix[static_cast<std::size_t>(local_row)
                        + static_cast<std::size_t>(local_col) * descriptor.lld()]
-                    = qp.energies_ry[band_offset + options.nocc + a]
-                      - qp.energies_ry[band_offset + i];
+                    += qp.energies_ry[band_offset + options.nocc + a]
+                       - qp.energies_ry[band_offset + i];
             }
         }
     }
@@ -244,7 +246,9 @@ IpaSolution solve_ipa_tda(const QuasiparticleBands &qp,
 } // namespace
 
 void run_bse(const InputParameters &options,
-             const std::shared_ptr<librpa_int::Dataset> &dataset)
+             const std::shared_ptr<librpa_int::Dataset> &dataset,
+             NodeSharedCoulomb *shared_cut_coulomb,
+             NodeSharedCoefficients *shared_real_coefficients)
 {
     ScopedTimer run_timer(global::profiler, "run_bse", "BSE calculation", dataset->comm_h.comm);
     int rank = 0;
@@ -437,16 +441,71 @@ void run_bse(const InputParameters &options,
 
     //full and tda calculation
     // 1. Transform the cut Coulomb interaction from q to R space (FT_Vq convention).
+    MolecularLri molecular(*dataset, options, qp);
+    // The reader may have left the cut Coulomb V(q) in a node-shared store.
+    // Only the shared-interaction mode reads it there; every other path
+    // takes it from dataset->vq_cut, one copy per rank.
+    const bool cut_coulomb_in_shared_store =
+        shared_cut_coulomb != nullptr && shared_cut_coulomb->allocated();
+    if (cut_coulomb_in_shared_store && !molecular.shares_interactions())
+    {
+        shared_cut_coulomb->copy_to_blocks(dataset->vq_cut);
+        shared_cut_coulomb->release();
+    }
+    // The reader may have left the real RI tensors in a node-shared store.
+    // Only the shared kernel's own AO->MO transform reads them there; chi0
+    // screening and every other path take them from dataset->cs_data, one
+    // copy per rank.
+    if (shared_real_coefficients != nullptr && shared_real_coefficients->allocated())
+    {
+        if (molecular.transforms_real_coefficients() && !options.screens_with_chi0())
+        {
+            molecular.set_shared_coefficients(shared_real_coefficients);
+        }
+        else
+        {
+            shared_real_coefficients->copy_to_coefficients(dataset->cs_data);
+            shared_real_coefficients->release();
+        }
+    }
+    // The blocks V_IJ(q) seen by the shared-interaction mode.
+    std::vector<CoulombBlockView> cut_coulomb_views;
+    if (molecular.shares_interactions())
+    {
+        if (cut_coulomb_in_shared_store)
+            cut_coulomb_views = shared_cut_coulomb->list_blocks();
+        else
+            cut_coulomb_views = list_coulomb_blocks(dataset->vq_cut);
+    }
     if (rank == 0)
-        std::cout << "Transforming cut Coulomb from q to R...\n";
+        std::cout << (molecular.shares_interactions()
+                          ? "Taking cut Coulomb at q = 0 for the Hartree kernel...\n"
+                          : "Transforming cut Coulomb from q to R...\n");
     TensorMap<Complex> bare;
     auto bare_memory = watch_memory("bare", bare);
     {
         ScopedTimer timer(global::profiler, "transform_bare_coulomb",
                           "Transform bare Coulomb q to R", dataset->comm_h.comm);
-        bare = LibRPA_API::build_bare_coulomb(*dataset);
+        if (molecular.shares_interactions())
+        {
+            // V(R) is not stored in this mode: the Hartree kernel needs only
+            // sum_R V(R) = Re V(q=0), and the Wc reader adds V(R) cell by cell.
+            if (options.requires_hartree())
+                molecular.set_hartree_coulomb_gamma(
+                    LibRPA_API::build_bare_coulomb_gamma(*dataset, cut_coulomb_views));
+            if (options.screened_format != "librpa_wc")
+            {
+                MemoryTracker::instance().checkpoint();
+                cut_coulomb_views.clear();
+                dataset->vq_cut.clear();
+                if (cut_coulomb_in_shared_store) shared_cut_coulomb->release();
+            }
+        }
+        else
+        {
+            bare = LibRPA_API::build_bare_coulomb(*dataset);
+        }
     }
-    MolecularLri molecular(*dataset, options, qp);
     Chi0Screening dielectric(options, *dataset);
     // 2. Every reader returns full W(R) on the coarse GW cell. Chi0 readers
     // first screen complete q-space matrices; only the legacy Wc reader adds V.
@@ -469,7 +528,9 @@ void run_bse(const InputParameters &options,
         {
             screened = read_aims_screened_interaction(
                 options, *dataset, molecular.local_i_atoms(),
-                molecular.local_j_atoms(), &dielectric);
+                molecular.local_j_atoms(), &dielectric,
+                molecular.shares_interactions() ? &molecular.interaction_ownership()
+                                                : nullptr);
         }
         else if (options.screened_format == "full_w_binary")
         {
@@ -505,6 +566,17 @@ void run_bse(const InputParameters &options,
                     molecular.local_i_atoms(), molecular.local_j_atoms());
                 used_full_v_for_w = true;
             }
+            else if (molecular.shares_interactions())
+            {
+                // Each Wc file is read by one rank of the node, which adds
+                // V(R) of that cell from V(q); V(q) is dropped afterwards.
+                const LibRPA_API::BareCoulombCellTransform bare_cell_transform(
+                    *dataset, cut_coulomb_views);
+                screened = read_screened_interaction(
+                    options, bare, dataset->pbc.Rlist.size(),
+                    molecular.local_i_atoms(), molecular.local_j_atoms(),
+                    &molecular.interaction_ownership(), &bare_cell_transform);
+            }
             else
             {
                 screened = read_screened_interaction(
@@ -512,6 +584,13 @@ void run_bse(const InputParameters &options,
                     molecular.local_i_atoms(), molecular.local_j_atoms());
             }
         }
+    }
+    if (molecular.shares_interactions())
+    {
+        MemoryTracker::instance().checkpoint();
+        cut_coulomb_views.clear();
+        dataset->vq_cut.clear();
+        if (cut_coulomb_in_shared_store) shared_cut_coulomb->release();
     }
 
     //3. Convert the LibRPA RI coefficients for the BSE contractions.
@@ -522,7 +601,11 @@ void run_bse(const InputParameters &options,
     {
         ScopedTimer timer(global::profiler, "convert_ri_coefficients",
                           "Convert RI coefficients for LibRI", dataset->comm_h.comm);
-        coefficients = convert_lri_coefficients(*dataset);
+        // The shared kernel transforms LibRPA's real tensors itself (see
+        // MolecularLri::fill_kernel_coefficients_from_real), so the complex
+        // copy for LibRI is only made for the other kernels.
+        if (!molecular.transforms_real_coefficients())
+            coefficients = convert_lri_coefficients(*dataset);
     }
 
     //4. Remap the interactions to the nearest BvK cells.
@@ -532,7 +615,12 @@ void run_bse(const InputParameters &options,
                           "Remap interactions to nearest BvK cells", dataset->comm_h.comm);
         remap_to_nearest_bvk_cell(coefficients, *dataset);
         remap_to_nearest_bvk_cell(bare, *dataset);
-        if (screened_period == dataset->pbc.period_array)
+        if (molecular.shares_interactions())
+        {
+            // The node-shared W(R) store wraps every cell into the centred
+            // BvK cell (as LibRI does after this remap), so no remap is needed.
+        }
+        else if (screened_period == dataset->pbc.period_array)
         {
             remap_to_nearest_bvk_cell(screened, *dataset);
         }
@@ -580,16 +668,62 @@ void run_bse(const InputParameters &options,
     auto hartree_b_memory = libbse::watch_memory("bse_calculation.hartree_b", hartree_b);
     std::vector<Complex> screened_b;
     auto screened_b_memory = libbse::watch_memory("bse_calculation.screened_b", screened_b);
-    if (options.requires_hartree())
+    // One TDA channel on the shared-kernel path: the kernels go straight into
+    // the channel matrix, so no separate Hartree and screened matrices (one
+    // matrix each) are held:
+    //   A = c_H K^H + (E_c - E_v) delta + c_W K^W
+    // Every element gets the same terms in the same order as in
+    // assemble_channel_matrix (c_H = 2 and c_W = -1 scale exactly).
+    const bool tda_assemble_in_place =
+        options.solve_tda() && !options.solve_full() && options.bse_memory_optimized
+        && options.bse_spin_types.size() == 1 && options.bse_plasma_energy_ev <= 0.
+        && molecular.uses_shared_kernel();
+    std::vector<Complex> tda_channel_matrix;
+    auto tda_channel_matrix_memory = watch_memory("tda_channel_matrix", tda_channel_matrix);
+    if (tda_assemble_in_place)
+    {
+        if (rank == 0)
+            std::cout << "TDA matrix: the Hartree and screened kernels are added in place "
+                         "(no separate kernel matrices)\n";
+        const InteractionCoefficients tda_channel_coefficients =
+            interaction_coefficients(options.bse_spin_types.front());
+        tda_channel_matrix.assign(local_size, Complex{});
+        if (options.requires_hartree())
+        {
+            if (tda_channel_coefficients.hartree != 0.0)
+            {
+                ScopedTimer timer(global::profiler, "hartree_a", "LibRI Hartree A",
+                                  dataset->comm_h.comm);
+                molecular.add_hartree_a(tda_channel_matrix, descriptor,
+                                        tda_channel_coefficients.hartree);
+            }
+            // The only Hartree kernel of this run: V(q=0) is not held during
+            // the screened kernel.
+            molecular.release_hartree_coulomb_gamma();
+        }
+        add_qp_diagonal(tda_channel_matrix, descriptor, qp, options);
+        if (options.requires_screened() && tda_channel_coefficients.screened != 0.0)
+        {
+            ScopedTimer timer(global::profiler, "screened_a", "LibRI screened A",
+                              dataset->comm_h.comm);
+            molecular.add_screened_a(tda_channel_matrix, descriptor,
+                                     tda_channel_coefficients.screened);
+        }
+    }
+    if (!tda_assemble_in_place && options.requires_hartree())
     {
         hartree_a.assign(local_size, Complex{});
         {
             ScopedTimer timer(global::profiler, "hartree_a", "LibRI Hartree A", dataset->comm_h.comm);
             molecular.add_hartree_a(hartree_a, descriptor, 1.0);
         }
+        // TDA only: this was the last Hartree kernel, so V(q=0) of the
+        // shared-interaction mode is not held during the screened kernel.
+        if (!options.solve_full())
+            molecular.release_hartree_coulomb_gamma();
 
     }
-    if (options.requires_screened())
+    if (!tda_assemble_in_place && options.requires_screened())
     {
         screened_a.assign(local_size, Complex{});
         {
@@ -606,6 +740,8 @@ void run_bse(const InputParameters &options,
             ScopedTimer timer(global::profiler, "hartree_b", "LibRI Hartree B", dataset->comm_h.comm);
             molecular.add_hartree_b(hartree_b, descriptor, 1.0);
         }
+        // Last Hartree kernel of the full BSE.
+        molecular.release_hartree_coulomb_gamma();
 
     }
     if (options.solve_full() && options.requires_screened())
@@ -634,9 +770,12 @@ void run_bse(const InputParameters &options,
             {
                 ScopedTimer timer(global::profiler, "assemble_tda_matrix",
                                   "Assemble channel TDA matrix", dataset->comm_h.comm);
-                assemble_channel_matrix(
-                    matrix, descriptor, qp, options, channel_coefficients,
-                    hartree_a, screened_a);
+                if (tda_assemble_in_place)
+                    matrix.swap(tda_channel_matrix);
+                else
+                    assemble_channel_matrix(
+                        matrix, descriptor, qp, options, channel_coefficients,
+                        hartree_a, screened_a);
             }
             if (options.bse_memory_optimized && !options.solve_full()
                 && options.bse_spin_types.size()==1 && options.bse_plasma_energy_ev<=0.)

@@ -1,8 +1,11 @@
 #include "aims_adapter.h"
 
+#include <algorithm>
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -93,6 +96,49 @@ void install_velocity(const fs::path &source, const fs::path &view)
     create_source_link(source_velocity, view_velocity);
 }
 
+// Names of all entries of the aims input directory, sorted, so that every
+// MPI rank derives the same list and the same share of it.
+std::vector<std::string> list_adapter_source_names(const fs::path &source)
+{
+    std::vector<std::string> adapter_source_names;
+    for (const auto &entry : fs::directory_iterator(source))
+    {
+        adapter_source_names.push_back(entry.path().filename().string());
+    }
+    std::sort(adapter_source_names.begin(), adapter_source_names.end());
+    return adapter_source_names;
+}
+
+// Link target -> source with one file-system request. An existing target is
+// kept as it is, as before.
+void link_adapter_source(const fs::path &source, const fs::path &target)
+{
+    std::error_code adapter_link_error;
+    fs::create_symlink(fs::absolute(source), target, adapter_link_error);
+    if (adapter_link_error && adapter_link_error != std::errc::file_exists)
+    {
+        throw std::runtime_error("cannot link FHI-aims input file " + source.string() + " as "
+                                 + target.string() + ": " + adapter_link_error.message());
+    }
+}
+
+// Collective: every rank throws if any rank failed.
+void check_adapter_error(MPI_Comm comm, const std::string &adapter_rank_error)
+{
+    int adapter_rank_failed = adapter_rank_error.empty() ? 0 : 1;
+    int adapter_any_failed = 0;
+    MPI_Allreduce(&adapter_rank_failed, &adapter_any_failed, 1, MPI_INT, MPI_MAX, comm);
+    if (adapter_any_failed == 0)
+    {
+        return;
+    }
+    if (!adapter_rank_error.empty())
+    {
+        throw std::runtime_error(adapter_rank_error);
+    }
+    throw std::runtime_error("the FHI-aims reader view could not be prepared on another MPI rank");
+}
+
 } // namespace
 
 void resolve_input_format(InputParameters &options)
@@ -122,7 +168,9 @@ fs::path prepare_fhi_aims_reader_view(MPI_Comm comm, const InputParameters &opti
     const fs::path source(options.input_dir);
     const fs::path view = fs::path(options.output_dir) / "fhi_aims_reader_view";
     int rank = 0;
+    int mpi_size = 1;
     MPI_Comm_rank(comm, &rank);
+    MPI_Comm_size(comm, &mpi_size);
     std::string root_error;
     if (rank == 0)
     {
@@ -130,40 +178,97 @@ fs::path prepare_fhi_aims_reader_view(MPI_Comm comm, const InputParameters &opti
         {
             fs::create_directories(view);
             validate_adapter_source(view, source);
-            for (const auto &entry : fs::directory_iterator(source))
+        }
+        catch (const std::exception &error)
+        {
+            root_error = error.what();
+        }
+    }
+    const std::string view_error = collective_error(comm, root_error);
+    if (!view_error.empty())
+    {
+        throw std::runtime_error(view_error);
+    }
+
+    // One link per input file. Each link is one request to the file system
+    // (slow on a network file system), so the MPI ranks share the files:
+    // rank r links the entries r, r + size, r + 2 size, ... of the sorted list.
+    std::string adapter_rank_error;
+    std::vector<std::string> adapter_source_names;
+    try
+    {
+        adapter_source_names = list_adapter_source_names(source);
+    }
+    catch (const std::exception &error)
+    {
+        adapter_rank_error = error.what();
+    }
+    long long adapter_name_range[2] = {static_cast<long long>(adapter_source_names.size()),
+                                       -static_cast<long long>(adapter_source_names.size())};
+    long long adapter_name_range_max[2] = {0, 0};
+    MPI_Allreduce(adapter_name_range, adapter_name_range_max, 2, MPI_LONG_LONG, MPI_MAX, comm);
+    if (adapter_rank_error.empty() && adapter_name_range_max[0] != -adapter_name_range_max[1])
+    {
+        adapter_rank_error =
+            "MPI ranks see different lists of files in " + source.string();
+    }
+    check_adapter_error(comm, adapter_rank_error);
+
+    // Entries of this rank that are regular files.
+    std::vector<std::string> adapter_rank_names;
+    try
+    {
+        for (std::size_t adapter_name_index = static_cast<std::size_t>(rank);
+             adapter_name_index < adapter_source_names.size();
+             adapter_name_index += static_cast<std::size_t>(mpi_size))
+        {
+            const std::string &name = adapter_source_names[adapter_name_index];
+            if (!fs::is_regular_file(source / name))
             {
-                if (!entry.is_regular_file())
-                {
-                    continue;
-                }
-                const std::string name = entry.path().filename().string();
-                // velocity_matrix is installed with explicit validation below.
-                if (name == "velocity_matrix")
-                {
-                    continue;
-                }
-                const fs::path target = view / entry.path().filename();
-                if (!fs::exists(target) && !fs::is_symlink(target))
-                {
-                    create_source_link(entry.path(), target);
-                }
+                continue;
             }
-            for (const auto &entry : fs::directory_iterator(source))
+            adapter_rank_names.push_back(name);
+            // velocity_matrix is installed with explicit validation below.
+            if (name == "velocity_matrix")
             {
-                const std::string name = entry.path().filename().string();
-                constexpr const char *prefix = "coulomb_cut_";
-                if (!entry.is_regular_file() || name.rfind(prefix, 0) != 0)
-                {
-                    continue;
-                }
-                const fs::path target =
-                    view / ("coulomb_unshrinked_cut_" +
-                            name.substr(std::char_traits<char>::length(prefix)));
-                if (!fs::exists(target) && !fs::is_symlink(target))
-                {
-                    create_source_link(entry.path(), target);
-                }
+                continue;
             }
+            link_adapter_source(source / name, view / name);
+        }
+    }
+    catch (const std::exception &error)
+    {
+        adapter_rank_error = error.what();
+    }
+    check_adapter_error(comm, adapter_rank_error);
+
+    // After all plain links exist: coulomb_cut_* is also offered under the
+    // name coulomb_unshrinked_cut_* that the reader looks for. A file that
+    // already has that name in the input keeps it.
+    try
+    {
+        constexpr const char *prefix = "coulomb_cut_";
+        for (const std::string &name : adapter_rank_names)
+        {
+            if (name.rfind(prefix, 0) != 0)
+            {
+                continue;
+            }
+            link_adapter_source(source / name,
+                                view / ("coulomb_unshrinked_cut_"
+                                        + name.substr(std::char_traits<char>::length(prefix))));
+        }
+    }
+    catch (const std::exception &error)
+    {
+        adapter_rank_error = error.what();
+    }
+    check_adapter_error(comm, adapter_rank_error);
+
+    if (rank == 0)
+    {
+        try
+        {
             // The reader requires velocity_matrix in the canonical storage convention.
             // Convert native aims output with tools/Formats/aims_mommat_to_velocity.py first.
             if (velocity_required) install_velocity(source, view);

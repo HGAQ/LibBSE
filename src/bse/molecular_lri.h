@@ -2,9 +2,13 @@
 #include "utils/memory.h"
 
 #include "bse_types.h"
+#include "interaction_ownership.h"
+#include "kernel_coefficients.h"
 #include "lr_2d.h"
 #include "lr_3d.h"
 #include "molecular_lri_comm.h"
+#include "screened_cells.h"
+#include "io/node_shared_coefficients.h"
 
 #include <librpa_file_reader.hpp>
 
@@ -35,8 +39,47 @@ public:
                  const InputParameters &options,
                  const QuasiparticleBands &qp);
 
-    const std::vector<int> &local_i_atoms() const { return lr_.list_I; }
-    const std::vector<int> &local_j_atoms() const { return lr_.list_J; }
+    // Atoms whose interaction blocks this rank reads. Shared-interaction mode:
+    // all atoms (interaction_ownership() then names the one rank of the node
+    // that reads a block). Otherwise the atoms LibRI gave to this rank.
+    const std::vector<int> &local_i_atoms() const
+    {
+        return use_shared_interaction_ ? kernel_all_atoms_ : lr_.list_I;
+    }
+    const std::vector<int> &local_j_atoms() const
+    {
+        return use_shared_interaction_ ? kernel_all_atoms_ : lr_.list_J;
+    }
+
+    // Shared-interaction mode (a part of the shared-kernel path): W(R) is
+    // stored once per node, each W(R) block is built by the one rank named by
+    // interaction_ownership(), and V(R) is not stored (the Hartree kernel
+    // takes V(q=0) from set_hartree_coulomb_gamma()). The W reader must then
+    // return only the owned blocks, and initialize() gets an empty V map.
+    bool shares_interactions() const { return use_shared_interaction_; }
+    // True after initialize() if the kernels are built on the shared-kernel
+    // path: every matrix element then gets one Hartree and one screened term.
+    bool uses_shared_kernel() const { return use_shared_kernel_; }
+    // True if fill_kernel_coefficients() transforms LibRPA's real RI tensors
+    // (dataset.cs_data) itself. initialize() then needs no complex copy of
+    // them and gets an empty coefficient map.
+    bool transforms_real_coefficients() const { return use_real_coefficients_; }
+    // The real RI tensors kept once per node by the reader. When set (and
+    // allocated), fill_kernel_coefficients() reads them there instead of in
+    // dataset.cs_data and releases the store afterwards.
+    void set_shared_coefficients(NodeSharedCoefficients *shared_real_coefficients)
+    {
+        shared_real_coefficients_ = shared_real_coefficients;
+    }
+    const InteractionOwnership &interaction_ownership() const
+    {
+        return interaction_ownership_;
+    }
+    // Dense V_PQ(q=0) of all atoms in atom order (row major), in Hartree.
+    void set_hartree_coulomb_gamma(std::vector<Complex> &&hartree_coulomb_gamma);
+    // Free that V(q=0) (N_aux^2 values on every rank). Call after the last
+    // Hartree kernel, so that it is not held while the screened kernel runs.
+    void release_hartree_coulomb_gamma();
 
     void prepare_2d_lr(const TensorMap<Complex> &bare_coulomb,
                        TensorMap<Complex> &screened_interaction,
@@ -88,6 +131,31 @@ private:
     void build_exact_q_map();
     void build_wavefunctions();
 
+    // Shared-kernel path of the memory-bounded mode (use_shared_kernel_):
+    // k pairs are distributed by their transfer q, and the AO->MO RI
+    // coefficients of all k are stored once per node in shared memory.
+    // Collective; true if every rank holds all wavefunctions and, where the
+    // path still reads LibRI's rank-local maps, all atoms.
+    bool select_shared_kernel() const;
+    // True if the input options allow W(R) in the node-shared store.
+    bool interaction_options_allow_sharing() const;
+    // AO->MO transform of this rank's share of k into kernel_coefficients_.
+    void fill_kernel_coefficients();
+    // The same transform for the k points [kernel_fill_first,
+    // kernel_fill_first + kernel_fill_count), straight from LibRPA's real RI
+    // tensors; releases those tensors afterwards.
+    void fill_kernel_coefficients_from_real(int kernel_fill_first, int kernel_fill_count);
+    // True if W(R) can be kept in the node-shared store (see shares_interactions()).
+    bool select_shared_interaction() const;
+    // Move this rank's W(R) blocks into screened_cells_. Collective.
+    void fill_screened_cells(TensorMap<Complex> &screened_owned_blocks);
+    void add_shared_hartree(std::vector<Complex> &matrix,
+                            const librpa_int::ArrayDesc &descriptor,
+                            double coefficient, bool is_a);
+    void add_shared_screened(std::vector<Complex> &matrix,
+                             const librpa_int::ArrayDesc &descriptor,
+                             double coefficient, bool is_a);
+
     // LibRI calls this object with the atom pair, q, and the W(q) tensor.
     struct WBoundaryCorrection
     {
@@ -114,6 +182,16 @@ private:
     std::array<int, 3> screened_period_{};
     int nk_ = 0;
     int pair_dimension_ = 0;
+    bool use_shared_kernel_ = false;
+    // 0, 1, ..., number of atoms - 1.
+    std::vector<int> kernel_all_atoms_;
+    KernelCoefficientStore kernel_coefficients_;
+    bool use_real_coefficients_ = false;
+    NodeSharedCoefficients *shared_real_coefficients_ = nullptr;
+    bool use_shared_interaction_ = false;
+    InteractionOwnership interaction_ownership_;
+    ScreenedCellStore screened_cells_;
+    std::vector<Complex> hartree_coulomb_gamma_;
     RI::LR<int, int, 3, Complex> lr_;
     std::ofstream log_;
     std::unique_ptr<MemoryWatch> memory_;

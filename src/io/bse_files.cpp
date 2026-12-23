@@ -1,6 +1,8 @@
 #include "utils/memory_views.h"
 #include "bse_files.h"
 #include "aims_text_parser.h"
+#include "bse/interaction_ownership.h"
+#include "interface/librpa_api.h"
 
 #include <../src/utils/constants.h>
 #include <librpa_file_reader.hpp>
@@ -749,11 +751,14 @@ void read_wc_matrix_market(const fs::path &wc_file, Cell &wc_cell,
 }
 } // namespace
 
-TensorMap<Complex> read_screened_interaction(const InputParameters &options,
-                                             const TensorMap<Complex> &bare_coulomb,
-                                             std::size_t cell_count,
-                                             const std::vector<int> &local_i_atoms,
-                                             const std::vector<int> &local_j_atoms)
+TensorMap<Complex> read_screened_interaction(
+    const InputParameters &options,
+    const TensorMap<Complex> &bare_coulomb,
+    std::size_t cell_count,
+    const std::vector<int> &local_i_atoms,
+    const std::vector<int> &local_j_atoms,
+    const InteractionOwnership *wc_ownership,
+    const LibRPA_API::BareCoulombCellTransform *wc_bare_transform)
 {
     TensorMap<Complex> screened;
     auto screened_memory = watch_memory("screening.W_R", screened);
@@ -769,6 +774,11 @@ TensorMap<Complex> read_screened_interaction(const InputParameters &options,
         {
             for (std::size_t ir = 0; ir != cell_count; ++ir)
             {
+                // Each file is read by one rank of the node only.
+                if (wc_ownership != nullptr && !wc_ownership->owns(iat, jat, ir))
+                {
+                    continue;
+                }
                 WcFileTask wc_file_task;
                 wc_file_task.iat = iat;
                 wc_file_task.jat = jat;
@@ -798,6 +808,14 @@ TensorMap<Complex> read_screened_interaction(const InputParameters &options,
             read_wc_matrix_market(wc_dir / wc_file_name.str(),
                                   wc_file_cells[static_cast<std::size_t>(wc_file_index)],
                                   wc_file_tensors[static_cast<std::size_t>(wc_file_index)]);
+            if (wc_bare_transform != nullptr)
+            {
+                // W(R,iw0) = V(R) + Wc(R,iw0), with V(R) of this cell only.
+                wc_bare_transform->add_cell_block(
+                    wc_file_task.iat, wc_file_task.jat,
+                    wc_file_cells[static_cast<std::size_t>(wc_file_index)],
+                    wc_file_tensors[static_cast<std::size_t>(wc_file_index)]);
+            }
         }
         catch (const std::exception &wc_file_error)
         {
@@ -817,6 +835,12 @@ TensorMap<Complex> read_screened_interaction(const InputParameters &options,
         const WcFileTask &wc_file_task = wc_file_tasks[wc_file_index];
         const Cell &wc_cell = wc_file_cells[wc_file_index];
         RI::Tensor<Complex> &wc_tensor = wc_file_tensors[wc_file_index];
+        if (wc_bare_transform != nullptr)
+        {
+            // V(R) was already added when the file was read.
+            screened[wc_file_task.iat][{wc_file_task.jat, wc_cell}] = std::move(wc_tensor);
+            continue;
+        }
         const auto bare_iter = bare_coulomb.at(wc_file_task.iat).find({wc_file_task.jat, wc_cell});
         if (bare_iter == bare_coulomb.at(wc_file_task.iat).end())
         {

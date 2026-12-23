@@ -8,10 +8,12 @@
 #include <mpi.h>
 #include <omp.h>
 
+#include <algorithm>
 #include <exception>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 namespace
 {
@@ -82,6 +84,10 @@ int main(int argc, char **argv)
         bool librpa_initialized = false;
         std::shared_ptr<librpa_int::Dataset> dataset;
         auto dataset_memory = libbse::watch_memory("dataset", dataset);
+        // Cut Coulomb V(q) kept once per node by the reader (several ranks).
+        libbse::NodeSharedCoulomb shared_cut_coulomb;
+        // Real RI tensors kept once per node by the reader (several ranks).
+        libbse::NodeSharedCoefficients shared_real_coefficients;
         try
         {
             // check if MPI provides the required thread level (MPI_THREAD_FUNNELED)
@@ -119,10 +125,33 @@ int main(int argc, char **argv)
             {
                 libbse::ScopedTimer timer(libbse::global::profiler,
                                           "read_dataset", "Read calculation files with LibRPA", MPI_COMM_WORLD);
-                dataset = LibRPA_API::read_dataset(MPI_COMM_WORLD, reader_options);
+                dataset = LibRPA_API::read_dataset(MPI_COMM_WORLD, reader_options,
+                                                   &shared_cut_coulomb,
+                                                   &shared_real_coefficients);
             }
             if (rank == 0)
             {
+                // Atom pairs with cut Coulomb blocks, in the map or in the store.
+                std::size_t cut_coulomb_pair_count = dataset->vq_cut.size();
+                if (shared_cut_coulomb.allocated())
+                {
+                    const std::vector<libbse::CoulombBlockView> cut_coulomb_views =
+                        shared_cut_coulomb.list_blocks();
+                    std::vector<int> cut_coulomb_first_atoms;
+                    for (const libbse::CoulombBlockView &cut_coulomb_view : cut_coulomb_views)
+                    {
+                        if (std::find(cut_coulomb_first_atoms.begin(),
+                                      cut_coulomb_first_atoms.end(),
+                                      cut_coulomb_view.coulomb_iat)
+                            == cut_coulomb_first_atoms.end())
+                            cut_coulomb_first_atoms.push_back(cut_coulomb_view.coulomb_iat);
+                    }
+                    cut_coulomb_pair_count = cut_coulomb_first_atoms.size();
+                }
+                // RI tensors, in the map or in the store.
+                std::size_t real_coefficient_key_count = dataset->cs_data.n_keys();
+                if (shared_real_coefficients.allocated())
+                    real_coefficient_key_count = shared_real_coefficients.tensor_count();
                 std::cout << "|| LibBSE data summary:\n"
                           << "||   atoms: " << dataset->atoms.size() << '\n'
                           << "||   AO basis: " << dataset->basis_wfc.nb_total << '\n'
@@ -130,14 +159,15 @@ int main(int argc, char **argv)
                           << "||   coarse k-points: " << dataset->mf.get_n_kpoints() << '\n'
                           << "||   fine k-points: " << dataset->mf_band.get_n_kpoints() << '\n'
                           << "||   states: " << dataset->mf_band.get_n_states() << '\n'
-                          << "||   Cs keys: " << dataset->cs_data.n_keys() << '\n'
-                          << "||   cut-Coulomb atom pairs: " << dataset->vq_cut.size() << '\n'
+                          << "||   Cs keys: " << real_coefficient_key_count << '\n'
+                          << "||   cut-Coulomb atom pairs: " << cut_coulomb_pair_count << '\n'
                           << "|| \n"
                           << "|| LibBSE input parphase ends.\n\n"
                           << std::flush;
             }
             // run the BSE calculation
-            libbse::run_bse(libbse::PARAM.inp, dataset);
+            libbse::run_bse(libbse::PARAM.inp, dataset, &shared_cut_coulomb,
+                            &shared_real_coefficients);
         }
         catch (const std::exception &error)
         {
@@ -149,6 +179,9 @@ int main(int argc, char **argv)
         {
             libbse::ScopedTimer release(libbse::global::profiler, "release_dataset",
                                         "Release calculation dataset", MPI_COMM_WORLD);
+            // run_bse has released the stores already unless it returned early.
+            shared_cut_coulomb.release();
+            shared_real_coefficients.release();
             dataset.reset();
         }
         if (librpa_initialized)

@@ -1,5 +1,6 @@
 #include "utils/memory_views.h"
 #include "librpa_api.h"
+#include "bse/interaction_ownership.h"
 #include "io/aims_adapter.h"
 #include "io/bse_files.h"
 #include "io/calculation_reader.h"
@@ -8,6 +9,7 @@
 
 #include <cmath>
 #include <complex>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -27,7 +29,9 @@ void finalize()
 }
 
 std::shared_ptr<librpa_int::Dataset> read_dataset(
-    MPI_Comm comm, const ReaderOptions &options)
+    MPI_Comm comm, const ReaderOptions &options,
+    libbse::NodeSharedCoulomb *shared_cut_coulomb,
+    libbse::NodeSharedCoefficients *shared_real_coefficients)
 {
     // SCF-grid velocity and eigenvectors serve coarse-grid optics (direct or
     // interpolated) and the analytic chi0 head/wing; otherwise they are not read.
@@ -65,6 +69,11 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
              && libbse::PARAM.inp.chi0_coulomb_metric == "full")
             || libbse::PARAM.inp.bse_2d_full_v_for_w);
     reader_options.read_band_data = options.read_band_data;
+    // Scratch directory for reading each V(q) file on one MPI rank only.
+    if (options.read_ri && !options.output_dir.empty())
+        calculation_options.coulomb_view_dir = options.output_dir + "/coulomb_reader_view";
+    calculation_options.shared_cut_coulomb = shared_cut_coulomb;
+    calculation_options.shared_real_coefficients = shared_real_coefficients;
     const auto dataset = libbse::read_calculation_files(comm, calculation_options);
     if (velocity_on_fine_grid)
     {
@@ -217,6 +226,203 @@ libbse::TensorMap<libbse::Complex> build_bare_coulomb(
     return coulomb_real_space_output;
 }
 
+std::vector<libbse::Complex> build_bare_coulomb_gamma(
+    const librpa_int::Dataset &dataset,
+    const std::vector<libbse::CoulombBlockView> &coulomb_block_views)
+{
+    // sum_R V(R) = sum_R Re[(1/N_q) sum_q exp(-2*pi*i*q.R) V(q)] = Re V(q=0):
+    // the sum of the phase over the N_q BvK cells is N_q for q = 0, else 0.
+    const std::vector<std::size_t> coulomb_atom_auxiliary_counts =
+        dataset.basis_aux.get_atom_nbs();
+    const std::size_t coulomb_atom_count = coulomb_atom_auxiliary_counts.size();
+    std::vector<std::size_t> coulomb_atom_auxiliary_offsets(coulomb_atom_count, 0);
+    std::size_t coulomb_auxiliary_total = 0;
+    for (std::size_t coulomb_atom = 0; coulomb_atom < coulomb_atom_count; ++coulomb_atom)
+    {
+        coulomb_atom_auxiliary_offsets[coulomb_atom] = coulomb_auxiliary_total;
+        coulomb_auxiliary_total += coulomb_atom_auxiliary_counts[coulomb_atom];
+    }
+
+    // 1 where the atom pair (I, J) has stored blocks (at any q).
+    std::vector<int> coulomb_pair_is_stored(coulomb_atom_count * coulomb_atom_count, 0);
+    for (const libbse::CoulombBlockView &coulomb_block_view : coulomb_block_views)
+    {
+        if (coulomb_block_view.coulomb_iat < 0 || coulomb_block_view.coulomb_jat < 0
+            || static_cast<std::size_t>(coulomb_block_view.coulomb_iat) >= coulomb_atom_count
+            || static_cast<std::size_t>(coulomb_block_view.coulomb_jat) >= coulomb_atom_count)
+        {
+            throw std::runtime_error("cut Coulomb block names an atom outside the structure");
+        }
+        coulomb_pair_is_stored[static_cast<std::size_t>(coulomb_block_view.coulomb_iat)
+                                   * coulomb_atom_count
+                               + static_cast<std::size_t>(coulomb_block_view.coulomb_jat)] = 1;
+    }
+
+    std::vector<libbse::Complex> coulomb_gamma_dense(
+        coulomb_auxiliary_total * coulomb_auxiliary_total, libbse::Complex(0.0, 0.0));
+    // 1 where the atom-pair block (I, J) has been written.
+    std::vector<int> coulomb_pair_is_filled(coulomb_atom_count * coulomb_atom_count, 0);
+    const double coulomb_gamma_tolerance = 1.0e-10;
+    for (const libbse::CoulombBlockView &coulomb_block_view : coulomb_block_views)
+    {
+        const librpa_int::Vector3_Order<double> &q = coulomb_block_view.coulomb_q;
+        if (std::abs(q.x) > coulomb_gamma_tolerance ||
+            std::abs(q.y) > coulomb_gamma_tolerance ||
+            std::abs(q.z) > coulomb_gamma_tolerance)
+        {
+            continue;
+        }
+        const std::size_t iat = static_cast<std::size_t>(coulomb_block_view.coulomb_iat);
+        const std::size_t jat = static_cast<std::size_t>(coulomb_block_view.coulomb_jat);
+        const std::size_t n_mu = dataset.basis_aux[iat];
+        const std::size_t n_nu = dataset.basis_aux[jat];
+        if (coulomb_block_view.coulomb_rows != n_mu || coulomb_block_view.coulomb_columns != n_nu)
+        {
+            throw std::runtime_error(
+                "cut Coulomb block size differs from the auxiliary basis");
+        }
+        const bool coulomb_needs_reverse_pair =
+            iat != jat && coulomb_pair_is_stored[jat * coulomb_atom_count + iat] == 0;
+        const std::complex<double> *coulomb_q_values = coulomb_block_view.coulomb_values;
+        const std::size_t coulomb_row_offset = coulomb_atom_auxiliary_offsets[iat];
+        const std::size_t coulomb_column_offset = coulomb_atom_auxiliary_offsets[jat];
+        for (std::size_t i = 0; i < n_mu; ++i)
+        {
+            for (std::size_t j = 0; j < n_nu; ++j)
+            {
+                const double coulomb_gamma_real = coulomb_q_values[i * n_nu + j].real();
+                // V_IJ(q=0)(i, j)
+                coulomb_gamma_dense[(coulomb_row_offset + i) * coulomb_auxiliary_total
+                                    + coulomb_column_offset + j] = coulomb_gamma_real;
+                if (coulomb_needs_reverse_pair)
+                {
+                    // V_JI(q=0) = V_IJ(q=0)^H; its real part is the transpose.
+                    coulomb_gamma_dense[(coulomb_column_offset + j) * coulomb_auxiliary_total
+                                        + coulomb_row_offset + i] = coulomb_gamma_real;
+                }
+            }
+        }
+        coulomb_pair_is_filled[iat * coulomb_atom_count + jat] = 1;
+        if (coulomb_needs_reverse_pair)
+        {
+            coulomb_pair_is_filled[jat * coulomb_atom_count + iat] = 1;
+        }
+    }
+    for (const int coulomb_pair_filled : coulomb_pair_is_filled)
+    {
+        if (coulomb_pair_filled == 0)
+        {
+            throw std::runtime_error(
+                "cut Coulomb at q = 0 is missing for an atom pair on this MPI rank");
+        }
+    }
+    return coulomb_gamma_dense;
+}
+
+BareCoulombCellTransform::BareCoulombCellTransform(
+    const librpa_int::Dataset &dataset,
+    const std::vector<libbse::CoulombBlockView> &coulomb_block_views)
+    : coulomb_pbc_(dataset.pbc)
+{
+    // The same Brillouin-zone term list as in build_bare_coulomb.
+    for (const libbse::CoulombBlockView &coulomb_block_view : coulomb_block_views)
+    {
+        const int iat = coulomb_block_view.coulomb_iat;
+        const int jat = coulomb_block_view.coulomb_jat;
+        CoulombPairTerms &coulomb_pair_term_list = coulomb_pair_terms_[{iat, jat}];
+        coulomb_pair_term_list.n_mu = dataset.basis_aux[iat];
+        coulomb_pair_term_list.n_nu = dataset.basis_aux[jat];
+        if (coulomb_block_view.coulomb_rows != coulomb_pair_term_list.n_mu ||
+            coulomb_block_view.coulomb_columns != coulomb_pair_term_list.n_nu)
+        {
+            throw std::runtime_error(
+                "cut Coulomb block size differs from the auxiliary basis");
+        }
+        const librpa_int::Vector3_Order<double> &q = coulomb_block_view.coulomb_q;
+        for (const auto &q_bz : coulomb_pbc_.map_irk_ks.at(q))
+        {
+            coulomb_pair_term_list.term_values.push_back(coulomb_block_view.coulomb_values);
+            coulomb_pair_term_list.term_q_points.push_back(q_bz);
+            coulomb_pair_term_list.term_is_stored_q.push_back(q_bz == q ? 1 : 0);
+        }
+    }
+}
+
+void BareCoulombCellTransform::add_cell_block(
+    int iat, int jat, const std::array<int, 3> &coulomb_cell,
+    RI::Tensor<libbse::Complex> &coulomb_cell_block) const
+{
+    // A pair stored only in the other ordering follows from V_JI(q) = V_IJ(q)^H.
+    auto coulomb_pair_entry = coulomb_pair_terms_.find({iat, jat});
+    const bool coulomb_uses_reverse_pair = coulomb_pair_entry == coulomb_pair_terms_.end();
+    if (coulomb_uses_reverse_pair)
+    {
+        coulomb_pair_entry = coulomb_pair_terms_.find({jat, iat});
+        if (coulomb_pair_entry == coulomb_pair_terms_.end())
+        {
+            throw std::runtime_error("cut Coulomb V(q) is absent for an atom pair");
+        }
+    }
+    const CoulombPairTerms &coulomb_pair_term_list = coulomb_pair_entry->second;
+    // Sizes of the stored block V_{stored}(q): n_mu x n_nu, row major.
+    const std::size_t n_mu = coulomb_pair_term_list.n_mu;
+    const std::size_t n_nu = coulomb_pair_term_list.n_nu;
+    const std::size_t coulomb_block_rows = coulomb_uses_reverse_pair ? n_nu : n_mu;
+    const std::size_t coulomb_block_columns = coulomb_uses_reverse_pair ? n_mu : n_nu;
+    if (coulomb_cell_block.shape.size() != 2 ||
+        coulomb_cell_block.shape[0] != coulomb_block_rows ||
+        coulomb_cell_block.shape[1] != coulomb_block_columns)
+    {
+        throw std::runtime_error("V(R) block size differs from the target block");
+    }
+
+    const librpa_int::Vector3_Order<int> r(coulomb_cell[0], coulomb_cell[1], coulomb_cell[2]);
+    const double coulomb_cell_count = double(coulomb_pbc_.get_n_cells_bvk());
+    // Real part of sum_q V(q)*phase (or of sum_q conj(V(q))*phase for the
+    // reverse pair), in the layout of the stored block.
+    std::vector<double> coulomb_r_real(n_mu * n_nu, 0.);
+    const int coulomb_term_count = static_cast<int>(coulomb_pair_term_list.term_values.size());
+    for (int iterm = 0; iterm < coulomb_term_count; ++iterm)
+    {
+        // phase = exp(-2*pi*i*q_bz.R) / N_q
+        const double coulomb_phase_angle =
+            -coulomb_pair_term_list.term_q_points[iterm] * (r * coulomb_pbc_.latvec) *
+            librpa_int::TWO_PI;
+        const double coulomb_phase_cos = std::cos(coulomb_phase_angle) / coulomb_cell_count;
+        const double coulomb_phase_sin = std::sin(coulomb_phase_angle) / coulomb_cell_count;
+        // An inverse star member contributes conj(V(q)) to V(-q); the reverse
+        // pair conjugates once more.
+        double coulomb_imag_sign = coulomb_pair_term_list.term_is_stored_q[iterm] ? 1. : -1.;
+        if (coulomb_uses_reverse_pair)
+        {
+            coulomb_imag_sign = -coulomb_imag_sign;
+        }
+        const double coulomb_signed_sin = coulomb_imag_sign * coulomb_phase_sin;
+        const std::complex<double> *coulomb_q_values = coulomb_pair_term_list.term_values[iterm];
+        for (std::size_t k = 0; k < n_mu * n_nu; ++k)
+        {
+            // Re[(a + i*s*b) * (cos + i*sin)] = a*cos - s*b*sin
+            coulomb_r_real[k] += coulomb_q_values[k].real() * coulomb_phase_cos
+                                 - coulomb_q_values[k].imag() * coulomb_signed_sin;
+        }
+    }
+    for (std::size_t i = 0; i < n_mu; ++i)
+    {
+        for (std::size_t j = 0; j < n_nu; ++j)
+        {
+            if (coulomb_uses_reverse_pair)
+            {
+                // V_JI(R)(j, i) uses the conjugate transpose of V_IJ(q).
+                coulomb_cell_block(j, i) += coulomb_r_real[i * n_nu + j];
+            }
+            else
+            {
+                coulomb_cell_block(i, j) += coulomb_r_real[i * n_nu + j];
+            }
+        }
+    }
+}
+
 libbse::TensorMap<libbse::Complex> build_bare_full_coulomb(
     librpa_int::Dataset &dataset)
 {
@@ -248,7 +454,40 @@ libbse::TensorMap<libbse::Complex> build_bare_full_coulomb(
 
 libbse::TensorMap<libbse::Complex> transform_screened_q_to_r(
     librpa_int::Dataset &dataset, const librpa_int::PeriodicBoundaryData &pbc,
-    const ScreenedQBlocks &wq)
+    const ScreenedQBlocks &wq,
+    const libbse::InteractionOwnership *screened_ownership)
+{
+    // Views of the W(q) blocks of this rank's map.
+    std::vector<libbse::CoulombBlockView> screened_block_views;
+    for (const auto &[iat, screened_j_blocks] : wq)
+    {
+        for (const auto &[jat, screened_q_matrices] : screened_j_blocks)
+        {
+            for (const auto &[q, screened_q_matrix] : screened_q_matrices)
+            {
+                if (!screened_q_matrix.is_row_major())
+                {
+                    throw std::runtime_error("W(q) block must be row major");
+                }
+                libbse::CoulombBlockView screened_block_view;
+                screened_block_view.coulomb_iat = static_cast<int>(iat);
+                screened_block_view.coulomb_jat = static_cast<int>(jat);
+                screened_block_view.coulomb_q = q;
+                screened_block_view.coulomb_rows = static_cast<std::size_t>(screened_q_matrix.nr());
+                screened_block_view.coulomb_columns =
+                    static_cast<std::size_t>(screened_q_matrix.nc());
+                screened_block_view.coulomb_values = screened_q_matrix.ptr();
+                screened_block_views.push_back(screened_block_view);
+            }
+        }
+    }
+    return transform_screened_q_to_r(dataset, pbc, screened_block_views, screened_ownership);
+}
+
+libbse::TensorMap<libbse::Complex> transform_screened_q_to_r(
+    librpa_int::Dataset &dataset, const librpa_int::PeriodicBoundaryData &pbc,
+    const std::vector<libbse::CoulombBlockView> &screened_block_views,
+    const libbse::InteractionOwnership *screened_ownership)
 {
     // W(R) = (1/N_q) * sum_q exp(-2*pi*i*q.R) * W(q), complex, on the coarse
     // BvK cell. Same convention and term order as LibRPA FT_Wc_q2R without the
@@ -272,41 +511,51 @@ libbse::TensorMap<libbse::Complex> transform_screened_q_to_r(
         std::vector<librpa_int::Vector3_Order<double>> term_q_points;
         std::vector<int> term_is_stored_q;
     };
-    std::vector<ScreenedPairTask> screened_pair_tasks;
-    for (const auto &[iat, screened_j_blocks] : wq)
+    // The blocks grouped by atom pair, with q in ascending order: this fixes
+    // the order of the terms of the sum, whatever the order of the views.
+    std::map<std::pair<int, int>,
+             std::map<librpa_int::Vector3_Order<double>, const libbse::CoulombBlockView *>>
+        screened_pair_blocks;
+    for (const libbse::CoulombBlockView &screened_block_view : screened_block_views)
     {
-        for (const auto &[jat, screened_q_matrices] : screened_j_blocks)
+        screened_pair_blocks[{screened_block_view.coulomb_iat, screened_block_view.coulomb_jat}]
+                            [screened_block_view.coulomb_q] = &screened_block_view;
+    }
+    std::vector<ScreenedPairTask> screened_pair_tasks;
+    for (const auto &[screened_atom_pair, screened_q_blocks] : screened_pair_blocks)
+    {
+        ScreenedPairTask screened_pair_task;
+        screened_pair_task.iat = screened_atom_pair.first;
+        screened_pair_task.jat = screened_atom_pair.second;
+        screened_pair_task.n_mu = dataset.basis_aux[screened_atom_pair.first];
+        screened_pair_task.n_nu = dataset.basis_aux[screened_atom_pair.second];
+        for (const auto &[q, screened_block_view] : screened_q_blocks)
         {
-            ScreenedPairTask screened_pair_task;
-            screened_pair_task.iat = static_cast<int>(iat);
-            screened_pair_task.jat = static_cast<int>(jat);
-            screened_pair_task.n_mu = dataset.basis_aux[iat];
-            screened_pair_task.n_nu = dataset.basis_aux[jat];
-            for (const auto &[q, screened_q_matrix] : screened_q_matrices)
+            if (screened_block_view->coulomb_rows != screened_pair_task.n_mu ||
+                screened_block_view->coulomb_columns != screened_pair_task.n_nu)
             {
-                if (static_cast<std::size_t>(screened_q_matrix.nr()) != screened_pair_task.n_mu ||
-                    static_cast<std::size_t>(screened_q_matrix.nc()) != screened_pair_task.n_nu)
-                {
-                    throw std::runtime_error("W(q) block size differs from the auxiliary basis");
-                }
-                if (!screened_q_matrix.is_row_major())
-                {
-                    throw std::runtime_error("W(q) block must be row major");
-                }
-                // Every Brillouin-zone member of the star of the stored q.
-                for (const auto &q_bz : pbc.map_irk_ks.at(q))
-                {
-                    screened_pair_task.term_values.push_back(screened_q_matrix.ptr());
-                    screened_pair_task.term_q_points.push_back(q_bz);
-                    screened_pair_task.term_is_stored_q.push_back(q_bz == q ? 1 : 0);
-                }
+                throw std::runtime_error("W(q) block size differs from the auxiliary basis");
             }
-            screened_pair_tasks.push_back(std::move(screened_pair_task));
+            // Every Brillouin-zone member of the star of the stored q.
+            for (const auto &q_bz : pbc.map_irk_ks.at(q))
+            {
+                screened_pair_task.term_values.push_back(screened_block_view->coulomb_values);
+                screened_pair_task.term_q_points.push_back(q_bz);
+                screened_pair_task.term_is_stored_q.push_back(q_bz == q ? 1 : 0);
+            }
         }
+        screened_pair_tasks.push_back(std::move(screened_pair_task));
     }
     const int screened_pair_count = static_cast<int>(screened_pair_tasks.size());
 
+    if (screened_ownership != nullptr &&
+        screened_ownership->ownership_cell_count != static_cast<std::size_t>(screened_r_count))
+    {
+        throw std::runtime_error("W(R) ownership was built for another number of cells");
+    }
+
     // Output tensors are created serially; the parallel loop only fills them.
+    // With an ownership, the blocks of other ranks stay empty and are skipped.
     std::vector<std::vector<RI::Tensor<libbse::Complex>>> screened_r_tensors(
         static_cast<std::size_t>(screened_pair_count));
     for (int ipair = 0; ipair < screened_pair_count; ++ipair)
@@ -315,6 +564,12 @@ libbse::TensorMap<libbse::Complex> transform_screened_q_to_r(
         screened_r_tensors[ipair].resize(static_cast<std::size_t>(screened_r_count));
         for (int ir = 0; ir < screened_r_count; ++ir)
         {
+            if (screened_ownership != nullptr &&
+                !screened_ownership->owns(screened_pair_task.iat, screened_pair_task.jat,
+                                          static_cast<std::size_t>(ir)))
+            {
+                continue;
+            }
             screened_r_tensors[ipair][ir] = RI::Tensor<libbse::Complex>(
                 {screened_pair_task.n_mu, screened_pair_task.n_nu});
         }
@@ -328,6 +583,10 @@ libbse::TensorMap<libbse::Complex> transform_screened_q_to_r(
         const int ipair = static_cast<int>(itask / screened_r_count);
         const int ir = static_cast<int>(itask % screened_r_count);
         const auto &screened_pair_task = screened_pair_tasks[ipair];
+        if (screened_r_tensors[ipair][ir].empty())
+        {
+            continue; // Built by another rank of this node.
+        }
         const auto &r = screened_r_list[ir];
         const std::size_t screened_block_size = screened_pair_task.n_mu * screened_pair_task.n_nu;
         // Real and imaginary parts of sum_q W(q)*phase, accumulated separately.
@@ -369,6 +628,10 @@ libbse::TensorMap<libbse::Complex> transform_screened_q_to_r(
         const auto &screened_pair_task = screened_pair_tasks[ipair];
         for (int ir = 0; ir < screened_r_count; ++ir)
         {
+            if (screened_r_tensors[ipair][ir].empty())
+            {
+                continue;
+            }
             const auto &r = screened_r_list[ir];
             screened_real_space_output[screened_pair_task.iat]
                                       [{screened_pair_task.jat, {r.x, r.y, r.z}}] =

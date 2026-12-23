@@ -590,6 +590,10 @@ FineVelocityMo prepare_fine_velocity_mo(
     std::vector<std::array<librpa_int::ComplexMatrix, 3>> velocity_ao_r(
         dataset->pbc.Rlist.size());
     auto velocity_ao_r_memory = libbse::watch_memory("spectrum.velocity_ao_r", velocity_ao_r);
+    // v_AO(R) = (1/Nk) sum_k exp(-i 2 pi k.R) v_AO(k). Every rank needs all
+    // cells, so this sum does not shrink with the rank count; the cells are
+    // independent and are shared among the OpenMP threads.
+#pragma omp parallel for schedule(static)
     for (std::size_t ir = 0; ir < dataset->pbc.Rlist.size(); ++ir)
     {
         for (int direction = 0; direction < 3; ++direction)
@@ -637,17 +641,40 @@ FineVelocityMo prepare_fine_velocity_mo(
 
     std::vector<int> local_sources(static_cast<std::size_t>(fine_nk), mpi_size);
     auto local_sources_memory = libbse::watch_memory("spectrum.local_sources", local_sources);
+    // The source rank of a k point interpolates its velocity. Prefer the rank
+    // that owns the first pair of that k point, so the work is spread over
+    // the ranks like the pairs; otherwise take the lowest rank that holds the
+    // wavefunction. A preferred rank votes with (rank - mpi_size) < 0, which
+    // wins the MPI_MIN reduction.
     for (int ik = 0; ik < fine_nk; ++ik)
         if (dataset->mf_band.find_wfc(0, 0, ik) != nullptr)
-            local_sources[ik] = rank;
+        {
+            const int velocity_preferred_rank =
+                pair_owner(ik * pair_dimension, dimension, mpi_size);
+            local_sources[ik] = rank == velocity_preferred_rank ? rank - mpi_size : rank;
+        }
     std::vector<int> sources(static_cast<std::size_t>(fine_nk), mpi_size);
     auto sources_memory = libbse::watch_memory("spectrum.sources", sources);
     MPI_Allreduce(local_sources.data(), sources.data(), fine_nk, MPI_INT,
                   MPI_MIN, dataset->comm_h.comm);
     for (int ik = 0; ik < fine_nk; ++ik)
+    {
         if (sources[ik] == mpi_size)
             throw std::runtime_error(
                 "fine-grid KS wavefunction is absent on every MPI rank");
+        if (sources[ik] < 0) sources[ik] += mpi_size;
+    }
+
+    // Atom of every orbital, and exp(i 2 pi k.R) of every (cell, atom pair):
+    // the phase depends on the orbitals only through their atoms.
+    const int velocity_atom_count = static_cast<int>(dataset->atoms.size());
+    std::vector<int> velocity_orbital_atoms(static_cast<std::size_t>(nao));
+    for (int orbital = 0; orbital < nao; ++orbital)
+        velocity_orbital_atoms[orbital] = dataset->basis_wfc.get_i_atom(orbital);
+    std::vector<Complex> velocity_cell_phases(
+        dataset->pbc.Rlist.size() * velocity_atom_count * velocity_atom_count);
+    auto velocity_cell_phases_memory =
+        libbse::watch_memory("spectrum.velocity_cell_phases", velocity_cell_phases);
 
     std::vector<int> send_pair_counts(static_cast<std::size_t>(mpi_size), 0);
     auto send_pair_counts_memory = libbse::watch_memory("spectrum.send_pair_counts", send_pair_counts);
@@ -711,21 +738,33 @@ FineVelocityMo prepare_fine_velocity_mo(
             send_pairs[slot] = pair;
             pair_slots[pair_in_k] = slot;
         }
+        // exp(i 2 pi k.R) with R the nearest cell of (canonical cell, atom pair).
+        for (std::size_t ir = 0; ir < dataset->pbc.Rlist.size(); ++ir)
+            for (int iat = 0; iat < velocity_atom_count; ++iat)
+                for (int jat = 0; jat < velocity_atom_count; ++jat)
+                {
+                    const auto &cell = nearest_cells[ir][iat][jat];
+                    const librpa_int::Vector3_Order<int> r(cell[0], cell[1], cell[2]);
+                    velocity_cell_phases[(ir * velocity_atom_count + iat) * velocity_atom_count
+                                         + jat] =
+                        phase(dataset->kfrac_band_list[ik], r, 1.0);
+                }
         for (int direction = 0; direction < 3; ++direction)
         {
             librpa_int::ComplexMatrix velocity_ao(nao, nao);
+            // v_AO(k)[row][column] = sum_R exp(i 2 pi k.R) v_AO(R)[row][column]
             for (std::size_t ir = 0; ir < dataset->pbc.Rlist.size(); ++ir)
                 for (int row = 0; row < nao; ++row)
+                {
+                    const Complex *velocity_row_phases =
+                        velocity_cell_phases.data()
+                        + (ir * velocity_atom_count + velocity_orbital_atoms[row])
+                              * velocity_atom_count;
                     for (int column = 0; column < nao; ++column)
-                    {
-                        const int iat = dataset->basis_wfc.get_i_atom(row);
-                        const int jat = dataset->basis_wfc.get_i_atom(column);
-                        const auto &cell = nearest_cells[ir][iat][jat];
-                        const librpa_int::Vector3_Order<int> r(cell[0], cell[1], cell[2]);
                         velocity_ao(row, column)
-                            += phase(dataset->kfrac_band_list[ik], r, 1.0)
+                            += velocity_row_phases[velocity_orbital_atoms[column]]
                                * velocity_ao_r[ir][direction](row, column);
-                    }
+                }
             const auto velocity_mo = LibRPA_API::conjugate(*wavefunctions) * velocity_ao
                                      * LibRPA_API::transpose(*wavefunctions);
             for (int i = 0; i < options.nocc; ++i)
