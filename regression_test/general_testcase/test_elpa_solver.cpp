@@ -330,6 +330,14 @@ void test_tda_solver_residual(const librpa_int::BlacsCtxtHandler &blacs)
                                               + state * dimension];
             require_close(hv, omega_v, 1.0e-10, "TDA ELPA residual exceeds tolerance");
         }
+
+    // A single transition leaves empty tiles on every multi-rank grid.
+    auto tiny = make_descriptor(blacs, 1);
+    auto scalar = localize({Complex(2.5)}, tiny);
+    const auto one = libbse::solve_tda_elpa(scalar, tiny, 1);
+    require_close(one.energies_ry.at(0), 2.5, 1.e-12, "incorrect scalar TDA energy");
+    require_close(std::abs(globalize(one.vectors_local, tiny).at(0)), 1., 1.e-12,
+                  "incorrect scalar TDA amplitude");
 }
 
 void test_full_solver_residual_and_metric(
@@ -432,9 +440,12 @@ void test_full_solver_residual_and_metric(
     a = localize(original_a, pair_descriptor);
     b = localize(original_b, pair_descriptor);
     am = localize(original_minus, pair_descriptor);
+    std::vector<double> opposite;
     const auto partial = libbse::solve_full_finite_q_elpa(
-        a, am, b, pair_descriptor, blocked, 2);
+        a, am, b, pair_descriptor, blocked, 2, &opposite);
     require(partial.energies_ry.size() == 2, "incorrect number of positive roots");
+    require(opposite.size() == 2 && opposite[0] > 0. && opposite[0] <= opposite[1],
+            "incorrect opposite spectrum");
     const auto partial_vectors = globalize(partial.vectors_local, blocked);
     for (int state = 0; state < 2; ++state)
     {
@@ -447,6 +458,18 @@ void test_full_solver_residual_and_metric(
             overlap += (row < dimension ? 1. : -1.) * std::conj(vectors[i]) * partial_vectors[i];
         }
         require_close(std::abs(overlap), 1., 1.e-9, "incorrect partial eigenvector");
+        const int start = (dimension - 1 - state) * full_dimension;
+        double metric = 0.;
+        for (int row = 0; row < full_dimension; ++row)
+        {
+            Complex hv{};
+            for (int col = 0; col < full_dimension; ++col)
+                hv += hamiltonian[row + col * full_dimension] * partial_vectors[start + col];
+            const Complex z = partial_vectors[start + row];
+            require_close(hv, -opposite[state] * z, 1.e-9, "incorrect opposite eigenvector");
+            metric += (row < dimension ? 1. : -1.) * std::norm(z);
+        }
+        require_close(metric, -1., 1.e-9, "incorrect negative mode metric");
     }
     auto unstable = original_a;
     unstable[0] = -1.;

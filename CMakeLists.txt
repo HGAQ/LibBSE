@@ -71,6 +71,7 @@ add_library(libbse_core
   src/bse/real_coefficient_transform.cpp
   src/bse/spectrum.cpp
   src/interface/librpa_api.cpp
+  src/interface/distributed_linalg.cpp
   src/io/aims_screened.cpp
   src/io/aims_symmetry_all.cpp src/io/symmetry_matrix.cpp
   src/io/full_w_binary.cpp

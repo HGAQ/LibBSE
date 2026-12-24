@@ -1,7 +1,7 @@
 #include "utils/memory_views.h"
 #include "elpa_solver.h"
 #include "interface/librpa_api.h"
-#include <../src/interface/blacs_scalapack.h>
+#include <../src/math/scalapack_connector.h>
 
 #include <elpa/elpa.h>
 
@@ -46,6 +46,8 @@ elpa_t make_elpa_handle(const librpa_int::ArrayDesc &descriptor, int nev)
     check_elpa(status, "setting block size");
     elpa_set(handle, "mpi_comm_parent", MPI_Comm_c2f(descriptor.comm()), &status);
     check_elpa(status, "setting MPI communicator");
+    elpa_set(handle, "blacs_context", descriptor.ictxt(), &status);
+    check_elpa(status, "setting BLACS context");
     elpa_set(handle, "process_row", descriptor.myprow(), &status);
     check_elpa(status, "setting process row");
     elpa_set(handle, "process_col", descriptor.mypcol(), &status);
@@ -53,6 +55,10 @@ elpa_t make_elpa_handle(const librpa_int::ArrayDesc &descriptor, int nev)
     elpa_set(handle, "solver", ELPA_SOLVER_2STAGE, &status);
     check_elpa(status, "selecting two-stage solver");
     elpa_set(handle, "omp_threads", omp_get_max_threads(), &status);
+    // MPI-only ELPA builds accept exactly one thread even if the calling
+    // program and its RI contractions use OpenMP.
+    if (status == ELPA_ERROR_ENTRY_INVALID_VALUE && omp_get_max_threads() > 1)
+        elpa_set(handle, "omp_threads", 1, &status);
     check_elpa(status, "setting OpenMP threads");
     check_elpa(elpa_setup(handle), "setup");
     return handle;
@@ -97,6 +103,43 @@ void hermitian_eigenvectors(Complex *matrix_local,
         throw std::invalid_argument("ELPA Hermitian eigensolver needs a square matrix");
     if (descriptor.mb() != descriptor.nb())
         throw std::invalid_argument("ELPA needs equal row and column block sizes");
+
+    // ELPA requires a nonempty local tile on every participating rank.
+    // Removing process rows/columns beyond the last block preserves the
+    // local layout, so a small problem needs no matrix redistribution.
+    const int n = descriptor.m();
+    const int blocks = 1 + (n - 1) / descriptor.mb();
+    const int rows = std::min(blocks, descriptor.nprows());
+    const int cols = std::min(blocks, descriptor.npcols());
+    if (rows < descriptor.nprows() || cols < descriptor.npcols())
+    {
+        if (descriptor.irsrc() || descriptor.icsrc())
+            throw std::invalid_argument("ELPA needs a grid starting at (0,0)");
+        const bool active = descriptor.myprow() < rows && descriptor.mypcol() < cols;
+        MPI_Comm comm;
+        MPI_Comm_split(descriptor.comm(), active ? 0 : MPI_UNDEFINED,
+                       descriptor.myprow() * cols + descriptor.mypcol(), &comm);
+        int failed = 0;
+        if (active)
+        {
+            try
+            {
+                librpa_int::BlacsCtxtHandler grid(comm);
+                grid.init();
+                grid.set_grid(rows, cols);
+                librpa_int::ArrayDesc compact(grid);
+                if (compact.init(n, n, descriptor.mb(), descriptor.nb(), 0, 0) != 0)
+                    throw std::runtime_error("cannot initialize compact ELPA grid");
+                hermitian_eigenvectors(matrix_local, compact, nev, eigenvalues, eigenvectors_local);
+            }
+            catch (const std::exception &) { failed = 1; }
+            MPI_Comm_free(&comm);
+        }
+        MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_MAX, descriptor.comm());
+        if (failed) throw std::runtime_error("ELPA failed on the compact process grid");
+        MPI_Bcast(eigenvalues, n, MPI_DOUBLE, descriptor.get_pnum(0, 0), descriptor.comm());
+        return;
+    }
 
     int status = ELPA_OK;
     const auto elpa_hermitian_handle = make_elpa_handle(descriptor, nev);
@@ -166,7 +209,8 @@ EigenSolution solve_tda_elpa(std::vector<Complex> &matrix,
 
 EigenSolution solve_full_finite_q_elpa(
     std::vector<Complex> &a_q, std::vector<Complex> &a_minus_q, std::vector<Complex> &b_q,
-    const librpa_int::ArrayDesc &pair, librpa_int::ArrayDesc &full, int nstates)
+    const librpa_int::ArrayDesc &pair, librpa_int::ArrayDesc &full, int nstates,
+    std::vector<double> *opposite_energies)
 {
     const int n = pair.m();
     int size = full.m();
@@ -236,21 +280,29 @@ EigenSolution solve_full_finite_q_elpa(
         throw std::runtime_error("invalid inertia or non-finite finite-Q BSE spectrum");
     result.energies_ry.assign(energies.begin() + n, energies.begin() + n + nstates);
 
-    // Recover only the requested positive modes. U z = sqrt(omega) y
-    // gives z^H J z = 1 for an orthonormal eigenvector y of U J U^H.
+    // U z = sqrt(|omega|) y gives z^H J z = sign(omega). For a paired
+    // request the negative modes closest to zero describe -Q in reverse order.
+    const int first = opposite_energies ? n - nstates : n;
+    const int count = n + nstates - first;
+    if (opposite_energies)
+    {
+        opposite_energies->resize(nstates);
+        for (int i = 0; i < nstates; ++i)
+            (*opposite_energies)[i] = -energies[n - 1 - i];
+    }
     for (int col = 0; col < full.n_loc(); ++col)
     {
         const int j = full.indx_l2g_c(col);
-        if (j < n || j >= n + nstates) continue;
+        if (j < first || j >= n + nstates) continue;
         const auto offset = static_cast<std::size_t>(col) * full.lld();
-        const double scale = std::sqrt(energies[j]);
+        const double scale = std::sqrt(std::abs(energies[j]));
         for (int row = 0; row < full.m_loc(); ++row)
             result.vectors_local[offset + row] *= scale;
     }
-    const int first_positive = n + 1;
+    const int first_column = first + 1;
     const Complex alpha(1.);
-    pztrsm_("L", "U", "N", "N", &size, &nstates, &alpha, u.data(), &one, &one,
-            full.desc, result.vectors_local.data(), &one, &first_positive, full.desc);
+    pztrsm_("L", "U", "N", "N", &size, &count, &alpha, u.data(), &one, &one,
+            full.desc, result.vectors_local.data(), &one, &first_column, full.desc);
     return result;
 }
 
