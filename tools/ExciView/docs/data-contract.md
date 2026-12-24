@@ -2,6 +2,9 @@
 
 Schema version: **1**. ExciView fails closed when a required fact is absent or inconsistent.
 
+See the [validation manifest schema](../validation/manifest-v1.schema.json)
+and [result schema](../validation/result-v1.schema.json).
+
 ## Supported calculation
 
 - periodic, spin-unpolarized, Tamm--Dancoff BSE;
@@ -10,9 +13,16 @@ Schema version: **1**. ExciView fails closed when a required fact is absent or i
 - ELSI CSC BSE eigenvectors, real or complex, little- or big-endian;
 - zero-based ExciView state/k-point indices and one-based FHI-aims band/k-point indices.
 
-These requirements apply to the native FHI-aims TDA workflow. The conditional
-analysis also accepts LibBSE Full-BSE and molecular Γ-only sources. Both
-workflows reject shifted or irreducible meshes, SOC, and spin polarization.
+These requirements apply to the native FHI-aims TDA workflow. LibBSE sources also
+accept Full-BSE for reports, FHI-aims Mulliken projections, average densities and
+conditional densities; conditional analysis also accepts molecular Γ-only sources.
+Both workflows reject shifted or irreducible meshes, SOC, and spin polarization.
+
+For [ABACUS LR-TDDFT and internal BSE](abacus.md#native-lr-tddft-and-internal-bse),
+raw Full-BSE X/Y amplitudes are available for inspection only. Internal BSE
+TDA projections and fields require a separate `first_k` → `native` conversion
+with matching KS coefficients. Ordinary LR uses the native phase convention,
+which has synthetic test coverage only.
 
 ## Required run files
 
@@ -32,7 +42,7 @@ For the pinned ELSI dense-matrix writer used by the validated exporter, column p
 
 FHI-aims periodic BSE exporter commit `7eb777bb2cd6dd89d266972d4711740847015974` constructs each basis row in nested `(k, valence, conduction)` loops with conduction fastest. ExciView therefore uses C-order `reshape((Nk, Nv, Nc))` and validates `Nk × Nv × Nc` against both `aims.out` and ELSI.
 
-Every loaded exciton state must satisfy `sum(abs(A_kvc)**2) = 1` within `rtol=1e-8, atol=1e-10`. Golden validation scans every column with a tighter manifest tolerance.
+Every native TDA state must satisfy `sum(abs(A_kvc)**2) = 1` within `rtol=1e-8, atol=1e-10`. Golden validation scans every column with a tighter manifest tolerance.
 
 Primary implementation references:
 
@@ -47,6 +57,10 @@ Primary implementation references:
 
 ExciView validates every magnitude against the complex components and exports the raw complex `S` and `|S|²`. The dielectric spectrum uses explicit broadening, width, axis, k-point count and cell volume. Gaussian broadening follows the official periodic-BSE tutorial.
 
+The dielectric prefactor follows the tutorial’s Python implementation.
+Its displayed equation differs by a factor of four, so the code convention
+does not establish a unique absolute normalization.
+
 Lorentz broadening uses a causal, odd-symmetric kernel. For each positive excitation energy `E`, it subtracts the Lorentzian centered at `−E` from the one centered at `+E`, with half-width `γ`. The spectrum vanishes at zero frequency and is nonnegative at positive frequencies. Each transition retains a fraction `(2/π) arctan(E/γ)` of its Gaussian spectral weight when integrated over positive frequencies. This tends to unity as `γ` tends to zero and removes the historical tutorial formula's `1/γ` divergence in integrated weight.
 
 The available primary sources do **not** define the physical dimensions/gauge/normalization required to convert `S` into a unique per-state dimensionless oscillator strength. ExciView therefore reports oscillator strength as unavailable and never invents a formula.
@@ -59,6 +73,40 @@ The available primary sources do **not** define the physical dimensions/gauge/no
 All public selection interfaces take `retained_mass` in `(0, 1]`. ExciView sorts positive contributions descending with stable C-order tie-breaking and selects the fewest entries whose cumulative probability reaches the requested fraction. Reports always include full, target, retained and omitted mass plus request count.
 
 A per-entry cutoff is not a retained-mass guarantee and is no longer a public scientific input.
+
+## LibBSE Full-BSE averages
+
+ExciView checks the symplectic norm `‖X‖² − ‖Y‖² = 1` before computing the
+unrelaxed excited-state difference density (D2). In the diagonal-band
+approximation the transition weights are
+
+```text
+N_+ = ‖X‖² + ‖Y‖²
+w(k,v,c) = (|X(k,v,c)|² + |Y(k,v,c)|²) / N_+
+```
+
+Sum over valence bands for electron attachment on conduction bands and over
+conduction bands for hole detachment on valence bands. Before normalization
+each block has mass `N_+`, the promotion number, so their difference conserves
+charge. This calculation omits orbital relaxation. The weights are insensitive
+to the overall sign of Y. Individual states in a degenerate subspace can give
+different weights under a change of basis.
+
+For orthonormal orbitals, integrating the raw Full-BSE transition intensity
+from `exciview-conditional` over the free particle gives `N_k` times the
+transition-intensity marginal (D1). In D1 the Y term places hole weight on
+conduction bands and electron weight on valence bands. D2 keeps each particle
+in its own band sector. The two definitions coincide when Y vanishes.
+
+Full-BSE report, Mulliken and average-density JSON records add
+`bse_approximation="full"`,
+`full_bse_density_definition="unrelaxed_difference_density_attachment_detachment"`,
+`relaxation="unrelaxed"`, `normalization="promotion_number"`, `promotion_number`,
+`x_norm2`, `y_norm2` and `not_marginal_of_conditional_intensity=true`.
+The report NPZ adds `coefficients_y_real`, `coefficients_y_imag`, `x_weights`
+and `y_weights`. The last two arrays and the JSON transition fields `x_weight`
+and `y_weight` contain raw squared magnitudes. Only their sum divided by
+`N_+` gives the reported `weights` array and transition `weight`.
 
 ## Mulliken and cube handoff
 
@@ -154,7 +202,7 @@ that previously used the old pin.
 
 | Legacy workflow | Current interface |
 | --- | --- |
-| Load one LibBSE exciton for reciprocal analysis | `exciview-report RUN STATE PREFIX --retained-mass 1` for TDA, with `--spin`, `--v-start` and `--c-start` as needed. A TDA archive can also serve as `RUN`. |
+| Load one LibBSE exciton for reciprocal analysis | `exciview-report RUN STATE PREFIX --retained-mass 1` for TDA, with `--spin`, `--v-start` and `--c-start` as needed. Add `--bse-mode full` for a Full-BSE directory. NPZ archives supply their own mode. |
 | Archive distributed amplitudes | `exciview-import-libbse` with one-based band starts. Supply `--states` to export selected original zero-based state indices. |
 | Map `bandmlk*.out` or density cubes to a state | Regenerate the request snippet and supply the complete matching files. Matching uses periodic k-point coordinates and resolves path aliases. Outputs record retained mass and the diagonal-band approximation. |
 | Compute a coherent density with one particle fixed | Use `exciview-conditional run` with native-gauge scalar orbital cubes. Pass `--states` for a degenerate subspace or `--bse-mode full` for a Full-BSE directory. |
@@ -164,6 +212,7 @@ that previously used the old pin.
 - `tests/fixtures/synthetic_periodic/` is the tiny machine-only format/indexing/fail-closed fixture; its constant cube fields are not visualization examples.
 - `examples/mulliken/` and `examples/average_density/` are independently authored synthetic MgO workflow examples with expected outputs. They are redistributable but are not FHI-aims output or physical benchmark data.
 - `examples/conditional_density/` contains the committed 2 × 2 × 2 ETH Euler rock-salt LiF calculation (FHI-aims `libBSE_develop` native G₀W₀ exports and complex Bloch orbital cubes, upstream `HGAQ/LibBSE` TDA and Full-BSE amplitudes, and ExciView fixed-hole conditional-density reference outputs; see [examples/conditional_density/README.md](../examples/conditional_density/README.md)).
-- `validation/si-777-1v1c-average-density.json` hash-pins the real Euler BSE/cube/Mulliken golden artifact. The artifact remains controlled storage because the FHI-aims academic agreement does not expressly grant redistribution rights for generated outputs.
+- The [Si ELSI manifest](../validation/si-777-1v1c.json) checks indexing and normalization for a separate run.
+- The [Si average-density manifest](../validation/si-777-1v1c-average-density.json) hash-pins the real Euler BSE/cube/Mulliken golden artifact. The artifact remains controlled storage because the FHI-aims academic agreement does not expressly grant redistribution rights for generated outputs.
 
 ExciView code, the machine-only synthetic fixture (`tests/fixtures/synthetic_periodic/`), and the independently authored synthetic MgO examples (`examples/mulliken/`, `examples/average_density/`) use the OSI-approved BSD 3-Clause License; that license does not relicense FHI-aims, LibBSE, or their generated artifacts (including the committed `examples/conditional_density/input/` calculation files). No FHI-aims-derived raw artifact is labeled publicly redistributable under the BSD 3-Clause License without written licensor guidance.

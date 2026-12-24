@@ -41,7 +41,28 @@ jobs:
           exciview-validate examples/average_density/input examples/average_density/input/manifest.json --json | python -m json.tool
           exciview-conditional validate examples/conditional_density/input --json | python -m json.tool
           python -m unittest discover -s tests -p 'test_examples.py' -v
-      - run: python -m pip wheel . --no-deps --wheel-dir dist
+      - name: Verify source and wheel distributions
+        run: |
+          python -m pip install build tomli
+          python -m build --sdist --wheel
+          python - <<'PY'
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          dist = Path("dist")
+          with tarfile.open(next(dist.glob("*.tar.gz"))) as source:
+              assert all("tests" not in Path(name).parts for name in source.getnames())
+          with zipfile.ZipFile(next(dist.glob("*.whl"))) as wheel:
+              assert all("tests" not in Path(name).parts for name in wheel.namelist())
+          PY
+          version=$(python -c 'import tomli; print(tomli.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          work=$(mktemp -d)
+          python -m pip wheel --no-deps --no-cache-dir dist/*.tar.gz --wheel-dir "$work"
+          cd "$work"
+          python -m venv env
+          env/bin/python -m pip install ./*.whl
+          env/bin/python -c 'import exciview, sys; assert exciview.__version__ == sys.argv[1]' "$version"
       - name: Performance benchmark smoke test
         if: matrix.python-version == '3.12'
         run: python benchmarks/benchmark_pipeline.py --states 1000 --reads 10 --kpoints 2 --cube-size 8 | python -m json.tool
@@ -49,6 +70,9 @@ jobs:
         working-directory: /tmp
         run: |
           exciview --version
+          exciview --help
+          exciview-nto --help
+          exciview-import-libbse --help
           exciview-spectrum --help
           exciview-report --help
           exciview-conditional --help

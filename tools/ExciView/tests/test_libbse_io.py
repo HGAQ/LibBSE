@@ -11,7 +11,6 @@ import unittest
 import warnings
 import zlib
 from contextlib import redirect_stdout
-from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -116,9 +115,12 @@ class LibBSEIOTests(unittest.TestCase):
             write_exciton_report(archive, 2, archive, 1, force=True)
         full = self.root / "full.npz"
         convert_libbse_to_npz(source, full, 4, 7, bse_mode="full", states=[0])
-        with self.assertRaisesRegex(ValueError, "Full-BSE states are unsupported"):
-            write_exciton_report(full, 0, self.root / "full-report", 1)
-        self.assertFalse((self.root / "full-report.json").exists())
+        report = write_exciton_report(full, 0, self.root / "full-report", 1)
+        fields = reciprocal.full_bse_fields(ExcitonState.from_npz(full, 0))
+        self.assertEqual({key: report["document"][key] for key in fields}, fields)
+        with np.load(report["npz"]) as arrays:
+            np.testing.assert_allclose(arrays["weights"], (arrays["x_weights"] + arrays["y_weights"])
+                                       / fields["promotion_number"], rtol=0, atol=1e-15)
 
     def test_import_uneven_ranks_c_order_and_portable_provenance(self):
         x = np.array([[0.5, 0.5j, -0.5 + 0.5j], [0, 1j, 0]])
@@ -487,22 +489,27 @@ class LibBSEIOTests(unittest.TestCase):
         with patch.object(imported, "amplitude_convention", None):
             with self.assertRaisesRegex(ValueError, "Unknown exciton amplitude convention"):
                 imported.canonical_y_coefficients()
-        for action, args in (
-            (mulliken.generate_mulliken_inputs, ()),
-            (mulliken.analyze_mulliken_output, ("missing", 0, "missing")),
-            (volumetric.generate_cube_inputs, ()),
-            (volumetric.sum_average_density, ("missing",)),
-            (reciprocal.analyze_bz_and_bands, ()),
-        ):
-            with self.subTest(action=action.__name__), self.assertRaisesRegex(ValueError, "Full-BSE"):
-                action(imported, *args)
         buffer = io.StringIO()
-        with (patch("builtins.input", side_effect=["0", "1", "2", "3", "4", "5", "0"]),
-              redirect_stdout(buffer), self.assertWarns(RuntimeWarning)):
-            main([str(output)])
+        cubes = self.root / "cube_snippet.in"
+        projections = self.root / "mulliken_snippet.in"
+        with redirect_stdout(buffer), self.assertWarns(RuntimeWarning):
+            mulliken.generate_mulliken_inputs(imported, filename=projections)
+            volumetric.generate_cube_inputs(imported, filename=cubes)
+            result = reciprocal.analyze_bz_and_bands(imported)
+            self.assertAlmostEqual(result["norm"], 1)
+            self.assertAlmostEqual(result["full_bse_fields"]["promotion_number"], 251, places=4)
+            with self.assertRaises(FileNotFoundError):
+                mulliken.analyze_mulliken_output(imported, str(self.root / "missing{}"), 0,
+                                                 projections, output_file=self.root / "out.dat")
+            with self.assertRaises(FileNotFoundError if volumetric.ASE_AVAILABLE else ImportError):
+                volumetric.sum_average_density(imported, "missing", cubes, self.root)
+            with patch("builtins.input", side_effect=["0", "5", "0"]):
+                main([str(output)])
         self.assertIn("Detected (3, 1, 1) grid, 1 valence × 1 conduction bands, singlet Full-BSE.",
                       buffer.getvalue())
-        self.assertEqual(buffer.getvalue().count("[Error] This analysis requires TDA"), 5)
+        self.assertIn("Full-BSE: unrelaxed difference (attachment/detachment) densities, "
+                      "normalized by N+.", buffer.getvalue())
+        self.assertNotIn("[Error]", buffer.getvalue())
 
         write_amplitudes(directory, "full_Y_singlet", [[0, 0, 11j], [0, 0, 0]])
         with self.assertWarns(RuntimeWarning), self.assertRaisesRegex(ValueError, "symplectic norm"):
@@ -532,7 +539,6 @@ class LibBSEIOTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "norm differs"):
             ExcitonState.from_libbse(self.run, 0, 2, 3)
 
-    @unittest.skipUnless(find_spec("scipy"), "native ELSI reader requires SciPy")
     def test_elsi_norm_precision_and_raw_conjugation(self):
         amount = (1 + 1e-6) ** 0.5
         aims = self.root / "native"

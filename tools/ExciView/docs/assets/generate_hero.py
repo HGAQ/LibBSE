@@ -2,9 +2,9 @@
 """Generate seamless single-panel ExciView showcase assets from LiF data.
 
 Reads committed files under ``examples/conditional_density/expected/`` and
-``docs/assets/exciview-emblem.svg``. Uses strictly non-negative periodic
-trilinear interpolation on the (001) plane and writes versioned assets
-under ``assets/v2/``.
+SVG assets under ``docs/assets/`` (emblem, wordmarks, and data-flow diagrams).
+Uses strictly non-negative periodic trilinear interpolation on the (001) plane
+and writes versioned assets under ``assets/v2/``.
 """
 
 from __future__ import annotations
@@ -351,68 +351,672 @@ def render_hero(
 
 
 def write_landing_page(out_dir: Path) -> None:
-    """Write a minimal static GitHub Pages landing page."""
+    """Write the static GitHub Pages showcase landing page (Swiss Grid x Split Hero)."""
     html = """<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ExciView</title>
-  <link rel="canonical" href="https://github.com/ruiyiQM/ExciView">
+  <title>ExciView — BSE Exciton Wavefunction Analysis</title>
+  <meta name="description" content="Post-processing and real-space exciton wavefunction analysis for periodic Bethe-Salpeter equation calculations across FHI-aims, HGAQ/LibBSE, and ABACUS.">
+  <link rel="canonical" href="https://ruiyiqm.github.io/ExciView/">
+  <link rel="icon" type="image/svg+xml" href="assets/v2/exciview-emblem.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
+  <script>
+    (function () {
+      var saved = null;
+      try { saved = localStorage.getItem("exciview-theme"); } catch (e) {}
+      var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      document.documentElement.setAttribute("data-theme", saved || (prefersDark ? "dark" : "light"));
+    })();
+  </script>
   <style>
     :root {
       color-scheme: light dark;
       --bg: #ffffff;
-      --fg: #18181b;
-      --muted: #52525b;
+      --bg-swiss: #fafaf7;
+      --bg-subtle: #f4f6f9;
+      --bg-code: #0d1320;
+      --fg: #111827;
+      --fg-muted: #52525b;
+      --fg-soft: #71717a;
       --border: #e4e4e7;
-      --accent: #1f4e79;
+      --border-strong: #d4d4d8;
+      --rule: #d6d3cd;
+      --cobalt: #1f4e79;
+      --blue: #2563eb;
+      --amber: #c2410c;
+      --amber-soft: rgba(194, 65, 12, 0.10);
+      --cobalt-soft: rgba(31, 78, 121, 0.08);
+      --wm-fg: #0f2942;
+      --wm-blue: #2563eb;
+      --wm-accent: #c2410c;
+      --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
     }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #0d1117;
-        --fg: #f4f4f5;
-        --muted: #a1a1aa;
-        --border: #30363d;
-        --accent: #60a5fa;
-      }
+
+    [data-theme="dark"] {
+      --bg: #0b0f17;
+      --bg-swiss: #0d1117;
+      --bg-subtle: #111827;
+      --bg-code: #06090f;
+      --fg: #f4f4f5;
+      --fg-muted: #a1a1aa;
+      --fg-soft: #94a3b8;
+      --border: #232b3a;
+      --border-strong: #334155;
+      --rule: #262e3d;
+      --cobalt: #60a5fa;
+      --blue: #60a5fa;
+      --amber: #fb923c;
+      --amber-soft: rgba(251, 146, 60, 0.14);
+      --cobalt-soft: rgba(96, 165, 250, 0.12);
+      --wm-fg: #f4f4f5;
+      --wm-blue: #60a5fa;
+      --wm-accent: #fb923c;
     }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
     body {
       margin: 0;
-      padding: 3rem 1.5rem;
-      background: var(--bg);
+      background: var(--bg-swiss);
       color: var(--fg);
-      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Helvetica, Arial, sans-serif;
+      font-family: var(--font-sans);
       line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      transition: background-color 0.2s ease, color 0.2s ease;
     }
-    main { max-width: 680px; margin: 0 auto; }
-    header { padding-bottom: 1rem; margin-bottom: 1.5rem; border-bottom: 1px solid var(--border); }
-    h1 { margin: 0 0 0.4rem; font-size: 1.75rem; font-weight: 600; display: flex; align-items: center; gap: 0.55rem; }
-    h1 img { width: 28px; height: 28px; }
-    p.lead { margin: 0; color: var(--muted); }
-    figure { margin: 0 0 1.5rem; }
-    figure img { width: 100%; max-width: 540px; height: auto; display: block; }
-    figcaption { margin-top: 0.35rem; font-size: 0.875rem; color: var(--muted); }
-    a { color: var(--accent); text-decoration: none; font-weight: 500; }
-    a:hover { text-decoration: underline; }
+    code, pre, .mono { font-family: var(--font-mono); }
+
+    img.img-dark { display: none !important; }
+    img.img-light { display: block !important; }
+    [data-theme="dark"] img.img-dark { display: block !important; }
+    [data-theme="dark"] img.img-light { display: none !important; }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 2rem;
+    }
+    @media (max-width: 640px) { .container { padding: 0 1.2rem; } }
+
+    .topbar {
+      padding: 1.15rem 0;
+      border-bottom: 1.5px solid var(--fg);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      letter-spacing: 0.04em;
+    }
+    .topbar-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-weight: 500;
+    }
+    .topbar-nav {
+      display: flex;
+      align-items: center;
+      gap: 1.15rem;
+      flex-wrap: wrap;
+    }
+    .topbar-nav a {
+      color: var(--fg-muted);
+      text-decoration: none;
+    }
+    .topbar-nav a:hover { color: var(--fg); }
+    @media (max-width: 760px) { .topbar-nav a { display: none; } }
+
+    .theme-btn {
+      appearance: none;
+      border: 1px solid var(--rule);
+      background: var(--bg);
+      color: var(--fg-muted);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      padding: 0.24rem 0.55rem;
+      border-radius: 2px;
+      cursor: pointer;
+    }
+    .theme-btn:hover { border-color: var(--cobalt); color: var(--cobalt); }
+
+    .hero {
+      padding: 3rem 0 2.8rem;
+      border-bottom: 1px solid var(--rule);
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      gap: 2.8rem;
+      align-items: center;
+    }
+    @media (max-width: 880px) { .hero { grid-template-columns: 1fr; padding: 2.2rem 0; } }
+
+    .kicker {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--amber);
+      letter-spacing: 0.06em;
+      font-weight: 600;
+      margin-bottom: 0.85rem;
+    }
+    .hero-title {
+      font-size: clamp(3rem, 5.2vw, 4.1rem);
+      line-height: 1;
+      margin: 0 0 1.15rem;
+    }
+    .wm-svg { display: block; height: 1.05em; width: auto; max-width: 100%; }
+    .hero-lead {
+      font-size: 1.02rem;
+      color: var(--fg-muted);
+      margin: 0 0 1.5rem;
+      max-width: 540px;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.65rem;
+      margin-bottom: 1.25rem;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.58rem 1.05rem;
+      border-radius: 2px;
+      font-size: 0.86rem;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      transition: opacity 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+    .btn-primary { background: var(--cobalt); color: #ffffff; border: 1px solid transparent; }
+    [data-theme="dark"] .btn-primary { color: #090d14; }
+    .btn-primary:hover { opacity: 0.9; }
+    .btn-ghost { background: transparent; color: var(--fg); border: 1px solid var(--border-strong); }
+    .btn-ghost:hover { border-color: var(--cobalt); color: var(--cobalt); }
+
+    .cli-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      padding: 0.52rem 0.75rem 0.52rem 0.85rem;
+      border-radius: 2px;
+      background: var(--bg);
+      border: 1px solid var(--rule);
+      color: var(--fg);
+      max-width: 100%;
+    }
+    .cli-bar .prompt { color: var(--amber); font-weight: 600; user-select: none; }
+    .cli-bar .cmd-text { overflow-x: auto; white-space: nowrap; }
+    .copy-btn {
+      appearance: none;
+      border: 1px solid var(--rule);
+      background: var(--bg-subtle);
+      color: var(--fg-muted);
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      padding: 0.18rem 0.48rem;
+      border-radius: 2px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .copy-btn:hover { border-color: var(--cobalt); color: var(--cobalt); }
+
+    .hero-figure {
+      border: 1px solid var(--rule);
+      background: var(--bg);
+      padding: 0.9rem;
+    }
+    .hero-figure img { width: 100%; height: auto; }
+    .hero-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 0.5rem 0.75rem;
+      border-top: 1px solid var(--rule);
+      padding-top: 0.7rem;
+      margin-top: 0.7rem;
+      font-size: 0.76rem;
+      color: var(--fg-muted);
+    }
+
+    .spec-strip {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border-bottom: 1px solid var(--rule);
+      font-family: var(--font-mono);
+    }
+    @media (max-width: 760px) { .spec-strip { grid-template-columns: repeat(2, 1fr); } }
+    .spec-cell {
+      padding: 0.9rem 1rem;
+      border-right: 1px solid var(--rule);
+    }
+    .spec-cell:first-child { padding-left: 0; }
+    .spec-cell:last-child { border-right: none; }
+    @media (max-width: 760px) {
+      .spec-cell:nth-child(2n) { border-right: none; }
+      .spec-cell:nth-child(odd) { padding-left: 0; }
+      .spec-cell:nth-child(n+3) { border-top: 1px solid var(--rule); }
+    }
+    .spec-cell small {
+      display: block;
+      font-size: 0.67rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--fg-soft);
+      margin-bottom: 0.15rem;
+    }
+    .spec-cell strong {
+      font-size: 0.83rem;
+      color: var(--fg);
+      font-weight: 500;
+    }
+
+    .section-row {
+      display: grid;
+      grid-template-columns: 235px 1fr;
+      gap: 2.4rem;
+      padding: 2.8rem 0;
+      border-bottom: 1px solid var(--rule);
+    }
+    @media (max-width: 840px) { .section-row { grid-template-columns: 1fr; gap: 1.2rem; padding: 2.2rem 0; } }
+    .section-title {
+      font-size: 1.28rem;
+      font-weight: 600;
+      margin: 0;
+      line-height: 1.3;
+      letter-spacing: -0.015em;
+    }
+    .section-note {
+      font-size: 0.85rem;
+      color: var(--fg-muted);
+      margin: 0.65rem 0 0;
+    }
+
+    .frame-box {
+      border: 1px solid var(--rule);
+      background: var(--bg);
+      padding: 1.15rem;
+    }
+    .frame-box img { width: 100%; height: auto; }
+
+    .modules-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 1.6rem 2.2rem;
+    }
+    @media (max-width: 720px) { .modules-grid { grid-template-columns: 1fr; } }
+    .module {
+      border-top: 1px solid var(--rule);
+      padding-top: 0.85rem;
+    }
+    .module-eq {
+      font-family: var(--font-mono);
+      font-size: 0.73rem;
+      color: var(--cobalt);
+      margin-bottom: 0.3rem;
+    }
+    .module h3 {
+      font-size: 1rem;
+      margin: 0 0 0.35rem;
+      font-weight: 600;
+    }
+    .module p {
+      margin: 0;
+      font-size: 0.87rem;
+      color: var(--fg-muted);
+    }
+
+    .tabs {
+      display: flex;
+      gap: 0.4rem;
+      margin-bottom: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      padding: 0.36rem 0.82rem;
+      border-radius: 2px;
+      border: 1px solid var(--rule);
+      background: var(--bg);
+      color: var(--fg-muted);
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--cobalt);
+      color: #ffffff;
+      border-color: var(--cobalt);
+    }
+    [data-theme="dark"] .tab-btn.active { color: #090d14; }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    .code-block {
+      margin: 0;
+      padding: 1.1rem 1.25rem;
+      border-radius: 3px;
+      background: var(--bg-code);
+      color: #e2e8f0;
+      font-family: var(--font-mono);
+      font-size: 0.79rem;
+      line-height: 1.65;
+      overflow-x: auto;
+      border: 1px solid rgba(148, 163, 184, 0.16);
+    }
+    .code-block .kw { color: #60a5fa; }
+    .code-block .fl { color: #93c5fd; }
+    .code-block .val { color: #fdba74; }
+    .code-block .cm { color: #64748b; }
+
+    .method-prose {
+      margin: 0 0 1.4rem;
+      font-size: 0.92rem;
+      color: var(--fg-muted);
+      max-width: 720px;
+    }
+    .ref-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      border-top: 1px solid var(--rule);
+    }
+    .ref-item {
+      padding: 1rem 0;
+      border-bottom: 1px solid var(--rule);
+      display: grid;
+      grid-template-columns: 160px 1fr;
+      gap: 1.25rem;
+      align-items: baseline;
+    }
+    @media (max-width: 680px) { .ref-item { grid-template-columns: 1fr; gap: 0.35rem; } }
+    .ref-label {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--cobalt);
+      font-weight: 600;
+    }
+    .ref-label.soon { color: var(--amber); }
+    .ref-body {
+      font-size: 0.89rem;
+      color: var(--fg);
+    }
+    .ref-body p { margin: 0 0 0.3rem; }
+    .ref-links {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      color: var(--fg-muted);
+    }
+    .ref-links a { color: var(--cobalt); text-decoration: none; font-weight: 500; }
+    .ref-links a:hover { text-decoration: underline; }
+
+    .site-footer {
+      padding: 1.9rem 0 2.8rem;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 1rem;
+      font-size: 0.82rem;
+      color: var(--fg-muted);
+    }
+    .site-footer a { color: var(--cobalt); text-decoration: none; font-weight: 500; }
+    .site-footer a:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
-  <main>
-    <header>
-      <h1><img src="assets/v2/exciview-emblem.svg" alt="">ExciView</h1>
-      <p class="lead">Bethe&ndash;Salpeter equation (BSE) exciton wavefunction analysis for FHI-aims and HGAQ/LibBSE.</p>
+
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="f4-wm" viewBox="0 0 256 56">
+        <g fill="none" stroke="var(--wm-fg)" stroke-width="4.4" stroke-linecap="square" stroke-linejoin="bevel">
+          <path d="M5 12 H29"/>
+          <path d="M5 28 H23" stroke="var(--wm-blue)"/>
+          <path d="M5 44 H29"/>
+          <path d="M40 21 L60 44"/>
+          <path d="M60 21 L40 44"/>
+          <path d="M91.6 25.4 A11.5 11.5 0 1 0 91.6 39.6"/>
+          <path d="M104 21 V44"/>
+          <path d="M119 12 L134 44 L149 12" stroke="var(--wm-blue)"/>
+          <path d="M160 21 V44"/>
+          <path d="M171.5 32.5 H194.5 A11.5 11.5 0 1 0 191.5 40.2"/>
+          <path d="M204 21 L213.5 44 L225 25 L236.5 44 L246 21"/>
+        </g>
+        <circle cx="50" cy="32.5" r="3.1" fill="var(--wm-accent)"/>
+        <circle cx="104" cy="12" r="2.9" fill="var(--wm-accent)"/>
+        <circle cx="160" cy="12" r="2.9" fill="var(--wm-blue)"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <div class="container">
+    <nav class="topbar" aria-label="Primary">
+      <span class="topbar-brand">
+        <img src="assets/v2/exciview-emblem.svg" width="20" height="20" alt="">
+        <span>EXCIVIEW &mdash; BSE EXCITON ANALYSIS</span>
+      </span>
+      <div class="topbar-nav">
+        <a href="#flow">01 FLOW</a>
+        <a href="#modules">02 MODULES</a>
+        <a href="#quickstart">03 CLI</a>
+        <a href="#references">04 METHOD</a>
+        <a href="https://github.com/ruiyiQM/ExciView/blob/main/docs/README.md">DOCS &#8599;</a>
+        <strong style="color:var(--cobalt)">v0.5.0</strong>
+        <button type="button" class="theme-btn" id="theme-toggle" aria-label="Toggle color theme">&#9728; / &#9790;</button>
+      </div>
+    </nav>
+
+    <header class="hero">
+      <div>
+        <div class="kicker">PERIODIC BSE &middot; NTO &middot; REAL-SPACE EXCITONS</div>
+        <h1 class="hero-title">
+          <svg class="wm-svg" viewBox="0 0 256 56" role="img" aria-label="ExciView"><use href="#f4-wm"/></svg>
+        </h1>
+        <p class="hero-lead">
+          Post-processing and real-space wavefunction analysis for periodic Bethe&ndash;Salpeter equation calculations across <strong>FHI-aims</strong>, <strong>HGAQ/LibBSE</strong>, and experimental <strong>ABACUS</strong> workflows.
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="https://github.com/ruiyiQM/ExciView">GitHub Repository &#8599;</a>
+          <a class="btn btn-ghost" href="https://github.com/ruiyiQM/ExciView/blob/main/docs/README.md">User Manual</a>
+          <a class="btn btn-ghost" href="https://github.com/HGAQ/LibBSE/tree/main/examples/09_libbse_exciview_analysis">LibBSE Workflow</a>
+        </div>
+        <div class="cli-bar">
+          <span class="prompt">$</span>
+          <span class="cmd-text" id="install-cmd">python -m pip install git+https://github.com/ruiyiQM/ExciView.git</span>
+          <button type="button" class="copy-btn" id="copy-install">Copy</button>
+        </div>
+      </div>
+
+      <figure class="hero-figure" style="margin:0">
+        <img class="img-light" src="assets/v2/lif-conditional-hero-light.png" alt="Coherent conditional electron density of rock-salt LiF on the (001) plane">
+        <img class="img-dark" src="assets/v2/lif-conditional-hero-dark.png" alt="Coherent conditional electron density of rock-salt LiF on the (001) plane">
+        <figcaption class="hero-meta">
+          <span><strong>LiF (001)</strong> &middot; Coherent conditional electron density</span>
+          <span class="mono" style="color:var(--cobalt)">FHI-aims G&#8320;W&#8320; + LibBSE &middot; TDA</span>
+        </figcaption>
+      </figure>
     </header>
-    <figure>
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/v2/lif-conditional-hero-dark.png">
-        <source media="(prefers-color-scheme: light)" srcset="assets/v2/lif-conditional-hero-light.png">
-        <img src="assets/v2/lif-conditional-hero-light.png" alt="Coherent conditional electron density of rock-salt LiF on the (001) plane">
-      </picture>
-      <figcaption>Coherent conditional electron density of rock-salt LiF on the (001) plane.</figcaption>
-    </figure>
-    <p><a href="https://github.com/ruiyiQM/ExciView">github.com/ruiyiQM/ExciView &rarr;</a></p>
-  </main>
+
+    <div class="spec-strip">
+      <div class="spec-cell"><small>Release</small><strong>v0.5.0 &middot; <span style="white-space:nowrap">BSD-3-Clause</span></strong></div>
+      <div class="spec-cell"><small>Backends</small><strong>FHI-aims &middot; LibBSE &middot; ABACUS</strong></div>
+      <div class="spec-cell"><small>Core Runtime</small><strong>Python &ge; 3.9 &middot; NumPy</strong></div>
+      <div class="spec-cell"><small>Upstream</small><strong>HGAQ/LibBSE tools/ExciView</strong></div>
+    </div>
+
+    <section id="flow" class="section-row">
+      <div>
+        <div class="kicker" style="margin-bottom:0.4rem">01 / DATA FLOW</div>
+        <h2 class="section-title">Unified Pipeline from Backends to Fields</h2>
+        <p class="section-note">
+          Reads native FHI-aims ELSI matrices, LibBSE MPI rank shards (TDA &amp; Full-BSE), and experimental ABACUS LR/BSE outputs with Bloch cubes or direct NAOs.
+        </p>
+      </div>
+      <div class="frame-box">
+        <img class="img-light" src="assets/v2/workflow-light.svg" alt="ExciView analysis data flow">
+        <img class="img-dark" src="assets/v2/workflow-dark.svg" alt="ExciView analysis data flow">
+      </div>
+    </section>
+
+    <section id="modules" class="section-row">
+      <div>
+        <div class="kicker" style="margin-bottom:0.4rem">02 / MODULES</div>
+        <h2 class="section-title">Physics &amp; Analysis Capabilities</h2>
+      </div>
+      <div class="modules-grid">
+        <div class="module">
+          <div class="module-eq">&rho;<sub>e</sub>(r<sub>e</sub> | r<sub>h</sub>) &middot; 3D FFT &middot; TDA &amp; Full-BSE</div>
+          <h3>Conditional Exciton Density</h3>
+          <p>Coherent fixed-hole or fixed-electron 3D densities exported to <code>.npz</code> and Gaussian <code>.cube</code> via <code>exciview-conditional</code> and <code>exciview-import-libbse</code>.</p>
+        </div>
+        <div class="module">
+          <div class="module-eq">T<sub>k</sub> = U &Sigma; V&dagger; &middot; &lambda; = &sigma;&sup2;</div>
+          <h3>Natural Transition Orbitals (NTOs)</h3>
+          <p>Canonical per-k transition SVD, participation ratios, tied-subspace tracking, coherent marginals, and real-space pair fields via <code>exciview-nto</code>.</p>
+        </div>
+        <div class="module">
+          <div class="module-eq">w(k, v, c) &middot; Mulliken Projections</div>
+          <h3>Reciprocal Weights &amp; Projections</h3>
+          <p>Brillouin-zone and band marginals, dominant electron&ndash;hole transitions, and JSON/NPZ bundles via <code>exciview-report</code>, plus retained-mass atomic projections via interactive <code>exciview</code>.</p>
+        </div>
+        <div class="module">
+          <div class="module-eq">&epsilon;&#8322;(&omega;) &middot; Lorentzian / Gaussian</div>
+          <h3>Optical Spectra &amp; Average Densities</h3>
+          <p>Broadened absorption spectra CSVs from ELSI transition dipoles (<code>exciview-spectrum</code>) alongside incoherent hole and electron volumetric cubes.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" class="section-row">
+      <div>
+        <div class="kicker" style="margin-bottom:0.4rem">03 / QUICK START</div>
+        <h2 class="section-title">Reproducible CLI Recipes</h2>
+      </div>
+      <div>
+        <div class="tabs" role="tablist">
+          <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="cond">Conditional Density (LiF)</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="nto">Natural Transition Orbitals</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="elsi">FHI-aims ELSI</button>
+        </div>
+        <div class="tab-panel active" role="tabpanel" data-panel="cond">
+<pre class="code-block"><span class="cm"># Run offline rock-salt LiF Full-BSE conditional density from a source checkout</span>
+<span class="kw">exciview-conditional</span> run \\
+  <span class="fl">--source</span> examples/conditional_density/input \\
+  <span class="fl">--orbitals</span> examples/conditional_density/input/aims_export \\
+  <span class="fl">--states</span> <span class="val">0 1 2</span> <span class="fl">--fix</span> hole <span class="fl">--atom</span> <span class="val">2</span> <span class="fl">--offset</span> <span class="val">0.25 0 0</span> \\
+  <span class="fl">--spin</span> singlet <span class="fl">--bse-mode</span> full <span class="fl">--v-start</span> <span class="val">4</span> <span class="fl">--c-start</span> <span class="val">7</span> \\
+  <span class="fl">--output-prefix</span> /tmp/lif-conditional <span class="fl">--write-cube</span> <span class="fl">--crop-cells</span> <span class="val">2 2 2</span></pre>
+        </div>
+        <div class="tab-panel" role="tabpanel" data-panel="nto">
+<pre class="code-block"><span class="cm"># Per-k NTO singular values, participation ratios, and real-space pair fields</span>
+<span class="kw">exciview-nto</span> run <span class="fl">--source</span> RUN <span class="fl">--state</span> <span class="val">1</span> <span class="fl">--output-prefix</span> out/s1
+<span class="kw">exciview-nto</span> run <span class="fl">--source</span> RUN <span class="fl">--state</span> <span class="val">1</span> <span class="fl">--orbitals</span> CUBES <span class="fl">--pair</span> <span class="val">0 0</span> <span class="fl">--output-prefix</span> out/fields</pre>
+        </div>
+        <div class="tab-panel" role="tabpanel" data-panel="elsi">
+<pre class="code-block"><span class="cm"># Reciprocal-space report and broadened optical absorption spectrum</span>
+<span class="kw">exciview-report</span> aims_run 0 out/state-0 <span class="fl">--retained-mass</span> <span class="val">0.99</span>
+<span class="kw">exciview-spectrum</span> aims_run out/spectrum.csv \\
+  <span class="fl">--broadening</span> lorentzian <span class="fl">--width</span> <span class="val">0.20</span> \\
+  <span class="fl">--energy-min</span> <span class="val">0</span> <span class="fl">--energy-max</span> <span class="val">10</span> <span class="fl">--step</span> <span class="val">0.01</span> <span class="fl">--axis</span> x</pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="references" class="section-row" style="border-bottom:none">
+      <div>
+        <div class="kicker" style="margin-bottom:0.4rem">04 / METHOD &amp; REFERENCES</div>
+        <h2 class="section-title">Methodology &amp; Related Work</h2>
+      </div>
+      <div>
+        <p class="method-prose">
+          ExciView operates directly on converged periodic Bethe&ndash;Salpeter equation and LR-TDDFT two-particle amplitudes&mdash;both Tamm&ndash;Dancoff eigenvectors <em>A<sup>S</sup><sub>vc<strong>k</strong></sub></em> and Full-BSE resonant/antiresonant pairs (<em>X, Y</em>)&mdash;without re-solving the electronic structure. Fixing the hole (or electron) coordinate on a periodic lattice reconstructs the coherent real-space conditional density &rho;<sub>e</sub>(<strong>r</strong><sub>e</sub> | <strong>r</strong><sub>h</sub>) via 3D FFT while preserving Bloch phase coherence across bands and <strong>k</strong>-points; per-<strong>k</strong> singular value decomposition of the transition matrix yields compact natural transition orbital pairs alongside Mulliken and Brillouin-zone decompositions.
+        </p>
+        <ul class="ref-list">
+          <li class="ref-item">
+            <span class="ref-label">Exciton Analysis</span>
+            <div class="ref-body">
+              <p>S. Bhattacharya, J. Xu, R. Zhou, and Y. Kanai, <em>Proton Quantum Effects on Electronic Excitation in Hydrogen-Bonded Organic Solid: A First-Principles Green&rsquo;s Function Theory Study</em>, <em>J. Phys. Chem. Lett.</em> <strong>17</strong>, 1419&ndash;1427 (2026).</p>
+              <div class="ref-links">
+                <a href="https://doi.org/10.1021/acs.jpclett.5c03515">DOI: 10.1021/acs.jpclett.5c03515</a> &middot;
+                <a href="https://arxiv.org/abs/2602.07791">arXiv:2602.07791</a>
+              </div>
+            </div>
+          </li>
+          <li class="ref-item">
+            <span class="ref-label soon">LibBSE &middot; Coming Soon</span>
+            <div class="ref-body">
+              <p><em>LibBSE</em> &mdash; periodic Bethe&ndash;Salpeter equation solver with integrated <code>ExciView</code> exciton post-processing (<code>tools/ExciView/</code>). Manuscript in preparation.</p>
+              <div class="ref-links">
+                <a href="https://github.com/HGAQ/LibBSE">github.com/HGAQ/LibBSE</a> &middot;
+                <a href="https://github.com/HGAQ/LibBSE/tree/main/examples/09_libbse_exciview_analysis">LiF Workflow Example</a>
+              </div>
+            </div>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <footer class="site-footer" style="border-top:1px solid var(--rule)">
+      <span>ExciView &middot; BSD-3-Clause &middot; Developed by Ruiyi Zhou</span>
+      <span>
+        <a href="https://github.com/ruiyiQM/ExciView">GitHub</a> &middot;
+        <a href="https://github.com/ruiyiQM/ExciView/blob/main/docs/README.md">Manual</a> &middot;
+        <a href="https://github.com/ruiyiQM/ExciView/blob/main/docs/data-contract.md">Data Contract</a> &middot;
+        <a href="https://github.com/HGAQ/LibBSE">HGAQ/LibBSE</a> &middot;
+        <a href="https://ruiyiqm.github.io/software/">ruiyiqm.github.io</a>
+      </span>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var toggle = document.getElementById("theme-toggle");
+      if (toggle) {
+        toggle.addEventListener("click", function () {
+          var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+          root.setAttribute("data-theme", next);
+          try { localStorage.setItem("exciview-theme", next); } catch (e) {}
+        });
+      }
+      var copyBtn = document.getElementById("copy-install");
+      var cmdEl = document.getElementById("install-cmd");
+      if (copyBtn) {
+        if (cmdEl && navigator.clipboard && navigator.clipboard.writeText) {
+          copyBtn.addEventListener("click", function () {
+            navigator.clipboard.writeText(cmdEl.textContent.trim()).then(function () {
+              copyBtn.textContent = "Copied";
+              setTimeout(function () { copyBtn.textContent = "Copy"; }, 1600);
+            }).catch(function () {});
+          });
+        } else {
+          copyBtn.style.display = "none";
+        }
+      }
+      var tabBtns = document.querySelectorAll(".tab-btn");
+      var panels = document.querySelectorAll(".tab-panel");
+      tabBtns.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var target = btn.getAttribute("data-tab");
+          tabBtns.forEach(function (b) {
+            var on = b === btn;
+            b.classList.toggle("active", on);
+            b.setAttribute("aria-selected", on ? "true" : "false");
+          });
+          panels.forEach(function (p) { p.classList.toggle("active", p.getAttribute("data-panel") === target); });
+        });
+      });
+    })();
+  </script>
 </body>
 </html>
 """
@@ -446,10 +1050,17 @@ def generate_site(repo_root: Path, out_dir: Path) -> dict:
     assets_v2.mkdir(parents=True, exist_ok=True)
 
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
-    shutil.copyfile(
-        repo_root / "docs" / "assets" / "exciview-emblem.svg",
-        assets_v2 / "exciview-emblem.svg",
-    )
+    for asset_name in (
+        "exciview-emblem.svg",
+        "wordmark-light.svg",
+        "wordmark-dark.svg",
+        "workflow-light.svg",
+        "workflow-dark.svg",
+    ):
+        shutil.copyfile(
+            repo_root / "docs" / "assets" / asset_name,
+            assets_v2 / asset_name,
+        )
 
     for theme_name in ("dark", "light"):
         render_hero(

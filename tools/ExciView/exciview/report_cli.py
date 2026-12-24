@@ -9,7 +9,9 @@ import numpy as np
 
 from . import __version__
 from ._constants import RYDBERG_TO_EV
-from .analysis.conditional import load_conditional_state, resolve_degenerate_states
+from .analysis.conditional import (
+    is_abacus_lr_source, load_conditional_state, resolve_degenerate_states,
+)
 from .analysis.reciprocal import exciton_statistics
 from .data import ExcitonState
 from .io import parse_bse_transition_dipoles
@@ -20,17 +22,23 @@ from .run import RunMetadata
 
 
 def write_exciton_report(run_directory, state_index, output_prefix, retained_mass, force=False,
-                         *, spin=None, v_start=None, c_start=None):
-    """Write a single-state reciprocal-space bundle from native or LibBSE TDA data."""
+                         *, spin=None, bse_mode=None, v_start=None, c_start=None):
+    """Write a single-state reciprocal-space bundle from native TDA or LibBSE data."""
     source = Path(run_directory).expanduser()
+    if is_abacus_lr_source(source):
+        raise ValueError("ABACUS LR/BSE reports are unsupported. Use native TDA or LibBSE.")
     if source.is_file() or (source / "libbse.in").is_file():
-        state = load_conditional_state(source, state_index, spin=spin, v_start=v_start, c_start=c_start)
+        state = load_conditional_state(
+            source, state_index, producer="libbse", spin=spin, bse_mode=bse_mode,
+            v_start=v_start, c_start=c_start,
+        )
     else:
+        if bse_mode not in (None, "tda"):
+            raise ValueError("Native FHI-aims ELSI requires TDA. Full-BSE reports require LibBSE.")
         run = RunMetadata.from_directory(source, allow_kpoint_reordering=True)
         if any(value is not None for value in (spin, v_start, c_start)):
             raise ValueError("--spin, --v-start and --c-start apply to LibBSE inputs.")
         state = ExcitonState.from_run(run, state_index)
-    state.require_tda()
     prefix = Path(output_prefix).expanduser()
     ensure_outputs_do_not_overlap_inputs(
         [prefix.with_suffix(".json"), prefix.with_suffix(".npz")], state.input_paths,
@@ -40,10 +48,11 @@ def write_exciton_report(run_directory, state_index, output_prefix, retained_mas
     valence = list(range(state.v_start, state.v_start + state.nv))
     conduction = list(range(state.c_start, state.c_start + state.nc))
     statistics = exciton_statistics(state, retained_mass)
+    fields = statistics.get("full_bse_fields")
     arrays = {
         "coefficients_real": state.coefficients.real,
         "coefficients_imag": state.coefficients.imag,
-        "weights": state.weights,
+        "weights": statistics.get("weights", state.weights),
         "kpoint_coordinates": np.asarray([point.fractional_coordinates for point in state.k_points]),
         "kpoint_integration_weights": np.asarray([point.weight for point in state.k_points]),
         "k_weights": statistics["k_weights"],
@@ -53,6 +62,13 @@ def write_exciton_report(run_directory, state_index, output_prefix, retained_mas
         "valence_bands": np.asarray(valence),
         "conduction_bands": np.asarray(conduction),
     }
+    if fields:
+        arrays.update(
+            coefficients_y_real=state.coefficients_y.real,
+            coefficients_y_imag=state.coefficients_y.imag,
+            x_weights=statistics["x_weights"],
+            y_weights=statistics["y_weights"],
+        )
     state_record = {"index": state.id}
     run_record = {
         **run.to_run_summary(),
@@ -122,6 +138,7 @@ def write_exciton_report(run_directory, state_index, output_prefix, retained_mas
             ) if native else "The LibBSE report exports energies and coefficient weights.",
         },
     }
+    document.update(fields or {})
     companions = [index for index in resolve_degenerate_states(state) if index != state.id]
     if companions:
         document.update(
@@ -135,10 +152,12 @@ def write_exciton_report(run_directory, state_index, output_prefix, retained_mas
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run_directory", help="Native FHI-aims directory, LibBSE TDA directory or NPZ")
+    parser.add_argument("run_directory", help="Native FHI-aims directory, LibBSE directory or NPZ")
     parser.add_argument("state_index", type=int)
     parser.add_argument("output_prefix")
     parser.add_argument("--spin", choices=("singlet", "triplet"))
+    parser.add_argument("--bse-mode", choices=("tda", "full"),
+                        help="Defaults to TDA for directories and the stored mode for NPZ")
     parser.add_argument("--v-start", type=int)
     parser.add_argument("--c-start", type=int)
     parser.add_argument(
@@ -155,6 +174,7 @@ def main(argv=None):
             args.retained_mass,
             force=args.force,
             spin=args.spin,
+            bse_mode=args.bse_mode,
             v_start=args.v_start,
             c_start=args.c_start,
         )

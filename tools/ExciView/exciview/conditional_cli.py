@@ -11,7 +11,52 @@ from .analysis.conditional import (
     resolve_degenerate_states,
     validate_conditional_producer,
 )
+from .io.abacus import AbacusCubeProvider
+from .io.abacus_nao import NaoProvider
 from .results import ensure_outputs_do_not_overlap_inputs
+
+
+def add_producer_options(parser):
+    parser.add_argument("--producer", choices=("auto", "fhiaims", "libbse", "abacus-lr"), default="auto")
+    parser.add_argument("--lr-layout", help="Row-major BLACS layout JSON (nprows, npcols, nb)")
+    parser.add_argument("--lr-step", type=int)
+    parser.add_argument("--ks-dir", help="Bind native ABACUS KS data and convert internal BSE TDA")
+    parser.add_argument("--kmesh", nargs=3, type=int, help="Expected ABACUS LR mesh")
+
+
+def producer_options(args):
+    return dict(producer=args.producer, lr_layout=args.lr_layout, lr_step=args.lr_step,
+                ks_dir=args.ks_dir, kmesh=args.kmesh)
+
+
+def add_orbital_options(run):
+    run.add_argument("--orbital-format", choices=("aims", "abacus", "abacus-nao"), default="aims")
+    run.add_argument("--stru-out")
+    run.add_argument("--binding-manifest")
+    run.add_argument("--stru")
+    run.add_argument("--grid", type=int, nargs=3)
+    run.add_argument("--band-out")
+    run.add_argument("--orb", nargs=2, action="append", metavar=("SPECIES", "FILE"))
+    run.add_argument("--nao-source", choices=("ks", "dat", "txt", "gamma-dat", "gamma-txt"))
+    run.add_argument("--overlaps", help="Ordered k-resolved AO overlaps (.npy)")
+
+
+def nao_provider(args):
+    if args.orbital_format != "abacus-nao":
+        if any((args.stru, args.grid, args.band_out, args.orb, args.nao_source, args.overlaps)):
+            raise ValueError("NAO inputs require --orbital-format abacus-nao.")
+        return None
+    if (not args.stru or not args.grid or args.cube_unit or getattr(args, "geometry", None)
+            or getattr(args, "allow_unverified_gauge", False)):
+        raise ValueError("NAOs require --stru and --grid and exclude cube or gauge overrides.")
+    overrides = dict(args.orb or ())
+    if len(overrides) != len(args.orb or ()):
+        raise ValueError("Duplicate --orb species.")
+    return NaoProvider.from_directory(
+        args.orbitals, stru=args.stru, grid=args.grid, stru_out=args.stru_out, band_out=args.band_out,
+        orbitals=overrides, source=args.nao_source, overlaps=args.overlaps, mesh=args.kmesh,
+        binding_manifest=args.binding_manifest,
+    )
 
 
 def main(argv=None):
@@ -38,8 +83,10 @@ def main(argv=None):
     validate.add_argument("--force", action="store_true")
 
     run = commands.add_parser("run", help="Compute a conditional density for one or more states")
+    add_producer_options(run)
     run.add_argument("--source", required=True, help="Run directory or LibBSE NPZ")
     run.add_argument("--orbitals", required=True)
+    add_orbital_options(run)
     run.add_argument("--geometry", help="Override the geometry.in lookup")
     selection = run.add_mutually_exclusive_group(required=True)
     selection.add_argument("--state", type=int, help="Zero-based exciton index")
@@ -56,7 +103,8 @@ def main(argv=None):
     run.add_argument("--v-start", type=int, help="First retained valence band for a LibBSE run")
     run.add_argument("--c-start", type=int, help="First virtual band for a LibBSE run")
     for command in (run, validate):
-        command.add_argument("--cube-unit", choices=("angstrom^-3/2", "bohr^-3/2"), default="angstrom^-3/2")
+        command.add_argument("--cube-unit", choices=("angstrom^-3/2", "bohr^-3/2"),
+                             default="angstrom^-3/2" if command is validate else None)
         command.add_argument("--no-check-orbital-norm", dest="check_orbital_norm", action="store_false")
     run.add_argument("--output-prefix", default="conditional_density")
     run.add_argument("--write-cube", nargs="?", const=True, default=False, metavar="PATH")
@@ -70,7 +118,20 @@ def main(argv=None):
     run.add_argument("--force", action="store_true")
     args = parser.parse_args(argv)
 
+    orbitals = getattr(args, "orbitals", None)
     try:
+        nao = nao_provider(args) if args.command == "run" else None
+        if nao is not None:
+            orbitals = nao
+        elif args.command == "run" and args.orbital_format == "abacus":
+            if not args.stru_out or args.geometry or args.allow_unverified_gauge:
+                parser.error("ABACUS requires --stru-out and excludes geometry and gauge overrides.")
+            orbitals = AbacusCubeProvider(
+                orbitals, args.stru_out, binding_manifest=args.binding_manifest,
+                cube_unit=args.cube_unit or "bohr^-3/2",
+            )
+        elif args.command == "run" and (args.stru_out or args.binding_manifest):
+            parser.error("--stru-out and --binding-manifest require --orbital-format abacus.")
         if args.command == "prepare":
             path = prepare_conditional_cube_inputs(
                 args.geometry, args.kmesh, args.nv, args.nc, args.v_start, args.c_start,
@@ -95,7 +156,7 @@ def main(argv=None):
         else:
             states = load_conditional_states(
                 args.source, [args.state] if args.states is None else args.states,
-                orbitals=args.orbitals, spin=args.spin,
+                orbitals=args.orbitals, spin=args.spin, **producer_options(args),
                 bse_mode=args.bse_mode, v_start=args.v_start, c_start=args.c_start,
             )
             warning_options = {}
@@ -114,9 +175,9 @@ def main(argv=None):
                     outputs.append(prefix.with_suffix(".cube"))
                 ensure_outputs_do_not_overlap_inputs(outputs, [source])
             result = compute_conditional_density(
-                states, args.orbitals, fix_particle=args.fix, position=args.position,
+                states, orbitals, fix_particle=args.fix, position=args.position,
                 atom_index=args.atom, offset=args.offset, geometry=args.geometry,
-                cube_unit=args.cube_unit, output_prefix=prefix, write_cube=args.write_cube,
+                cube_unit=args.cube_unit or "angstrom^-3/2", output_prefix=prefix, write_cube=args.write_cube,
                 cube_output_unit=args.cube_output_unit, crop_cells=args.crop_cells,
                 crop_npz=args.crop_only,
                 save_wavefunction=args.save_wavefunction, legacy_npz_only=args.legacy_npz_only,

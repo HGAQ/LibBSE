@@ -1,7 +1,6 @@
-"""ExciView: BSE wavefunction analysis tools for FHI-aims."""
+"""ExciView: exciton and NTO analysis for FHI-aims, LibBSE, and ABACUS BSE/LR-TDDFT."""
 
-# Keep the package version in one place for both Python users and packaging tools.
-__version__ = "0.3.1"
+__version__ = "0.5.0"
 
 from .data import ExcitonState, KPoint
 from .run import RunMetadata

@@ -122,6 +122,7 @@ jobs:
           source "$RUNNER_TEMP/exciview-numpy/bin/activate"
           python -m pip install numpy
           python -c 'from importlib.util import find_spec; assert find_spec("scipy") is find_spec("ase") is None'
+          (cd tools/ExciView && python -m unittest discover -s tests -p 'test_*.py' -v)
           python regression_test/general_testcase/test_exciview_converter_shim.py
           bash examples/09_libbse_exciview_analysis/run_examples.sh --numpy-only /tmp/libbse-exciview-numpy
       - name: Test full ExciView installation

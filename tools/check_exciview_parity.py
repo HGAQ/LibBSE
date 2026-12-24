@@ -12,7 +12,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / "tools" / "ExciView"
-MANIFEST = VENDOR / ".exciview-upstream.json"
+MANIFEST = VENDOR.parent / ".exciview-upstream.json"
 EXAMPLE = ROOT / "examples" / "09_libbse_exciview_analysis"
 REPOSITORY = "https://github.com/ruiyiQM/ExciView"
 MAX_FILE_BYTES = 512_000
@@ -45,7 +45,7 @@ def read_tree(root, paths):
         raise ValueError(f"Missing directory: {root}")
     hashes, sizes = {}, {}
     for relative in paths:
-        if relative == Path(MANIFEST.name) or any(map(ignored, relative.parts)):
+        if any(map(ignored, relative.parts)):
             continue
         path = root / relative
         if not path.is_file() or path.is_symlink():
