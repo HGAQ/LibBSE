@@ -74,6 +74,14 @@ public:
     // takes V(q=0) from set_hartree_coulomb_gamma()). The W reader must then
     // return only the owned blocks, and initialize() gets an empty V map.
     bool shares_interactions() const { return use_shared_interaction_; }
+    // For tensor input and readers returning complete maps, supply at least
+    // the indicated atom rows on this node rank. Extra rows are ignored.
+    bool shares_screened_cells() const { return share_screened_; }
+    bool owns_cell_row(int atom) const
+    {
+        return atom % interaction_ownership_.ownership_node_size
+               == interaction_ownership_.ownership_node_rank;
+    }
     // True after initialize() if the kernels are built on the shared-kernel
     // path: every matrix element then gets one Hartree and one screened term.
     bool uses_shared_kernel() const { return use_shared_kernel_; }
@@ -103,9 +111,13 @@ public:
                        bool used_full_v_for_w = false);
     void prepare_3d_lr(const TensorMap<Complex> &bare_coulomb,
                        TensorMap<Complex> &screened_interaction);
+    // An optional collective producer can write disjoint W(R) rows
+    // directly into the node window instead of supplying a tensor map.
+    using ScreenedWriter = std::function<void(ScreenedCellStore &)>;
     void initialize(TensorMap<Complex> &coefficients,
                     TensorMap<Complex> &bare_coulomb,
-                    TensorMap<Complex> &screened_interaction);
+                    TensorMap<Complex> &screened_interaction,
+                    const ScreenedWriter &write_screened = {});
 
     void add_hartree_a(std::vector<Complex> &matrix,
                        const librpa_int::ArrayDesc &descriptor,
@@ -203,6 +215,7 @@ private:
     bool use_real_coefficients_ = false;
     NodeSharedCoefficients *shared_real_coefficients_ = nullptr;
     bool use_shared_interaction_ = false;
+    bool share_screened_ = false;
     InteractionOwnership interaction_ownership_;
     ScreenedCellStore screened_cells_;
     bool screened_auxiliary_compressed_ = false;

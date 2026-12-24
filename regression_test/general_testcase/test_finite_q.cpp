@@ -75,6 +75,8 @@ void check(librpa_int::Dataset &ds, double q, bool interpolate = false,
         throw std::runtime_error("complete mesh did not share transformed coefficients");
     if (lri.shares_interactions() || lri.transforms_real_coefficients())
         throw std::runtime_error("tensor input was replaced by a dataset store");
+    if (lri.uses_shared_kernel() && !lri.shares_screened_cells())
+        throw std::runtime_error("static W(R) was not shared");
     Blocks cs, vs = interaction(2., 0.3), ws = interaction(1., 0.2);
     if (interpolate)
     {
@@ -89,7 +91,19 @@ void check(librpa_int::Dataset &ds, double q, bool interpolate = false,
         for (int j = 0; j < 2; ++j)
             t(0,i,j) = coeff[i][j];
     cs[0][{0,{1,0,0}}] = t;
-    lri.initialize(cs, vs, ws);
+    // A writer may be the only node rank holding a row.
+    if (lri.shares_screened_cells() && !lri.owns_cell_row(0)) ws.clear();
+    if (lri.shares_screened_cells() && interpolate && scope == Scope::all)
+    {
+        ws.clear();
+        lri.initialize(cs, vs, ws, [](libbse::ScreenedCellStore &cells) {
+            const Complex w[] = {1., .4};
+            for (int r = 0; r < 2; ++r)
+                if (r % cells.node_size() == cells.node_rank())
+                    cells.store_rows({r, 0, 0}, 0, 1, w + r);
+        });
+    }
+    else lri.initialize(cs, vs, ws);
 
     auto verify = [&](double q) {
         librpa_int::ArrayDesc desc(ds.blacs_h);

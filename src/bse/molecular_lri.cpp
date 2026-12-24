@@ -277,7 +277,12 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
         use_shared_kernel_ && source == InputSource::dataset
         && !(options_.screens_with_chi0() && options_.chi0_headwing);
     use_shared_interaction_ = use_shared_kernel_ && share_interactions;
-    if (use_shared_interaction_)
+    // The file reader's Gamma-only shortcut is independent of the W(R)
+    // layout. A static screened interaction can be reused for all Q.
+    share_screened_ = use_shared_kernel_ && options_.requires_screened()
+        && !options_.bse_2d_lr_correction && !options_.bse_3d_lr_correction
+        && !(options_.bse_plasma_energy_ev > 0);
+    if (share_screened_)
         interaction_ownership_ = build_interaction_ownership(
             dataset_.comm_h.comm, static_cast<int>(dataset_.atoms.size()),
             dataset_.pbc.Rlist.size());
@@ -290,6 +295,8 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
                   << std::endl;
         if (use_shared_interaction_)
             std::cout << "RI interaction storage: node-shared W(R), V(q=0) only" << std::endl;
+        else if (share_screened_)
+            std::cout << "RI interaction storage: node-shared W(R)" << std::endl;
     }
 }
 
@@ -415,8 +422,11 @@ void MolecularLri::apply_w_boundary_correction(
 
 void MolecularLri::initialize(TensorMap<Complex> &Cs_in,
                               TensorMap<Complex> &Vs_in,
-                              TensorMap<Complex> &Ws_in)
+                              TensorMap<Complex> &Ws_in,
+                              const ScreenedWriter &write_screened)
 {
+    if (write_screened && !share_screened_)
+        throw std::invalid_argument("direct W(R) writer needs the shared screened store");
     std::set<int> all_atoms;
     for (int iat = 0; iat != static_cast<int>(dataset_.atoms.size()); ++iat)
         all_atoms.insert(iat);
@@ -445,7 +455,14 @@ void MolecularLri::initialize(TensorMap<Complex> &Cs_in,
         lr_.set_Vs(Vs_in, PARAM.constants.coulomb_threshold, set_i, set_j);
     libbse::MemoryTracker::instance().checkpoint();
     Vs_in.clear();
-    if (use_shared_interaction_)
+    if (write_screened)
+    {
+        screened_cells_.allocate(dataset_.comm_h.comm, screened_period_,
+                                 dataset_.basis_aux.get_atom_nbs());
+        write_screened(screened_cells_);
+        screened_cells_.wait_for_node();
+    }
+    else if (share_screened_)
         fill_screened_cells(Ws_in);
     else if (options_.requires_screened())
         lr_.set_Ws(Ws_in, PARAM.constants.coulomb_threshold, set_i, set_j);
@@ -454,7 +471,7 @@ void MolecularLri::initialize(TensorMap<Complex> &Cs_in,
     // share their payload here; the original input map can still be cleared.
     // (The node-shared store averages the boundary phases itself.)
     if(options_.bse_w_boundary_average && options_.requires_screened()
-       && !use_shared_interaction_) {
+       && !share_screened_) {
         w_boundary_tensors_.clear();
         for(const auto &[w_iatom,w_atom_pairs]:lr_.lrik.data_pool.at("Ws_").Ds_ab)
             for(const auto &[w_pair_key,w_pair_tensor]:w_atom_pairs) {
@@ -714,10 +731,7 @@ void MolecularLri::fill_kernel_coefficients_from_real(int kernel_fill_first,
 
 void MolecularLri::fill_screened_cells(TensorMap<Complex> &screened_owned_blocks)
 {
-    // W(R) lives on the SCF BvK cell here; LibRI uses the same period for
-    // its cell % period wrap.
-    if (screened_period_ != dataset_.pbc.period_array)
-        throw std::runtime_error("the node-shared W(R) store needs W on the SCF BvK cell");
+    // W(R) has its own period, possibly coarser than the orbital grid.
     screened_cells_.allocate(dataset_.comm_h.comm, screened_period_,
                              dataset_.basis_aux.get_atom_nbs());
     screened_cells_.zero_local_share();
@@ -729,6 +743,9 @@ void MolecularLri::fill_screened_cells(TensorMap<Complex> &screened_owned_blocks
     std::vector<const RI::Tensor<Complex> *> screened_owned_tensors;
     for (const auto &[screened_iat, screened_atom_blocks] : screened_owned_blocks)
     {
+        // The file reader already assigned a unique writer per (I,J,R).
+        // With replicated maps, select a single writer per row instead.
+        if (!use_shared_interaction_ && !owns_cell_row(screened_iat)) continue;
         for (const auto &[screened_key, screened_tensor] : screened_atom_blocks)
         {
             screened_owned_row_atoms.push_back(screened_iat);
@@ -762,7 +779,14 @@ void MolecularLri::fill_screened_cells(TensorMap<Complex> &screened_owned_blocks
             }
         }
     }
-    if (screened_copy_error) throw std::runtime_error(screened_copy_error_message);
+    MPI_Allreduce(MPI_IN_PLACE, &screened_copy_error, 1, MPI_INT, MPI_MAX, dataset_.comm_h.comm);
+    if (screened_copy_error)
+    {
+        screened_cells_.release();
+        throw std::runtime_error(screened_copy_error_message.empty()
+                                     ? "invalid shared W(R) block on another rank"
+                                     : screened_copy_error_message);
+    }
     screened_owned_blocks.clear();
     screened_cells_.wait_for_node();
 }
@@ -2266,7 +2290,7 @@ void MolecularLri::add_shared_screened(std::vector<Complex> &matrix,
     const std::size_t screened_axis_sum_byte_limit =
         static_cast<std::size_t>(1024) * 1024 * 1024;
     const bool screened_use_axis_sums =
-        use_shared_interaction_
+        share_screened_
         && screened_cells_.axis_sum_bytes() <= screened_axis_sum_byte_limit;
     int screened_cached_axis_sum_index = -1;
     unsigned long long screened_axis_sum_builds = 0;
@@ -2345,39 +2369,36 @@ void MolecularLri::add_shared_screened(std::vector<Complex> &matrix,
                 {
                     const double screened_interaction_start = MPI_Wtime();
                     // W_PQ(q) = sum_R exp(i 2 pi q.R) W_PQ(R) (+ boundary correction)
-                    if (use_shared_interaction_ && !screened_use_axis_sums)
+                    const KPoint transfer = screened_transfer(
+                        kernel_q_point(screened_q_index, fine_qmesh_), is_a, momentum_, fine_qmesh_);
+                    if (share_screened_ && !screened_use_axis_sums)
                     {
                         // W(q) = sum_R f1 f2 f3 W(R), one pass over the cells
-                        const KPoint screened_q_point =
-                            kernel_q_point(screened_q_index, fine_qmesh_);
                         screened_cells_.build_interaction_q_direct(
-                            screened_q_point[0], screened_q_point[1], screened_q_point[2],
+                            transfer[0], transfer[1], transfer[2],
                             options_.bse_w_boundary_average, screened_interaction_q);
                     }
-                    else if (use_shared_interaction_)
+                    else if (share_screened_)
                     {
-                        const KPoint screened_q_point =
-                            kernel_q_point(screened_q_index, fine_qmesh_);
-                        // q index = (qx * ny + qy) * nz + qz: (q1, q2) is index / nz.
+                        // A fixed Q shifts all groups equally. Equal unshifted
+                        // (qx,qy) keys therefore still share the same partial sum.
                         const int screened_axis_sum_index = screened_q_index / fine_qmesh_[2];
                         if (screened_axis_sum_index != screened_cached_axis_sum_index)
                         {
                             // S(q1, q2; R3) = sum_{R1 R2} f1 f2 W(R)
                             screened_cells_.build_axis_sums(
-                                screened_q_point[0], screened_q_point[1],
+                                transfer[0], transfer[1],
                                 options_.bse_w_boundary_average, screened_axis_sums);
                             screened_cached_axis_sum_index = screened_axis_sum_index;
                             ++screened_axis_sum_builds;
                         }
                         // W(q) = sum_{R3} f3 S(q1, q2; R3)
                         screened_cells_.build_interaction_q(
-                            screened_q_point[2], options_.bse_w_boundary_average,
+                            transfer[2], options_.bse_w_boundary_average,
                             screened_axis_sums, screened_interaction_q);
                     }
                     else
                     {
-                        const auto transfer = screened_transfer(
-                            kernel_q_point(screened_q_index, fine_qmesh_), is_a, momentum_, fine_qmesh_);
                         build_dense_interaction_q(lr_.lrik, "Ws_", transfer, correct_w_,
                                                   screened_layout, screened_layout, screened_interaction_q);
                     }
@@ -2543,12 +2564,12 @@ void MolecularLri::add_shared_screened(std::vector<Complex> &matrix,
     {
         std::cout << "RI shared screened: " << screened_total_interaction_builds
                   << " W(q) builds over all ranks" << std::endl;
-        if (use_shared_interaction_ && screened_use_axis_sums)
+        if (share_screened_ && screened_use_axis_sums)
             std::cout << "RI shared screened: " << screened_total_axis_sum_builds
                       << " partial W(q) sums over all ranks, "
                       << screened_cells_.axis_sum_bytes() / (1024.0 * 1024.0)
                       << " MiB per rank" << std::endl;
-        if (use_shared_interaction_ && !screened_use_axis_sums)
+        if (share_screened_ && !screened_use_axis_sums)
             std::cout << "RI shared screened: W(q) summed over all cells in one pass "
                       << "(partial sums would need "
                       << screened_cells_.axis_sum_bytes() / (1024.0 * 1024.0)
@@ -2681,7 +2702,7 @@ void MolecularLri::replace_screened(TensorMap<Complex> &screened)
     if (options_.bse_2d_lr_correction || options_.bse_3d_lr_correction)
         throw std::runtime_error(
             "dynamical replace_screened cannot be combined with long-range W subtraction/addition");
-    if (use_shared_interaction_)
+    if (share_screened_)
         throw std::runtime_error("replace_screened needs the rank-local W(R) map");
     lr_.free_Ws();
     const std::set<int> rows(lr_.list_I.begin(), lr_.list_I.end());
@@ -2705,9 +2726,9 @@ void MolecularLri::release_interactions()
     // are no longer needed and must not stay allocated during the eigensolver.
     if (use_shared_kernel_ && !(options_.bse_plasma_energy_ev > 0))
         kernel_coefficients_.release();
+    if (share_screened_) screened_cells_.release();
     if (use_shared_interaction_)
     {
-        screened_cells_.release();
         std::vector<Complex>().swap(hartree_coulomb_gamma_);
     }
 }

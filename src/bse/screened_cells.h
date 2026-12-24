@@ -49,6 +49,11 @@ public:
     // periodic image of its centred cell. Each block is written by one rank.
     void store_pair_block(int screened_iat, int screened_jat, const Cell &screened_cell,
                           const RI::Tensor<Complex> &screened_pair_block);
+    // Disjoint contiguous auxiliary rows, in row-major layout. Intended
+    // for producers whose distribution is independent of the atom sizes.
+    void store_rows(const Cell &cell, std::size_t first, std::size_t count, const Complex *values);
+    int node_rank() const { return screened_cell_values_.node_rank(); }
+    int node_size() const { return screened_cell_values_.node_size(); }
     // Wait until every rank of the node has finished its writes.
     void wait_for_node() const;
 
@@ -82,6 +87,7 @@ public:
                                     std::vector<Complex> &screened_interaction_q) const;
 
 private:
+    Complex *cell_data(const Cell &cell);
     NodeSharedComplexArray screened_cell_values_;
     std::array<int, 3> screened_period_{0, 0, 0};
     std::vector<std::size_t> screened_atom_auxiliary_counts_;

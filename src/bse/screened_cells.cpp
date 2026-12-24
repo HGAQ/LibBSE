@@ -159,20 +159,11 @@ void ScreenedCellStore::store_pair_block(int screened_iat, int screened_jat,
             + std::to_string(screened_jat)
             + " does not match the auxiliary sizes of its atoms");
 
-    // cell index = (c1 * n2 + c2) * n3 + c3 of the centred image of R
-    const std::size_t screened_cell_index =
-        (centred_cell_index(screened_cell[0], screened_period_[0])
-             * static_cast<std::size_t>(screened_period_[1])
-         + centred_cell_index(screened_cell[1], screened_period_[1]))
-            * static_cast<std::size_t>(screened_period_[2])
-        + centred_cell_index(screened_cell[2], screened_period_[2]);
     const std::size_t screened_row_offset =
         screened_atom_auxiliary_offsets_[static_cast<std::size_t>(screened_iat)];
     const std::size_t screened_column_offset =
         screened_atom_auxiliary_offsets_[static_cast<std::size_t>(screened_jat)];
-    Complex *screened_cell_matrix =
-        screened_cell_values_.data()
-        + screened_cell_index * screened_auxiliary_total_ * screened_auxiliary_total_;
+    Complex *screened_cell_matrix = cell_data(screened_cell);
     const Complex *screened_block_values = screened_pair_block.ptr();
     for (std::size_t screened_row = 0; screened_row < screened_block_rows; ++screened_row)
         std::copy(screened_block_values + screened_row * screened_block_columns,
@@ -180,6 +171,29 @@ void ScreenedCellStore::store_pair_block(int screened_iat, int screened_jat,
                   screened_cell_matrix
                       + (screened_row_offset + screened_row) * screened_auxiliary_total_
                       + screened_column_offset);
+}
+
+Complex *ScreenedCellStore::cell_data(const Cell &screened_cell)
+{
+    // cell index = (c1 * n2 + c2) * n3 + c3 of the centred image of R
+    const std::size_t screened_cell_index =
+        (centred_cell_index(screened_cell[0], screened_period_[0])
+             * static_cast<std::size_t>(screened_period_[1])
+         + centred_cell_index(screened_cell[1], screened_period_[1]))
+            * static_cast<std::size_t>(screened_period_[2])
+        + centred_cell_index(screened_cell[2], screened_period_[2]);
+    return screened_cell_values_.data()
+        + screened_cell_index * screened_cell_stride_;
+}
+
+void ScreenedCellStore::store_rows(const Cell &cell, std::size_t first, std::size_t count,
+                                   const Complex *values)
+{
+    if (first > screened_auxiliary_total_ || count > screened_auxiliary_total_ - first)
+        throw std::out_of_range("auxiliary rows outside shared interaction store");
+    if (count)
+        std::copy_n(values, count * screened_auxiliary_total_,
+                    cell_data(cell) + first * screened_auxiliary_total_);
 }
 
 void ScreenedCellStore::wait_for_node() const
