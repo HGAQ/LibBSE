@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
-"""Convert FHI-aims SCF-grid mommat.h5 to LibRPA velocity_matrix binary v1."""
+"""Convert FHI-aims SCF-grid momentum matrices to LibRPA velocity_matrix binary v1.
+
+Momentum sources, in the order they are tried:
+  mommat.h5              compute_momentummatrix (needs h5py)
+  mommat_nao_kpt_*.dat   output librpa ... mommat:nao (with KS_eigenvector_*.dat)
+  mommat_ks_kpt_*.dat    output librpa ... mommat
+"""
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 from itertools import islice
 from math import prod
 import os
@@ -14,12 +21,17 @@ import sys
 import tempfile
 
 try:
-    import h5py
     import numpy as np
 except ImportError as error:  # pragma: no cover - depends on the installation
     raise SystemExit(
-        "aims_mommat_to_velocity.py requires the h5py and numpy packages"
+        "aims_mommat_to_velocity.py requires the numpy package"
     ) from error
+
+try:
+    import h5py
+except ImportError:  # pragma: no cover - depends on the installation
+    # Only the mommat.h5 source needs h5py.
+    h5py = None
 
 
 VELOCITY_V1_MARKER = -12345680
@@ -29,6 +41,12 @@ BOHR_TO_ANGSTROM = 0.529177210544
 ATOMIC_TO_EV_ANGSTROM = HARTREE_TO_EV * BOHR_TO_ANGSTROM
 OCCUPATION_TOLERANCE = 0.1  # Match LibBSE's mean-field band selection.
 K_POINT_TOLERANCE = 1.0e-5
+# Files of each momentum source, relative to the FHI-aims export directory.
+MOMENTUM_SOURCE_FILES = {
+    "hdf5": "mommat.h5",
+    "nao": "mommat_nao_kpt_*.dat",
+    "ks": "mommat_ks_kpt_*.dat",
+}
 
 
 def _exact_integer(value: float, description: str) -> int:
@@ -282,13 +300,14 @@ GAUGE_UNITARITY_TOLERANCE = 1.0e-8
 GAUGE_WINDOW_LEAK_TOLERANCE = 1.0e-6
 
 
-def _read_scf_eigenvectors(input_dir: Path, nk: int, nbands: int, nao: int) -> np.ndarray:
+def _read_scf_eigenvectors(input_dir: Path, nk: int, nbands: int, nao: int,
+                           consumer: str = "--band-gauge-dir") -> np.ndarray:
     """Read KS_eigenvector_*.dat (binary v1) of the SCF run: C[k, band, ao]."""
     scf_eigenvectors = np.zeros((nk, nbands, nao), dtype=complex)
     scf_k_found = np.zeros(nk, dtype=bool)
     scf_eigenvector_files = sorted(input_dir.glob("KS_eigenvector_*.dat"))
     if not scf_eigenvector_files:
-        raise ValueError(f"--band-gauge-dir needs KS_eigenvector_*.dat in {input_dir}")
+        raise ValueError(f"{consumer} needs KS_eigenvector_*.dat in {input_dir}")
     for scf_eigenvector_file in scf_eigenvector_files:
         file_bytes = scf_eigenvector_file.read_bytes()
         if len(file_bytes) < 24:
@@ -345,11 +364,111 @@ def _band_gauge_rotation(scf_eigenvectors_k: np.ndarray, band_eigenvectors_k: np
     return window_rotation
 
 
+def _select_momentum_source(input_dir: Path, momentum_source: str) -> str:
+    """Return "hdf5", "nao" or "ks": the requested source, or the first one present."""
+    if momentum_source != "auto":
+        return momentum_source
+    if (input_dir / MOMENTUM_SOURCE_FILES["hdf5"]).is_file():
+        return "hdf5"
+    for librpa_source in ("nao", "ks"):
+        librpa_momentum_files = sorted(input_dir.glob(MOMENTUM_SOURCE_FILES[librpa_source]))
+        if librpa_momentum_files:
+            return librpa_source
+    raise ValueError(f"no momentum matrix in {input_dir}: need mommat.h5 (compute_momentummatrix), "
+                     "mommat_nao_kpt_*.dat (output librpa ... mommat:nao) or "
+                     "mommat_ks_kpt_*.dat (output librpa ... mommat)")
+
+
+def _read_hdf5_upper_gradients(momenta: h5py.Dataset, k_cell: np.ndarray, ik: int) -> np.ndarray:
+    """<n|grad|m> for n <= m from mommat.h5: upper_gradients[direction, pair]."""
+    kz, ky, kx = k_cell
+    raw_k = np.asarray(momenta[kz, ky, kx, :, :], dtype=np.float64)
+    if not np.isfinite(raw_k).all():
+        raise ValueError(f"non-finite Momentummatrix data at k-point {ik + 1}")
+    upper_gradients = np.empty((3, raw_k.shape[0]), dtype=complex)
+    for alpha in range(3):
+        # Columns (2 alpha, 2 alpha + 1) hold the real and imaginary part for direction alpha.
+        upper_gradients[alpha] = raw_k[:, 2 * alpha] + 1j * raw_k[:, 2 * alpha + 1]
+    return upper_gradients
+
+
+def _read_nao_upper_gradients(
+    input_dir: Path, ik: int, nao: int, scf_eigenvectors_k: np.ndarray,
+    rows: np.ndarray, columns: np.ndarray
+) -> np.ndarray:
+    """<n|grad|m> for n <= m from mommat_nao_kpt_<ik+1>.dat: upper_gradients[direction, pair].
+
+    The file ('output librpa ... mommat:nao') holds the Bloch-NAO matrix M[a, b] = <a|grad|b>
+    of one k point: four 4-byte integers (i_k_point, n_basis, n_basis^2, 3), then for
+    x, y, z the complex n_basis x n_basis matrix in Fortran (column-major) order.
+    """
+    nao_momentum_file = input_dir / f"mommat_nao_kpt_{ik + 1:06d}.dat"
+    nao_momentum_bytes = nao_momentum_file.read_bytes()
+    if len(nao_momentum_bytes) != 16 + 3 * nao * nao * 16:
+        raise ValueError(f"{nao_momentum_file} does not hold 3 x {nao} x {nao} complex values")
+    nao_momentum_header = struct.unpack_from("<4i", nao_momentum_bytes, 0)
+    if nao_momentum_header != (ik + 1, nao, nao * nao, 3):
+        raise ValueError(f"unsupported header in {nao_momentum_file}: {nao_momentum_header}")
+    nao_momentum_columns = np.frombuffer(nao_momentum_bytes, dtype="<c16", offset=16)
+    if not np.isfinite(nao_momentum_columns).all():
+        raise ValueError(f"non-finite momentum data at k-point {ik + 1}")
+    nao_momentum_columns = nao_momentum_columns.reshape(3, nao, nao)
+
+    upper_gradients = np.empty((3, rows.size), dtype=complex)
+    for alpha in range(3):
+        # Column-major storage: M[a, b] = nao_momentum_columns[alpha, b, a].
+        nao_momentum = nao_momentum_columns[alpha].T
+        # <n|grad|m> = sum_ab conj(C[n, a]) M[a, b] C[m, b], the sum FHI-aims does for mommat.h5.
+        ks_gradient = scf_eigenvectors_k.conj() @ nao_momentum @ scf_eigenvectors_k.T
+        upper_gradients[alpha] = ks_gradient[rows, columns]
+    return upper_gradients
+
+
+def _read_ks_momentum_window(input_dir: Path, nbands: int) -> tuple[int, int]:
+    """State range (1-based, inclusive) in the header of mommat_ks_kpt_000001.dat."""
+    ks_momentum_file = input_dir / "mommat_ks_kpt_000001.dat"
+    with ks_momentum_file.open("rb") as stream:
+        ks_momentum_header_bytes = stream.read(24)
+    if len(ks_momentum_header_bytes) != 24:
+        raise ValueError(f"truncated momentum file: {ks_momentum_file}")
+    _k_label, state_min, state_max, _npairs, _nspin, _ndirections = struct.unpack(
+        "<6i", ks_momentum_header_bytes)
+    if not 1 <= state_min <= state_max <= nbands:
+        raise ValueError(f"{ks_momentum_file} band window is outside band_out")
+    return state_min, state_max
+
+
+def _read_ks_upper_gradients(input_dir: Path, ik: int, state_min: int, state_max: int) -> np.ndarray:
+    """<i|grad|j> for i <= j from mommat_ks_kpt_<ik+1>.dat: upper_gradients[direction, pair].
+
+    The file ('output librpa ... mommat') holds six 4-byte integers (i_k_point, n_state_min,
+    n_state_max, n_pairs, n_spin, 3), then complex values [n_pairs, n_spin, 3] in Fortran
+    order. Pair (i, j), i <= j (i outer, j inner), stores the lower-triangle element
+    <j|grad|i>.
+    """
+    ks_momentum_file = input_dir / f"mommat_ks_kpt_{ik + 1:06d}.dat"
+    ks_momentum_bytes = ks_momentum_file.read_bytes()
+    nwindow = state_max - state_min + 1
+    npairs = nwindow * (nwindow + 1) // 2
+    if len(ks_momentum_bytes) != 24 + 3 * npairs * 16:
+        raise ValueError(f"{ks_momentum_file} does not hold 3 x {npairs} complex values")
+    ks_momentum_header = struct.unpack_from("<6i", ks_momentum_bytes, 0)
+    if ks_momentum_header != (ik + 1, state_min, state_max, npairs, 1, 3):
+        raise ValueError(f"unsupported header in {ks_momentum_file}: {ks_momentum_header}")
+    # Fortran order with n_spin = 1: the pair index runs fastest, the direction slowest.
+    lower_gradients = np.frombuffer(ks_momentum_bytes, dtype="<c16", offset=24).reshape(3, npairs)
+    if not np.isfinite(lower_gradients).all():
+        raise ValueError(f"non-finite momentum data at k-point {ik + 1}")
+    # grad is anti-Hermitian: <i|grad|j> = -conj(<j|grad|i>).
+    return -np.conjugate(lower_gradients)
+
+
 def convert(
     input_dir: Path, output_file: Path, *, band_window: tuple[int, int] | None = None,
     libbse_in: Path | None = None, allow_partial_window: bool = False,
-    band_gauge_dir: Path | None = None
-) -> None:
+    band_gauge_dir: Path | None = None, momentum_source: str = "auto"
+) -> str:
+    """Write output_file; return the momentum source that was read ("hdf5", "nao" or "ks")."""
     input_dir = input_dir.resolve()
     output_file = output_file.absolute()
     if output_file.is_symlink():
@@ -359,6 +478,9 @@ def convert(
     bz_file = input_dir / "bz_sampling_out"
     inputs = [hdf5_file, bz_file, input_dir / "band_out", input_dir / "libbse.in",
               input_dir.parent / "libbse.in"]
+    inputs.extend(sorted(input_dir.glob(MOMENTUM_SOURCE_FILES["nao"])))
+    inputs.extend(sorted(input_dir.glob(MOMENTUM_SOURCE_FILES["ks"])))
+    inputs.extend(sorted(input_dir.glob("KS_eigenvector_*.dat")))
     if libbse_in is not None:
         inputs.append(libbse_in)
     output_path = output_file.resolve()
@@ -370,21 +492,36 @@ def convert(
 
     dimensions = _read_band_dimensions(input_dir)
     nk, nspin, nbands, nao = dimensions
+    momentum_source = _select_momentum_source(input_dir, momentum_source)
+    if momentum_source == "hdf5" and h5py is None:
+        raise ValueError("reading mommat.h5 requires the h5py package")
 
     header_bytes = 7 * 4
     table_bytes = nk * (4 + 8)
     block_bytes = nspin * 3 * nbands * nbands * 16
     temporary_name: str | None = None
     try:
-        with h5py.File(hdf5_file, "r") as handle:
-            state_min, state_max = _read_energy_window(handle, nbands)
+        if momentum_source == "hdf5":
+            momentum_handle_context = h5py.File(hdf5_file, "r")
+        else:
+            # The LibRPA momentum files are read one k point at a time: nothing stays open.
+            momentum_handle_context = contextlib.nullcontext()
+        with momentum_handle_context as handle:
+            if momentum_source == "hdf5":
+                state_min, state_max = _read_energy_window(handle, nbands)
+            elif momentum_source == "ks":
+                state_min, state_max = _read_ks_momentum_window(input_dir, nbands)
+            else:
+                # C^dagger M C is evaluated for every band in band_out.
+                state_min, state_max = 1, nbands
             _check_window(input_dir, output_file, dimensions, state_min, state_max, band_window,
                           libbse_in, allow_partial_window)
             nwindow = state_max - state_min + 1
-            k_cell_map = _read_k_cell_map(handle, bz_file, nk, nwindow * (nwindow + 1) // 2)
-            momenta = handle["Momentummatrix"]
+            if momentum_source == "hdf5":
+                k_cell_map = _read_k_cell_map(handle, bz_file, nk, nwindow * (nwindow + 1) // 2)
+                momenta = handle["Momentummatrix"]
 
-            # FHI-aims packs the band pairs in row-major upper-triangle order.
+            # All three sources pack the band pairs in row-major upper-triangle order.
             rows, columns = np.triu_indices(nwindow)
             diagonal = rows == columns
             rows += state_min - 1
@@ -395,6 +532,9 @@ def convert(
                 if nbands != nao:
                     raise ValueError("--band-gauge-dir needs all KS states (n_states = n_basis)")
                 scf_eigenvectors = _read_scf_eigenvectors(input_dir, nk, nbands, nao)
+            elif momentum_source == "nao":
+                scf_eigenvectors = _read_scf_eigenvectors(
+                    input_dir, nk, nbands, nao, "the mommat_nao_kpt_*.dat momentum source")
 
             output_file.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(
@@ -410,16 +550,20 @@ def convert(
                 for ik in range(nk):
                     output.write(struct.pack("<iq", ik + 1, payload_start + ik * block_bytes))
                 for ik in range(nk):
-                    kz, ky, kx = k_cell_map[ik]
-                    raw_k = np.asarray(momenta[kz, ky, kx, :, :], dtype=np.float64)
-                    if not np.isfinite(raw_k).all():
-                        raise ValueError(f"non-finite Momentummatrix data at k-point {ik + 1}")
+                    if momentum_source == "hdf5":
+                        upper_gradients = _read_hdf5_upper_gradients(momenta, k_cell_map[ik], ik)
+                    elif momentum_source == "nao":
+                        upper_gradients = _read_nao_upper_gradients(
+                            input_dir, ik, nao, scf_eigenvectors[ik], rows, columns)
+                    else:
+                        upper_gradients = _read_ks_upper_gradients(
+                            input_dir, ik, state_min, state_max)
                     for alpha in range(3):
-                        gradient = raw_k[:, 2 * alpha] + 1j * raw_k[:, 2 * alpha + 1]
-                        values = -1j * gradient
-                        block[0, alpha, columns, rows] = values
-                        block[0, alpha, rows, columns] = np.conjugate(values)
-                        block[0, alpha, bands, bands] = values[diagonal].real
+                        # v = -i grad; block[x, y] = <y|v|x> with y = rows <= x = columns.
+                        upper_velocities = -1j * upper_gradients[alpha]
+                        block[0, alpha, columns, rows] = upper_velocities
+                        block[0, alpha, rows, columns] = np.conjugate(upper_velocities)
+                        block[0, alpha, bands, bands] = upper_velocities[diagonal].real
                     if band_gauge_dir is not None:
                         gauge_rotation = _band_gauge_rotation(
                             scf_eigenvectors[ik],
@@ -434,13 +578,14 @@ def convert(
                     # Every sampled element was replaced. The other bands stay zero.
                     block *= ATOMIC_TO_EV_ANGSTROM
                     output.write(memoryview(block).cast("B"))
-                    del raw_k
+                    del upper_gradients
                 output.flush()
                 os.fsync(output.fileno())
         os.replace(temporary_name, output_file)
     finally:
         if temporary_name is not None:
             Path(temporary_name).unlink(missing_ok=True)
+    return momentum_source
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -456,19 +601,24 @@ def main(argv: list[str] | None = None) -> int:
                         help="check SCF velocity requirements from a matching LibBSE input")
     parser.add_argument("--allow-partial-window", action="store_true",
                         help="allow zero-filled unsampled bands without a proven active window")
+    parser.add_argument("--momentum-source", choices=("auto", "hdf5", "nao", "ks"), default="auto",
+                        help="hdf5: mommat.h5; nao: mommat_nao_kpt_*.dat with KS_eigenvector_*.dat "
+                             "(same numbers as mommat.h5); ks: mommat_ks_kpt_*.dat; "
+                             "auto (default): the first of these that is present")
     parser.add_argument("--band-gauge-dir", type=Path, metavar="DIR",
                         help="for velocity_kgrid fine from a separate SCF: rotate into the gauge of "
                              "DIR/band_KS_eigenvector_k_*.txt (needs INPUT_DIR/KS_eigenvector_*.dat)")
     arguments = parser.parse_args(argv)
     output = arguments.output_file or arguments.input_dir / "velocity_matrix"
     try:
-        convert(arguments.input_dir, output, band_window=arguments.band_window,
-                libbse_in=arguments.libbse_in, allow_partial_window=arguments.allow_partial_window,
-                band_gauge_dir=arguments.band_gauge_dir)
+        momentum_source = convert(
+            arguments.input_dir, output, band_window=arguments.band_window,
+            libbse_in=arguments.libbse_in, allow_partial_window=arguments.allow_partial_window,
+            band_gauge_dir=arguments.band_gauge_dir, momentum_source=arguments.momentum_source)
     except (OSError, KeyError, ValueError) as error:
         print(f"aims_mommat_to_velocity.py: {error}", file=sys.stderr)
         return 1
-    print(f"Converted {arguments.input_dir / 'mommat.h5'} -> {output}")
+    print(f"Converted {arguments.input_dir / MOMENTUM_SOURCE_FILES[momentum_source]} -> {output}")
     return 0
 
 

@@ -412,6 +412,128 @@ class MomentumConversionTests(unittest.TestCase):
         self.assertEqual(self.output.read_bytes(), b"existing velocity data")
         self.assertEqual(list(self.export.glob("velocity_matrix.*.tmp")), [])
 
+    def write_ks_momentum(self, window=(1, NBANDS)):
+        """mommat_ks_kpt_*.dat ('output librpa ... mommat') with the numbers of write_momentum()."""
+        nwindow = window[1] - window[0] + 1
+        npairs = nwindow * (nwindow + 1) // 2
+        for ik in range(NK):
+            # Fortran order [n_pairs, n_spin = 1, 3]: the pair index runs fastest.
+            lower_gradients = np.zeros((3, npairs), dtype="<c16")
+            for alpha in range(3):
+                for pair in range(npairs):
+                    base = 1000 * ik + 100 * alpha + pair + 1
+                    upper_gradient = complex(base, -base / 10)
+                    # The file stores <j|grad|i> = -conj(<i|grad|j>) for i <= j.
+                    lower_gradients[alpha, pair] = -upper_gradient.conjugate()
+            ks_momentum_header = struct.pack("<6i", ik + 1, window[0], window[1], npairs, 1, 3)
+            (self.export / f"mommat_ks_kpt_{ik + 1:06d}.dat").write_bytes(
+                ks_momentum_header + lower_gradients.tobytes())
+
+    def write_nao_momentum(self):
+        """mommat_nao_kpt_*.dat ('output librpa ... mommat:nao') and KS_eigenvector_0.dat.
+
+        Returns the velocity blocks [k, direction, x, y] in atomic units expected from them.
+        """
+        random_generator = np.random.default_rng(11)
+        expected_blocks = np.zeros((NK, 3, NBANDS, NBANDS), dtype=complex)
+        scf_eigenvector_bytes = bytearray(struct.pack("<6i", -12345679, 28, NK, 1, NBANDS, NBANDS))
+        payload_start = 24 + NK * 12
+        for ik in range(NK):
+            scf_eigenvector_bytes.extend(struct.pack("<iq", ik + 1, payload_start + ik * NBANDS * NBANDS * 16))
+        for ik in range(NK):
+            # M is deliberately not anti-Hermitian: only <n|grad|m> with n <= m may be used.
+            nao_momenta = (random_generator.normal(size=(3, NBANDS, NBANDS))
+                           + 1j * random_generator.normal(size=(3, NBANDS, NBANDS)))
+            scf_eigenvectors = (random_generator.normal(size=(NBANDS, NBANDS))
+                                + 1j * random_generator.normal(size=(NBANDS, NBANDS)))
+            scf_eigenvector_bytes.extend(scf_eigenvectors.astype("<c16").tobytes())
+            nao_momentum_bytes = bytearray(struct.pack("<4i", ik + 1, NBANDS, NBANDS * NBANDS, 3))
+            for alpha in range(3):
+                # FHI-aims writes each direction in Fortran (column-major) order.
+                nao_momentum_bytes.extend(nao_momenta[alpha].astype("<c16").tobytes(order="F"))
+                for row in range(NBANDS):
+                    for column in range(row, NBANDS):
+                        # <row|grad|column> = sum_ab conj(C[row, a]) M[a, b] C[column, b]
+                        upper_gradient = np.vdot(scf_eigenvectors[row],
+                                                 nao_momenta[alpha] @ scf_eigenvectors[column])
+                        upper_velocity = -1j * upper_gradient
+                        expected_blocks[ik, alpha, column, row] = upper_velocity
+                        expected_blocks[ik, alpha, row, column] = upper_velocity.conjugate()
+                    expected_blocks[ik, alpha, row, row] = expected_blocks[ik, alpha, row, row].real
+            (self.export / f"mommat_nao_kpt_{ik + 1:06d}.dat").write_bytes(nao_momentum_bytes)
+        (self.export / "KS_eigenvector_0.dat").write_bytes(scf_eigenvector_bytes)
+        return expected_blocks
+
+    def test_librpa_ks_momentum_source(self):
+        self.write_ks_momentum()
+        self.assertEqual(self.cli(), "")
+        self.check_binary((1, NBANDS))
+        # A partial state range follows the same rules as a partial mommat.h5 window.
+        self.write_ks_momentum(window=(2, 3))
+        self.cli(error="partial Energy_window [2, 3] would zero-fill unsampled bands")
+        self.assertEqual(self.cli("--band-window", "2", "3"), "")
+        self.check_binary((2, 3))
+
+    def test_librpa_nao_momentum_source(self):
+        expected_blocks = self.write_nao_momentum()
+        self.assertEqual(self.cli(), "")
+        np.testing.assert_allclose(self.read_velocity_blocks(),
+                                   expected_blocks * CONVERTER.ATOMIC_TO_EV_ANGSTROM,
+                                   rtol=0.0, atol=1.0e-9)
+        with self.assertRaisesRegex(ValueError, "refusing to overwrite input file"):
+            CONVERTER.convert(self.export, self.export / "mommat_nao_kpt_000001.dat")
+        (self.export / "KS_eigenvector_0.dat").unlink()
+        self.cli(error="mommat_nao_kpt_*.dat momentum source needs KS_eigenvector_*.dat")
+
+    def test_momentum_source_selection(self):
+        self.cli(error="no momentum matrix in")
+        self.write_ks_momentum()
+        self.assertEqual(CONVERTER.convert(self.export, self.output), "ks")
+        # mommat_nao_kpt_*.dat gives the mommat.h5 numbers, so it comes before mommat_ks_kpt_*.dat.
+        expected_nao_blocks = self.write_nao_momentum()
+        self.assertEqual(CONVERTER.convert(self.export, self.output), "nao")
+        np.testing.assert_allclose(self.read_velocity_blocks(),
+                                   expected_nao_blocks * CONVERTER.ATOMIC_TO_EV_ANGSTROM,
+                                   rtol=0.0, atol=1.0e-9)
+        self.assertEqual(self.cli("--momentum-source", "ks"), "")
+        self.check_binary((1, NBANDS))
+        # An existing mommat.h5 keeps the earlier behaviour.
+        self.write_momentum()
+        self.assertEqual(CONVERTER.convert(self.export, self.output), "hdf5")
+        self.check_binary((1, NBANDS))
+
+    def test_librpa_sources_do_not_need_h5py(self):
+        self.write_ks_momentum()
+        self.write_momentum()
+        with patch.object(CONVERTER, "h5py", None):
+            self.cli(error="reading mommat.h5 requires the h5py package")
+            self.assertEqual(self.cli("--momentum-source", "ks"), "")
+        self.check_binary((1, NBANDS))
+
+    def test_invalid_librpa_momentum_cannot_replace_output(self):
+        self.write_ks_momentum()
+        self.write_nao_momentum()
+        self.output.write_bytes(b"existing velocity data")
+        for momentum_source, file_stem, size_error in (
+            ("ks", "mommat_ks_kpt", "does not hold 3 x 10 complex values"),
+            ("nao", "mommat_nao_kpt", "does not hold 3 x 4 x 4 complex values"),
+        ):
+            with self.subTest(momentum_source=momentum_source):
+                second_k_file = self.export / f"{file_stem}_000002.dat"
+                valid_bytes = second_k_file.read_bytes()
+                second_k_file.write_bytes(valid_bytes[:-16])
+                self.cli("--momentum-source", momentum_source, error=size_error)
+                # The header must carry the k index of the file name.
+                second_k_file.write_bytes(struct.pack("<i", 3) + valid_bytes[4:])
+                self.cli("--momentum-source", momentum_source, error="unsupported header")
+                second_k_file.write_bytes(valid_bytes[:-8] + struct.pack("<d", np.nan))
+                self.cli("--momentum-source", momentum_source,
+                         error="non-finite momentum data at k-point 2")
+                second_k_file.unlink()
+                self.cli("--momentum-source", momentum_source, error=second_k_file.name)
+                self.assertEqual(self.output.read_bytes(), b"existing velocity data")
+                self.assertEqual(list(self.export.glob("velocity_matrix.*.tmp")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -333,6 +333,7 @@
       html += codeblock(
 "mpirun -np 1 $AIMS_EXPORT_EXE > aims.out\n" +
 "python aims_mommat_to_velocity.py aims_export aims_export/velocity_matrix", "code-dft-run");
+      html += '<p>The momentum matrix can also be written without HDF5. Remove <code>compute_momentummatrix</code> and add <code>mommat:nao</code> to the <code>output librpa</code> line. FHI-aims then writes <code>mommat_nao_kpt_*.dat</code>, and the same converter command reads these files when there is no <code>mommat.h5</code>. The resulting <code>velocity_matrix</code> is the same. This route needs a periodic GW keyword such as <code>qpe_calc gw_expt</code> in <code>control.in</code>, must not be combined with <code>nodielfunc</code>, and was tested with <code>KS_method serial</code>.</p>';
       if (hasPost("conditional")) {
         html += '<h3>Orbital cubes for ExciView</h3>';
         html += '<p>To draw an exciton in real space, ExciView needs the wavefunction of every band in the BSE window at every k-point, saved as cube files. ExciView writes the list of cube requests for you. Run this before the SCF, next to <code>geometry.in</code>:</p>';

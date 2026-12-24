@@ -81,6 +81,13 @@ ctest --test-dir build-bse --output-on-failure
 - Uses a nonsymmetric `(kz,ky,kx) = (2,1,3)` fixture to check the Fortran HDF5
   grid-axis correction, packed upper-triangle mapping, Hermitian
   reconstruction, unit conversion, and binary-v1 output layout.
+- `write_ks_momentum()` and `write_nao_momentum()` create the files of the two
+  `output librpa` momentum subtags (`mommat_ks_kpt_*.dat`: packed lower
+  triangle in the KS basis; `mommat_nao_kpt_*.dat`: Bloch-NAO matrices, used
+  with `KS_eigenvector_*.dat`). The tests check both readers, the source
+  order `mommat.h5`, NAO, KS, that these two sources work without h5py, and
+  that a truncated, mislabelled, non-finite or missing file leaves an
+  existing output untouched.
 - `write_wc()` creates one minimal MatrixMarket Wc block for a selected atom
   pair.
 - `main()` supplies a complete bare-Coulomb map but creates only the Wc file
