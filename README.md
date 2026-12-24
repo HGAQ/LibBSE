@@ -63,13 +63,20 @@ output_dir bse_q_third
 reciprocal coordinates. It defaults to zero and must permute the BSE mesh.
 Use a separate output directory for each momentum.
 
-At finite momentum the [`LibBSE` executable](driver/main.cpp) uses static
-TDA with batched RI, writes the hole/electron map to `exciton_momentum.dat`
-and skips vertical spectra. The driver rejects `full` and `both` in this case.
+At finite momentum the [`LibBSE` executable](driver/main.cpp) defaults to
+static TDA. Set [`bse_tda full`](docs/manual.html#bse_tda) for the coupled
+problem or `both` for both calculations. Interacting channels require batched
+RI. The coupled solver uses distributed complex Hermitian ELPA and requires
+a positive definite stability matrix. See `exciton_momentum.dat` for the
+indices of $k$, $k+Q$ and, for a coupled run, $k-Q$. The driver skips
+vertical spectra. When interpolating from even grids, enable
+[`bse_w_boundary_average`](docs/manual.html#bse_w_boundary_average) to
+average the boundary images of $W(q)$ and $V(Q)$.
 
 The [`MolecularLri` C++ API](src/bse/molecular_lri.h) provides the Hartree
-and screened terms of both $A_Q$ and $B_Q$. A coupled solver also needs
-$A_{-Q}$. Use `InputSource::tensor_maps` when supplying all three tensor
+and screened terms of both $A_Q$ and $B_Q$. Use `MomentumScope::paired`
+and `set_momentum` to also build $A_{-Q}$ with the same transformed orbitals.
+Use `InputSource::tensor_maps` when supplying all three tensor
 maps to `initialize`. An empty `InputParameters::output_dir` disables
 rank-local logging.
 

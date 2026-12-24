@@ -61,6 +61,11 @@ public:
     }
 
     bool finite() const { return !plus_.empty(); }
+    bool self_inverse() const { return plus_ == minus_; }
+    bool same_pair(const ExcitonMomentum &other) const
+    {
+        return plus_ == other.plus_ || plus_ == other.minus_;
+    }
     const Point &q() const { return q_; }
     int plus(int k) const { return finite() ? plus_.at(k) : k; }
     int minus(int k) const { return finite() ? minus_.at(k) : k; }

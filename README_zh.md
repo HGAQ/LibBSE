@@ -52,9 +52,9 @@ output_dir bse_q_third
 
 [`bse_q`](docs/manual.html#bse_q) 采用倒格矢分数坐标，默认为零，平移后必须仍落在同一网格。不同动量使用独立输出目录。
 
-有限动量下，[`LibBSE` 命令行程序](driver/main.cpp)使用批量 RI 和静态 TDA，在 `exciton_momentum.dat` 中输出电子、空穴的网格下标，跳过垂直光谱。此时程序拒绝 `full` 和 `both`。
+有限动量下，[`LibBSE` 命令行程序](driver/main.cpp)默认求静态 TDA。设置 [`bse_tda full`](docs/manual.html#bse_tda) 可求完整静态 BSE，`both` 则两者都算。相互作用通道需要批量 RI。完整 BSE 使用 ELPA 的分布式复厄米求解器，要求稳定性矩阵正定。`exciton_momentum.dat` 记录 $k$、$k+Q$ 的网格下标，完整 BSE 还记录 $k-Q$。程序跳过垂直光谱。从偶数粗网格插值时，建议启用 [`bse_w_boundary_average`](docs/manual.html#bse_w_boundary_average) 对 $W(q)$ 和 $V(Q)$ 的边界像取平均。
 
-[`MolecularLri` C++ 接口](src/bse/molecular_lri.h)提供 $A_Q$ 和 $B_Q$ 各自的 Hartree 项和屏蔽项。求解完整 BSE 还需要 $A_{-Q}$。向 `initialize` 直接传入三个张量映射时，选择 `InputSource::tensor_maps`。将 `InputParameters::output_dir` 留空可关闭各进程的日志。
+[`MolecularLri` C++ 接口](src/bse/molecular_lri.h)提供 $A_Q$ 和 $B_Q$ 各自的 Hartree 项和屏蔽项。用 `MomentumScope::paired` 和 `set_momentum` 可复用已变换的轨道构造 $A_{-Q}$。向 `initialize` 直接传入三个张量映射时，选择 `InputSource::tensor_maps`。将 `InputParameters::output_dir` 留空可关闭各进程的日志。
 
 ## 使用 ExciView 分析激子
 

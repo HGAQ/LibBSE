@@ -357,7 +357,7 @@ option(LIBBSE_TEST_REAL_SI "Register bundled Si 222 2v2c regression tests" ON)
 if(LIBBSE_BUILD_TESTING AND LIBBSE_TEST_REAL_SI)
   foreach(si_case IN ITEMS native_w chi0_headwing native_w_1v1c dynamic
       native_w_unbatched native_w_mpi2 chi0_headwing_mpi2 boundary
-      native_w_all_symmetry native_w_all_symmetry_mpi2 native_w_ab_mpi2 finite_q)
+      native_w_all_symmetry native_w_all_symmetry_mpi2 native_w_ab_mpi2 finite_q finite_q_full)
     add_test(NAME LibBSE_real_Si222_${si_case}
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/regression_test/backend/run_real_si.py
         --executable $<TARGET_FILE:LibBSE>
@@ -366,6 +366,8 @@ if(LIBBSE_BUILD_TESTING AND LIBBSE_TEST_REAL_SI)
       LABELS "real_si" PROCESSORS 2 TIMEOUT 1200
       ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1")
   endforeach()
+  set_tests_properties(LibBSE_real_Si222_finite_q_full PROPERTIES PROCESSORS 4
+    ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1;MKL_NUM_THREADS=1")
 endif()
 
 # Real all-symmetry W export is too large to bundle. Register only when supplied;

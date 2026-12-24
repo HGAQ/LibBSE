@@ -43,17 +43,17 @@ public:
     // Callers supplying C, V and W as tensor maps need the LibRI path
     // even on meshes eligible for the dataset's node-shared storage.
     enum class InputSource { dataset, tensor_maps };
-    // A scan needs every electron k on ranks owning a hole pair. Single-Q
-    // callers keep the original, smaller local set of shifted wavefunctions.
-    enum class MomentumScope { single, all };
+    // Only a scan needs every electron k on ranks owning a hole pair.
+    // A coupled solve needs the union for Q and -Q on the local pairs.
+    enum class MomentumScope { single, all, paired };
     MolecularLri(librpa_int::Dataset &dataset,
                  const InputParameters &options,
                  const QuasiparticleBands &qp,
                  MomentumScope scope = MomentumScope::single,
                  InputSource source = InputSource::dataset);
 
-    // In all-momenta mode, switch the electron permutations without
-    // rebuilding the AO-to-MO or interaction data.
+    // Switch electron permutations without rebuilding the AO-to-MO or
+    // interaction data. Paired mode accepts only the initial Q and -Q.
     void set_momentum(const KPoint &q);
 
     // Atoms whose interaction blocks this rank reads. Shared-interaction mode:

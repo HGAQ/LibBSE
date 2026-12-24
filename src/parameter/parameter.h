@@ -54,7 +54,7 @@ struct InputParameters
     double chi0_frequency_ha = 0.0;
     // Number of lowest KS states summed in chi0; -1 uses every state in the files.
     int chi0_nstates = -1;
-    bool bse_w_boundary_average = false; // symmetric even-grid endpoint images for W
+    bool bse_w_boundary_average = false; // symmetric even-grid endpoint images for W and finite-Q V
     bool bse_2d_lr_correction = false;
     std::string bse_2d_lr_mode = "full"; // full | gamma_only
     // Required when 2D LR correction is on: the 2D polarizability alpha

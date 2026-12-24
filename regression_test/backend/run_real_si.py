@@ -8,7 +8,7 @@ import hashlib
 import tarfile
 import time
 import numpy as np
-from compare_outputs import compare_directories, compare_eigenpairs, read_eigenpairs
+from compare_outputs import compare_directories, compare_eigenpairs, read_amplitudes, read_eigenpairs
 from run_case import run_bse, screening_to_cache
 from si222_symmetry import restore_and_check_symmetry, dielectric_spectrum
 
@@ -173,6 +173,104 @@ def check_finite_q(executable, work):
                 np.testing.assert_allclose(a, reference[spin], atol=1e-10, rtol=0)
 
 
+def check_coupled_output(case, spin, n, nstates, ranks, both):
+    """Solve the exported non-Hermitian problem directly, including the X/Y metric."""
+    out = case / 'libbse.d'
+    if any(out.glob('spectrum_*')) or any(out.glob('oscillator_strength_*')):
+        raise ValueError('unexpected vertical optical output at finite Q')
+
+    def matrix(name):
+        block, count = read_bse_matrix(out, name, spin, n)
+        if count != ranks:
+            raise ValueError(f'wrong number of distributed {name} files')
+        return block
+
+    a, am, b = (matrix(name) for name in ('A', 'Aminus', 'B'))
+    for block in (a, am):
+        np.testing.assert_allclose(block, block.conj().T, atol=1e-10, rtol=0)
+    h = np.block([[a, b], [-b.conj().T, -am.conj()]])
+    roots = np.linalg.eigvals(h)
+    np.testing.assert_allclose(roots.imag, 0, atol=1e-10, rtol=0)
+    if np.count_nonzero(roots.real > 0) != n:
+        raise ValueError('wrong number of positive roots')
+    reference = np.sort(roots.real)[n:n + nstates]
+    e = np.loadtxt(out / f'Excitation_Energy_full_{spin}.dat', ndmin=1)
+    np.testing.assert_allclose(e, reference, atol=1e-8, rtol=0)
+    x = read_amplitudes(out, f'full_X_{spin}', nstates)
+    y = read_amplitudes(out, f'full_Y_{spin}', nstates)
+    z = np.vstack((x, y))
+    residual = h @ z - z * e
+    metric = x.conj().T @ x - y.conj().T @ y
+    np.testing.assert_allclose(residual, 0, atol=2e-8, rtol=0)
+    np.testing.assert_allclose(metric, np.eye(nstates), atol=2e-8, rtol=0)
+    tda = out / f'Excitation_Energy_{spin}.dat'
+    if tda.exists() != both:
+        raise ValueError('incorrect TDA output for full/both')
+    if both:
+        np.testing.assert_allclose(np.loadtxt(tda, ndmin=1), np.linalg.eigvalsh(a)[:nstates],
+                                   atol=1e-8, rtol=0)
+    print(f'{case.name} {spin} max energy error (Ry) {np.max(abs(e-reference)):.3e}, '
+          f'residual (Ry) {np.max(abs(residual)):.3e}, '
+          f'metric error {np.max(abs(metric-np.eye(nstates))):.3e}', flush=True)
+    return a, am, b
+
+
+def check_finite_q_full(executable, work):
+    fixture = work / 'fixture'
+    electronic = fixture / 'electronic'
+    (electronic / 'velocity_matrix').unlink(missing_ok=True)
+    opts = options_for(fixture, {'options': {
+        'bse_q': '1/2 0 0', 'screened_format': 'fhi_aims_w', 'bse_tda': 'both',
+        'bse_spin_types': 'singlet triplet ipa', 'out_bse_ab': 'true',
+        'bse_ri_batch_blocks': '3'}})
+    case = work / 'si_half'
+    run_bse(executable, case, opts, 2)
+    for spin in ('singlet', 'triplet', 'ipa'):
+        a, am, b = check_coupled_output(case, spin, 32, 32, 2, True)
+        np.testing.assert_array_equal(a, am)
+        np.testing.assert_allclose(b, b.T, atol=1e-10, rtol=0)
+
+    # Si's 2x2x2 mesh only has self-inverse momenta. Keep its RI and
+    # interaction data but use synthetic complex bands without time reversal
+    # on a four-point mesh, so swapping Q and -Q changes the answer.
+    nbasis = int((electronic / 'band_out').read_text().split()[3])
+    rng = np.random.default_rng(145)
+    with (electronic / 'band_kpath_info').open('w') as grid, (work / 'qp').open('w') as qp:
+        print(nbasis, nbasis, 1, 4, file=grid)
+        for i in range(1, 5):
+            k = ((i-1)/4, 0, 0)
+            print(*k, file=grid)
+            print('K_point', i, ':', *k, file=qp)
+            shape = (nbasis, nbasis)
+            vectors = np.linalg.qr(rng.normal(size=shape) + 1j*rng.normal(size=shape))[0]
+            vectors.tofile(electronic / f'band_KS_eigenvector_k_{i:05d}.txt')
+            with (electronic / f'band_KS_eigenvalue_k_{i:05d}.txt').open('w') as eig:
+                for j in range(nbasis):
+                    energy = -1 - .02*i if j == 0 else 1 + .08*i + .01*j
+                    occ = 2 if j == 0 else 0
+                    print(1, j+1, occ, energy, 2*RY_TO_EV*energy, file=eig)
+                    print(j+1, occ, energy, energy, file=qp)
+            print('---', file=qp)
+    opts.update(qp_data=str(work / 'qp'), nocc='1', nvirt='1', bse_use_fine_kgrid='1',
+                bse_spin_types='singlet triplet', bse_w_boundary_average='true')
+    positive = {}
+    for sign, ranks, mode, count in [(1, 1, 'full', 4), (-1, 2, 'both', 2)]:
+        case = work / f'model_{sign}'
+        opts.update(bse_q=f'{sign}/4 0 0', bse_tda=mode, bse_nstates=str(count))
+        run_bse(executable, case, opts, ranks)
+        k = np.arange(4)
+        np.testing.assert_array_equal(np.loadtxt(case / 'libbse.d/exciton_momentum.dat'),
+                                      np.column_stack((k, (k+sign) % 4, (k-sign) % 4)))
+        for spin in ('singlet', 'triplet'):
+            a, am, b = check_coupled_output(case, spin, 4, count, ranks, mode == 'both')
+            if np.max(abs(b-b.T)) < 1e-6 or np.max(abs(a-am)) < 1e-6:
+                raise ValueError('model did not exercise distinct momentum sectors')
+            if sign == 1:
+                positive[spin] = (a, am, b)
+            else:
+                np.testing.assert_allclose((am, a, b.T), positive[spin], atol=1e-10, rtol=0)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--executable', type=Path, required=True)
@@ -185,6 +283,8 @@ def main():
     restore_screening(work / 'fixture')
     if args.case == 'finite_q':
         return check_finite_q(args.executable.resolve(), work)
+    if args.case == 'finite_q_full':
+        return check_finite_q_full(args.executable.resolve(), work)
     definition = tomllib.loads((FIXTURE_ROOT / 'cases.toml').read_text())[args.case]
     extract_verified('references.tar.gz', work / 'references')
     symmetry_metrics = None

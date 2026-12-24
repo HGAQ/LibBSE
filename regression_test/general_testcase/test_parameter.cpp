@@ -179,6 +179,13 @@ void test_exciton_momentum()
     require(parameter.inp.finite_q() && !parameter.inp.solve_full() && parameter.inp.solve_tda()
             && parameter.inp.bse_q == std::array<double,3>{1./3, -.25, 0.},
             "finite bse_q or the TDA default was not parsed correctly");
+    for (const std::string mode : {"full", "both"})
+    {
+        libbse::Parameter coupled;
+        coupled.parse("input_dir data\nbse_q 1/3 0 0\nbse_tda " + mode + "\n", "/tmp");
+        require(coupled.inp.solve_full() && coupled.inp.solve_tda() == (mode == "both"),
+                "finite-Q full BSE mode was not parsed correctly");
+    }
     libbse::Parameter gamma;
     gamma.parse("input_dir data\nbse_q 1 -1 0\nbse_tda both\n", "/tmp");
     require(!gamma.inp.finite_q() && gamma.inp.solve_full(),
@@ -203,7 +210,7 @@ void test_invalid_or_unsupported_parameters_are_rejected()
 
     for (const char *value : {"1/3 0", "0 0 0 0", "nan 0 0", "1/0 0 0", "1/2/3 0 0"})
         require(rejected(std::string("bse_q ") + value + "\n"), "invalid bse_q was accepted");
-    for (const char *option : {"bse_tda full", "bse_tda both", "bse_solver spectrum",
+    for (const char *option : {"bse_solver spectrum", "bse_solver spectrum\nbse_tda both",
                                "bse_ri_batch_blocks 0", "bse_memory_optimized false"})
         require(rejected(std::string("bse_q 1/3 0 0\n") + option + "\n"),
                 std::string("finite bse_q accepted ") + option);

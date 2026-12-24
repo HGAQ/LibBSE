@@ -54,7 +54,9 @@ Blocks interaction(double onsite, double neighbor)
     return out;
 }
 
-void check(librpa_int::Dataset &ds, double q, bool interpolate = false, bool scan = false)
+using Scope = libbse::MolecularLri::MomentumScope;
+void check(librpa_int::Dataset &ds, double q, bool interpolate = false,
+           Scope scope = Scope::single)
 {
     libbse::InputParameters options;
     options.output_dir.clear();
@@ -65,8 +67,7 @@ void check(librpa_int::Dataset &ds, double q, bool interpolate = false, bool sca
     libbse::QuasiparticleBands qp;
     qp.nk = nk;
     qp.nbands = 2;
-    using Scope = libbse::MolecularLri::MomentumScope;
-    libbse::MolecularLri lri(ds, options, qp, scan ? Scope::all : Scope::single,
+    libbse::MolecularLri lri(ds, options, qp, scope,
                              libbse::MolecularLri::InputSource::tensor_maps);
     Blocks cs, vs = interaction(2., 0.3), ws = interaction(1., 0.2);
     if (interpolate)
@@ -118,7 +119,15 @@ void check(librpa_int::Dataset &ds, double q, bool interpolate = false, bool sca
             }
     };
     verify(q);
-    if (scan)
+    if (scope == Scope::paired)
+    {
+        lri.set_momentum({-q, 0, 0});
+        verify(-q);
+        try { lri.set_momentum({0., 0, 0}); }
+        catch (const std::invalid_argument &) { verify(-q); return; }
+        throw std::runtime_error("paired mode accepted an unrelated Q");
+    }
+    if (scope == Scope::all)
     {
         for (double next : {0.25, -0.25, 0.5, 1.25, 0.})
         {
@@ -155,8 +164,9 @@ void run()
     }
     for (double q : {0., 0.25, -0.25, 0.5, 1.25}) check(ds, q);
     check(ds, 0.25, true);
-    check(ds, 0., false, true);
-    check(ds, -0.25, true, true);
+    check(ds, 0., false, Scope::all);
+    check(ds, -0.25, true, Scope::all);
+    check(ds, 0.25, true, Scope::paired);
     try { check(ds, 1./3); }
     catch (const std::invalid_argument &) { return; }
     throw std::runtime_error("incommensurate Q was accepted");

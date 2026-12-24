@@ -512,8 +512,8 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
         throw std::invalid_argument("bse_tda must be tda, full, or both");
     if (inp.finite_q())
     {
-        if (inp.solve_full() || inp.spectrum_only() || inp.bse_solver == "lanczos")
-            throw std::invalid_argument("finite bse_q supports TDA energies and amplitudes only");
+        if (inp.spectrum_only() || inp.bse_solver == "lanczos")
+            throw std::invalid_argument("finite bse_q does not support vertical optical spectra");
         if (!inp.ipa_only() && (!inp.bse_memory_optimized || inp.bse_ri_batch_blocks == 0))
             throw std::invalid_argument("finite bse_q requires the batched RI path");
         if (inp.bse_plasma_energy_ev > 0)

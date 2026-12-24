@@ -212,7 +212,7 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
         kpoints[static_cast<std::size_t>(ik)] = {k.x, k.y, k.z};
     }
     momentum_ = ExcitonMomentum(kpoints, options_.bse_q);
-    if ((momentum_.finite() || scope_ == MomentumScope::all)
+    if ((momentum_.finite() || scope_ != MomentumScope::single)
         && (!options_.bse_memory_optimized || options_.bse_ri_batch_blocks <= 0))
         throw std::invalid_argument("finite bse_q or a momentum scan requires the batched RI path");
     lr_.init(std::move(kpoints), options_.nocc, options_.nvirt);
@@ -234,7 +234,11 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
         // transform the electron states needed by this rank, without
         // creating additional k pairs or changing the BLACS descriptors.
         std::set<int> needed(lr_.k_indices.begin(), lr_.k_indices.end());
-        for (int k : lr_.k1_indices) needed.insert(momentum_.plus(k));
+        for (int k : lr_.k1_indices)
+        {
+            needed.insert(momentum_.plus(k));
+            if (scope_ == MomentumScope::paired) needed.insert(momentum_.minus(k));
+        }
         for (int k : lr_.k2_indices)
         {
             needed.insert(momentum_.plus(k));
@@ -348,10 +352,13 @@ bool MolecularLri::select_shared_kernel() const
 
 void MolecularLri::set_momentum(const KPoint &q)
 {
-    if (scope_ != MomentumScope::all)
-        throw std::logic_error("set_momentum requires MomentumScope::all");
+    if (scope_ == MomentumScope::single)
+        throw std::logic_error("set_momentum requires paired or all momentum scope");
     // Validate first. An invalid request leaves the previous sector usable.
-    momentum_ = ExcitonMomentum(lr_.kindex_map, q);
+    ExcitonMomentum next(lr_.kindex_map, q);
+    if (scope_ == MomentumScope::paired && !momentum_.same_pair(next))
+        throw std::invalid_argument("paired momentum scope only covers Q and -Q");
+    momentum_ = std::move(next);
 }
 
 // Add [averaged phase - original phase] * W_ij(R) for boundary cells.
@@ -1128,7 +1135,8 @@ void build_dense_interaction_q(
     const std::function<void(int, int, const KPoint &, RI::Tensor<Complex> &)> &correct_w,
     const AuxiliaryLayout &interaction_row_layout,
     const AuxiliaryLayout &interaction_column_layout,
-    std::vector<Complex> &interaction_dense_q)
+    std::vector<Complex> &interaction_dense_q,
+    const Cell *bare_boundary_period = nullptr)
 {
     using InteractionAtomCell = std::pair<int, std::array<int, 3>>;
     const auto &interaction_real_space =
@@ -1176,8 +1184,13 @@ void build_dense_interaction_q(
                     * (interaction_q[0] * interaction_cell[0]
                        + interaction_q[1] * interaction_cell[1]
                        + interaction_q[2] * interaction_cell[2]);
-                const Complex interaction_phase(std::cos(interaction_phase_argument),
-                                                std::sin(interaction_phase_argument));
+                Complex interaction_phase(std::cos(interaction_phase_argument),
+                                          std::sin(interaction_phase_argument));
+                // On a finer exciton mesh V(Q) needs the same even-grid
+                // boundary convention as W(q), with V's own SCF period.
+                if (bare_boundary_period)
+                    interaction_phase += w_boundary_phase_delta(
+                        interaction_q, interaction_cell, *bare_boundary_period);
                 RI::LRI_Cal_Aux::add_Ds(interaction_cell_entry->second,
                                         interaction_pair_q, interaction_phase);
             }
@@ -1697,7 +1710,9 @@ void MolecularLri::add_batched_hartree(std::vector<Complex> &matrix,
         const double hartree_interaction_start = MPI_Wtime();
         build_dense_interaction_q(lr_.lrik, "Vs_", momentum_.q(), {},
                                   hartree_row_layout, hartree_column_layout,
-                                  hartree_coulomb_q);
+                                  hartree_coulomb_q,
+                                  options_.bse_w_boundary_average && momentum_.finite()
+                                      ? &dataset_.pbc.period_array : nullptr);
         hartree_seconds_interaction += MPI_Wtime() - hartree_interaction_start;
     }
     MemoryTracker::instance().checkpoint();

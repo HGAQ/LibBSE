@@ -35,9 +35,10 @@ struct QuasiparticleBands
     ExcitonMomentum momentum;
 
     // Absolute band indices within the selected window.
-    double transition_ry(int k, int v, int c) const
+    double transition_ry(int k, int v, int c, bool opposite = false) const
     {
-        return energies_ry[static_cast<std::size_t>(momentum.plus(k)) * nbands + c]
+        const int electron = opposite ? momentum.minus(k) : momentum.plus(k);
+        return energies_ry[static_cast<std::size_t>(electron) * nbands + c]
              - energies_ry[static_cast<std::size_t>(k) * nbands + v];
     }
 };

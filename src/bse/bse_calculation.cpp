@@ -58,7 +58,7 @@ std::vector<double> read_energies(const fs::path &file, int nstates)
 void add_qp_diagonal(std::vector<Complex> &matrix,
                      const librpa_int::ArrayDesc &descriptor,
                      const QuasiparticleBands &qp,
-                     const InputParameters &options)
+                     const InputParameters &options, bool opposite = false)
 {
     const int pair_dimension = options.nocc * options.nvirt;
     for (int ik = 0; ik != qp.nk; ++ik)
@@ -71,10 +71,10 @@ void add_qp_diagonal(std::vector<Complex> &matrix,
                 const int local_row = descriptor.indx_g2l_r(global);
                 const int local_col = descriptor.indx_g2l_c(global);
                 if (local_row < 0 || local_col < 0) continue;
-                // A(k ia, k ia) += E_a(k+Q) - E_i(k)
+                // A(±Q) diagonal: E_a(k±Q) - E_i(k).
                 matrix[static_cast<std::size_t>(local_row)
                        + static_cast<std::size_t>(local_col) * descriptor.lld()]
-                    += qp.transition_ry(ik, i, options.nocc + a);
+                    += qp.transition_ry(ik, i, options.nocc + a, opposite);
             }
         }
     }
@@ -114,7 +114,7 @@ fs::path bse_matrix_file(const InputParameters &options,
 //   pair index p = ik * nocc * nvirt + i * nvirt + a  (0-based)
 //   A(p,q) = delta_pq (e_a(k+Q) - e_i(k)) + c_H * Hartree(p,q) + c_W * screened(p,q)
 //   B(p,q) = c_H * Hartree_B(p,q) + c_W * screened_B(p,q)
-//   full BSE: [[A, B], [-B^*, -A^*]] (X, Y) = E (X, Y)
+//   full BSE: [[A_Q, B_Q], [-B_Q^H, -conj(A_-Q)]] (X_Q, Y_-Q) = E (X_Q, Y_-Q)
 void write_bse_matrix_local(const fs::path &file,
                             const std::string &matrix_name,
                             const std::string &spin_type,
@@ -150,7 +150,12 @@ void write_bse_matrix_local(const fs::path &file,
            << "# kernel coefficients: hartree " << coefficients.hartree
            << " screened " << coefficients.screened << '\n';
     if (options.finite_q())
-        output << "# hole k, electron k+Q (see exciton_momentum.dat)\n";
+    {
+        const char *left = matrix_name == "Aminus" ? "k-Q" : "k+Q";
+        const char *right = matrix_name == "A" ? "k+Q" : "k-Q";
+        output << "# hole k, row electron " << left << ", column electron " << right
+               << " (see exciton_momentum.dat)\n";
+    }
     else
         output << "# full BSE: [[A, B], [-conj(B), -conj(A)]]\n";
     output << "# columns: row col real imag (Ry)\n";
@@ -181,12 +186,12 @@ void assemble_channel_matrix(
     const InputParameters &options,
     const InteractionCoefficients &coefficients,
     const std::vector<Complex> &hartree,
-    const std::vector<Complex> &screened)
+    const std::vector<Complex> &screened, bool opposite = false)
 {
     matrix.assign(static_cast<std::size_t>(descriptor.lld())
                       * descriptor.n_loc(),
                   Complex{});
-    add_qp_diagonal(matrix, descriptor, qp, options);
+    add_qp_diagonal(matrix, descriptor, qp, options, opposite);
     if (coefficients.hartree != 0.0 && hartree.size() != matrix.size())
         throw std::runtime_error("missing Hartree matrix for BSE channel");
     if (coefficients.screened != 0.0 && screened.size() != matrix.size())
@@ -256,9 +261,8 @@ void run_bse(const InputParameters &options,
     MPI_Comm_size(dataset->comm_h.comm, &nranks);
     fs::create_directories(options.output_dir);
 
-    if (options.finite_q()
-        && (options.solve_full() || options.spectrum_only() || options.bse_solver == "lanczos"))
-        throw std::invalid_argument("finite bse_q requires a TDA calculation");
+    if (options.finite_q() && (options.spectrum_only() || options.bse_solver == "lanczos"))
+        throw std::invalid_argument("finite bse_q does not support vertical optical spectra");
 
     const auto momentum_path = fs::path(options.output_dir) / "exciton_momentum.dat";
     if (!options.finite_q() && fs::exists(momentum_path))
@@ -289,9 +293,15 @@ void run_bse(const InputParameters &options,
                 if (!map) throw std::runtime_error("cannot write exciton_momentum.dat");
                 map << std::setprecision(17) << "# Q (fractional) "
                     << q[0] << ' ' << q[1] << ' ' << q[2]
-                    << "\n# hole k, electron k+Q (zero-based BSE grid indices)\n";
+                    << "\n# hole k, electron k+Q"
+                    << (options.solve_full() ? ", electron k-Q" : "")
+                    << " (zero-based BSE grid indices)\n";
                 for (int k = 0; k < qp.nk; ++k)
-                    map << k << ' ' << qp.momentum.plus(k) << '\n';
+                {
+                    map << k << ' ' << qp.momentum.plus(k);
+                    if (options.solve_full()) map << ' ' << qp.momentum.minus(k);
+                    map << '\n';
+                }
             }
         }
 
@@ -463,7 +473,9 @@ void run_bse(const InputParameters &options,
 
     //full and tda calculation
     // 1. Transform the cut Coulomb interaction from q to R space (FT_Vq convention).
-    MolecularLri molecular(*dataset, options, qp);
+    const bool distinct_opposite = options.solve_full() && !qp.momentum.self_inverse();
+    using Scope = MolecularLri::MomentumScope;
+    MolecularLri molecular(*dataset, options, qp, distinct_opposite ? Scope::paired : Scope::single);
     // The reader may have left the cut Coulomb V(q) in a node-shared store.
     // Only the shared-interaction mode reads it there; every other path
     // takes it from dataset->vq_cut, one copy per rank.
@@ -777,8 +789,40 @@ void run_bse(const InputParameters &options,
         }
 
     }
+    // The antiresonant block needs A(-Q). Reuse the AO-to-MO transform
+    // and the same interactions. The lower-left block follows from B(Q)^H.
+    std::vector<Complex> hartree_minus, screened_minus;
+    auto hartree_minus_memory = watch_memory("bse_calculation.hartree_minus", hartree_minus);
+    auto screened_minus_memory = watch_memory("bse_calculation.screened_minus", screened_minus);
+    if (distinct_opposite)
+    {
+        ScopedTimer timer(global::profiler, "opposite_a", "LibRI A at -Q", dataset->comm_h.comm);
+        auto opposite = qp.momentum.q();
+        for (auto &component : opposite) component = -component;
+        molecular.set_momentum(opposite);
+        if (options.requires_hartree())
+        {
+            hartree_minus.assign(local_size, Complex{});
+            molecular.add_hartree_a(hartree_minus, descriptor, 1.);
+        }
+        if (options.requires_screened())
+        {
+            screened_minus.assign(local_size, Complex{});
+            molecular.add_screened_a(screened_minus, descriptor, 1.);
+        }
+    }
     molecular.release_interactions();
     //6. Assemble the channel matrices, check their symmetry, and diagonalize them with ELPA.
+    const auto validate_a = [&](const std::vector<Complex> &matrix, const char *name) {
+        const auto check = check_hermitian(matrix, descriptor, PARAM.constants.matrix_symmetry_threshold);
+        if (options.finite_q() && !check.passed)
+        {
+            std::string reason = std::string("finite-Q ") + name + " is not Hermitian";
+            if (!options.bse_w_boundary_average)
+                reason += ". For interpolation from even grids try bse_w_boundary_average true";
+            throw std::runtime_error(reason);
+        }
+    };
     std::vector<ChannelSolution> tda_solutions;
     auto tda_solutions_memory = watch_memory("tda_solutions", tda_solutions);
     std::vector<ChannelSolution> full_solutions;
@@ -810,9 +854,7 @@ void run_bse(const InputParameters &options,
             {
                 ScopedTimer timer(global::profiler, "check_tda_a_matrix",
                                   "Check TDA A-matrix Hermiticity", dataset->comm_h.comm);
-                check_hermitian(
-                    matrix, descriptor,
-                    PARAM.constants.matrix_symmetry_threshold);
+                validate_a(matrix, "A(Q)");
             }
 
             if (options.out_bse_ab)
@@ -1005,6 +1047,8 @@ void run_bse(const InputParameters &options,
             auto matrix_a_memory = watch_memory("matrix_a", matrix_a);
             std::vector<Complex> matrix_b(local_size, Complex{});
             auto matrix_b_memory = libbse::watch_memory("bse_calculation.matrix_b", matrix_b);
+            std::vector<Complex> matrix_minus;
+            auto minus_memory = watch_memory("bse_calculation.matrix_minus", matrix_minus);
             {
                 ScopedTimer timer(global::profiler, "assemble_full_a_matrix",
                                   "Assemble channel full-BSE A matrix", dataset->comm_h.comm);
@@ -1015,10 +1059,16 @@ void run_bse(const InputParameters &options,
             {
                 ScopedTimer timer(global::profiler, "check_full_a_matrix",
                                   "Check full-BSE A-matrix Hermiticity", dataset->comm_h.comm);
-                check_hermitian(
-                    matrix_a, descriptor,
-                    PARAM.constants.matrix_symmetry_threshold);
+                validate_a(matrix_a, "A(Q)");
             }
+            if (distinct_opposite)
+            {
+                assemble_channel_matrix(matrix_minus, descriptor, qp, options,
+                                        channel_coefficients, hartree_minus, screened_minus, true);
+                validate_a(matrix_minus, "A(-Q)");
+            }
+            else if (options.finite_q())
+                matrix_minus = matrix_a;
 
             {
                 ScopedTimer timer(global::profiler, "assemble_full_b_matrix",
@@ -1033,6 +1083,8 @@ void run_bse(const InputParameters &options,
                                            * screened_b[index];
                 }
             }
+            // B(Q) = B(-Q)^T. Only a self-inverse Q permits this single-block check.
+            if (qp.momentum.self_inverse())
             {
                 ScopedTimer timer(global::profiler, "check_full_b_matrix",
                                   "Check full-BSE B-matrix symmetry", dataset->comm_h.comm);
@@ -1055,6 +1107,11 @@ void run_bse(const InputParameters &options,
                     bse_matrix_file(options, "B", spin_type, rank), "B",
                     spin_type, channel_coefficients, matrix_b, descriptor, qp,
                     options, rank, nranks);
+                if (options.finite_q())
+                    write_bse_matrix_local(
+                        bse_matrix_file(options, "Aminus", spin_type, rank), "Aminus",
+                        spin_type, channel_coefficients, matrix_minus, descriptor, qp,
+                        options, rank, nranks);
             }
 
             if (rank == 0)
@@ -1065,16 +1122,19 @@ void run_bse(const InputParameters &options,
             {
                 ScopedTimer timer(global::profiler, "solve_full_elpa",
                                   "Solve full BSE with ELPA", dataset->comm_h.comm);
-                // The full BSE Hamiltonian is NOT Hermitian AND not positive definite, so we use the generalized eigenvalue solver.
-                solution = solve_full_elpa(
-                    matrix_a, matrix_b, descriptor, full_descriptor,
-                    options.bse_nstates);
+                if (options.finite_q())
+                    solution = solve_full_finite_q_elpa(
+                        matrix_a, matrix_minus, matrix_b, descriptor, full_descriptor, nstates);
+                else
+                    solution = solve_full_elpa(
+                        matrix_a, matrix_b, descriptor, full_descriptor, nstates);
             }
 
             ChannelSolution channel;
             auto channel_memory = watch_memory("channel", channel);
             channel.spin_type = spin_type;
             channel.energies = solution.energies_ry;
+            if (!options.finite_q() || options.out_bse_eigenvectors)
             {
                 ScopedTimer timer(global::profiler,
                                   "redistribute_full_eigenvectors",
@@ -1116,7 +1176,7 @@ void run_bse(const InputParameters &options,
                     channel.amplitudes_y);
             }
 
-            full_solutions.push_back(std::move(channel));
+            if (!options.finite_q()) full_solutions.push_back(std::move(channel));
         }
     }
 
