@@ -69,6 +69,12 @@ void check(librpa_int::Dataset &ds, double q, bool interpolate = false,
     qp.nbands = 2;
     libbse::MolecularLri lri(ds, options, qp, scope,
                              libbse::MolecularLri::InputSource::tensor_maps);
+    int ranks = 0;
+    MPI_Comm_size(ds.comm_h.comm, &ranks);
+    if (ranks <= nk && !lri.uses_shared_kernel())
+        throw std::runtime_error("complete mesh did not share transformed coefficients");
+    if (lri.shares_interactions() || lri.transforms_real_coefficients())
+        throw std::runtime_error("tensor input was replaced by a dataset store");
     Blocks cs, vs = interaction(2., 0.3), ws = interaction(1., 0.2);
     if (interpolate)
     {

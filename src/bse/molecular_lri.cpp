@@ -264,16 +264,19 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
     for (int kernel_atom = 0; kernel_atom != static_cast<int>(dataset_.atoms.size());
          ++kernel_atom)
         kernel_all_atoms_.push_back(kernel_atom);
-    // The shared kernel contracts vertical band pairs with V(Gamma).
-    // Finite Q needs shifted electron states and V(Q) from the V(R) map.
-    use_shared_kernel_ = source == InputSource::dataset && scope_ == MomentumScope::single
-                         && !momentum_.finite() && select_shared_kernel();
+    // The transformed coefficients depend on k but not on exciton momentum.
+    // Only the interaction store assumes a single, vertical V(Gamma).
+    const bool share_interactions = source == InputSource::dataset
+        && scope_ == MomentumScope::single && !momentum_.finite()
+        && interaction_options_allow_sharing();
+    use_shared_kernel_ = select_shared_kernel(share_interactions);
     // The shared kernel transforms LibRPA's real RI tensors itself. Analytic
     // head and wings keep the complex LibRI copy: their tensors are owned by
     // single ranks and are gathered in initialize().
     use_real_coefficients_ =
-        use_shared_kernel_ && !(options_.screens_with_chi0() && options_.chi0_headwing);
-    use_shared_interaction_ = select_shared_interaction();
+        use_shared_kernel_ && source == InputSource::dataset
+        && !(options_.screens_with_chi0() && options_.chi0_headwing);
+    use_shared_interaction_ = use_shared_kernel_ && share_interactions;
     if (use_shared_interaction_)
         interaction_ownership_ = build_interaction_ownership(
             dataset_.comm_h.comm, static_cast<int>(dataset_.atoms.size()),
@@ -288,15 +291,6 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
         if (use_shared_interaction_)
             std::cout << "RI interaction storage: node-shared W(R), V(q=0) only" << std::endl;
     }
-}
-
-bool MolecularLri::select_shared_interaction() const
-{
-    // The node-shared W(R) store serves the shared-kernel path with W read
-    // as W(R) blocks. Kernels that need the V(R) or W(R) maps afterwards
-    // (chi0 screening, long-range corrections, the effective BSE that
-    // replaces W) keep the rank-local LibRI maps.
-    return use_shared_kernel_ && interaction_options_allow_sharing();
 }
 
 bool MolecularLri::interaction_options_allow_sharing() const
@@ -317,7 +311,7 @@ void MolecularLri::set_hartree_coulomb_gamma(std::vector<Complex> &&hartree_coul
     hartree_coulomb_gamma_ = std::move(hartree_coulomb_gamma);
 }
 
-bool MolecularLri::select_shared_kernel() const
+bool MolecularLri::select_shared_kernel(bool shared_interactions) const
 {
     if (!options_.bse_memory_optimized || options_.bse_ri_batch_blocks <= 0) return false;
     // q ownership needs integer transfers on a complete uniform k mesh.
@@ -339,7 +333,7 @@ bool MolecularLri::select_shared_kernel() const
     // need all atoms on every rank (many k points, few atoms).
     int kernel_rank_is_complete = 1;
     const std::size_t kernel_atom_total = dataset_.atoms.size();
-    if (!interaction_options_allow_sharing()
+    if (!shared_interactions
         && (lr_.list_I.size() != kernel_atom_total || lr_.list_J.size() != kernel_atom_total))
         kernel_rank_is_complete = 0;
     for (int ik = 0; ik != nk_; ++ik)
@@ -1355,11 +1349,12 @@ AuxiliaryLayout build_store_auxiliary_layout(const KernelCoefficientStore &layou
 // Hartree coefficients of the local matrix indices [hartree_local_begin,
 // hartree_local_end) of one dimension (rows or columns). Global index
 // g = k * pair_width + (o * nvirt + v), so
-//   hartree_local_coefficients[local - begin][P] = M^P_{ov}(k, k)
+//   hartree_local_coefficients[local - begin][P] = M^P_{ov}(k, k +/- Q)
 // (or its conjugate). Local indices ascend with g, hence the indices of one
 // k point are consecutive and each k point is transformed once.
 void fill_hartree_local_coefficients(
     const KernelCoefficientStore &hartree_store,
+    const ExcitonMomentum &momentum, bool opposite,
     const std::vector<int> &hartree_local_to_global,
     const std::size_t hartree_local_begin, const std::size_t hartree_local_end,
     const std::size_t hartree_pair_width, const bool hartree_conjugate,
@@ -1386,7 +1381,7 @@ void fill_hartree_local_coefficients(
 
 #pragma omp parallel
     {
-        // Work buffers of this thread: M^P_{ov}(k, k) of one k point, [P][(o v)].
+        // Work buffer of this thread for one hole k point, [P][(o v)].
         std::vector<Complex> hartree_k_coefficients(hartree_auxiliary_total * hartree_pair_width);
         std::vector<Complex> hartree_left_product_work;
         std::vector<Complex> hartree_right_product_work;
@@ -1401,9 +1396,9 @@ void fill_hartree_local_coefficients(
             const int hartree_k = static_cast<int>(
                 static_cast<std::size_t>(hartree_local_to_global[hartree_run_begin])
                 / hartree_pair_width);
-            // M^P_{ov}(k, k) = sum_s conj(c_k(o,s)) C_k(P,s,v) + sum_s conj(C_k(P,s,o)) c_k(v,s)
+            const int electron = opposite ? momentum.minus(hartree_k) : momentum.plus(hartree_k);
             hartree_store.write_pair_coefficients(
-                hartree_k, hartree_k, false, true, hartree_conjugate,
+                hartree_k, electron, false, true, hartree_conjugate,
                 hartree_k_coefficients.data(), hartree_pair_width, 0,
                 hartree_left_product_work, hartree_right_product_work);
             for (std::size_t hartree_local = hartree_run_begin; hartree_local < hartree_run_end;
@@ -1424,10 +1419,18 @@ void fill_hartree_local_coefficients(
     }
 }
 
-// Screened blocks of a chunk of k pairs (k1, k2) that share W(q), q = k2 - k1.
+KPoint screened_transfer(KPoint transfer, bool is_a, const ExcitonMomentum &momentum,
+                         const std::array<int, 3> &mesh)
+{
+    if (is_a || !momentum.finite()) return transfer;
+    for (int d = 0; d < 3; ++d) transfer[d] -= momentum.q()[d];
+    return canonical_uniform_q(transfer, mesh);
+}
+
+// A uses q = k2 - k1, B uses q = k2 - k1 - Q, a constant shift per group.
 // With M the MO-pair coefficients of KernelCoefficientStore:
-//   left  L[P][(p, m1 m2)] = M^P_{m1 m2}(k2, k1)        A: (m1 m2) = (j i),  B: (b i)
-//   right R[Q][(p, m3 m4)] = conj(M^Q_{m3 m4}(k2, k1))  A: (m3 m4) = (b a),  B: (j a)
+//   L: (j i) at (k2,k1) for A, (b i) at (k2-Q,k1) for B
+//   R: conjugate of (b a) at (k2+Q,k1+Q) for A, (j a) at (k2,k1+Q) for B
 //   T_p[(m1 m2)][(m3 m4)] = sum_{PQ} L[P][(p, m1 m2)] W_PQ(q) R[Q][(p, m3 m4)]
 // for every pair p of the chunk. W is contracted with the narrower side, for
 // all pairs of the chunk in one product:
@@ -1440,6 +1443,7 @@ void fill_hartree_local_coefficients(
 // when the chunks are distributed over OpenMP threads.
 void compute_screened_chunk_blocks(
     const KernelCoefficientStore &screened_store,
+    const ExcitonMomentum &momentum,
     const std::vector<Complex> &screened_interaction_q,
     const KernelPair *screened_chunk_pairs, const std::size_t screened_chunk_size,
     const bool is_a, const bool screened_use_hermitian,
@@ -1480,13 +1484,15 @@ void compute_screened_chunk_blocks(
         const int screened_k2 = screened_chunk_pairs[screened_pair].kernel_k2;
         // L[P][(p, m1 m2)] = M^P_{m1 m2}(k2, k1)
         screened_store.write_pair_coefficients(
-            screened_k2, screened_k1, screened_m1_is_virtual, screened_m2_is_virtual, false,
+            is_a ? screened_k2 : momentum.minus(screened_k2), screened_k1,
+            screened_m1_is_virtual, screened_m2_is_virtual, false,
             screened_left_coefficients.data(), screened_left_stride,
             screened_pair * screened_left_width,
             screened_left_product_work, screened_right_product_work);
         // R[Q][(p, m3 m4)] = conj(M^Q_{m3 m4}(k2, k1))
         screened_store.write_pair_coefficients(
-            screened_k2, screened_k1, screened_m3_is_virtual, screened_m4_is_virtual, true,
+            is_a ? momentum.plus(screened_k2) : screened_k2, momentum.plus(screened_k1),
+            screened_m3_is_virtual, screened_m4_is_virtual, true,
             screened_right_coefficients.data(), screened_right_stride,
             screened_pair * screened_right_width,
             screened_left_product_work, screened_right_product_work);
@@ -1854,13 +1860,7 @@ void MolecularLri::add_batched_screened(std::vector<Complex> &matrix,
             if (screened_use_hermitian
                 && !retain_screened_k_pair(screened_k_pair.first, screened_k_pair.second))
                 continue;
-            KPoint transfer = screened_q;
-            if (!is_a && momentum_.finite())
-            {
-                for (int d = 0; d < 3; ++d) transfer[d] -= momentum_.q()[d];
-                transfer = canonical_uniform_q(transfer, fine_qmesh_);
-            }
-            screened_pair_q.push_back(transfer);
+            screened_pair_q.push_back(screened_transfer(screened_q, is_a, momentum_, fine_qmesh_));
             screened_pair_k.push_back(screened_k_pair);
         }
     const unsigned long long screened_batches =
@@ -1886,6 +1886,13 @@ void MolecularLri::add_batched_screened(std::vector<Complex> &matrix,
         build_auxiliary_layout(lr_.list_J, lr_.Csk_ao_mo, lr_.k_indices);
     const std::size_t screened_auxiliary_rows = screened_row_layout.total;
     const std::size_t screened_auxiliary_columns = screened_column_layout.total;
+    // The local W block can be rectangular. Compare the multiply counts
+    // for (L^T W) R and L^T (W R), including the second product. For a
+    // square block this contracts W with the narrower MO pair index first.
+    const double rows = screened_auxiliary_rows, cols = screened_auxiliary_columns;
+    const double left = screened_left_width, right = screened_right_width;
+    const bool contract_left = rows * cols * left + cols * left * right
+                             < rows * cols * right + rows * left * right;
 
     std::vector<Complex> screened_interaction_q;
     auto screened_interaction_q_memory =
@@ -1896,9 +1903,8 @@ void MolecularLri::add_batched_screened(std::vector<Complex> &matrix,
     std::vector<Complex> screened_right_coefficients;
     auto screened_right_coefficients_memory =
         watch_memory("screened_right_coefficients", screened_right_coefficients);
-    std::vector<Complex> screened_contracted_right;
-    auto screened_contracted_right_memory =
-        watch_memory("screened_contracted_right", screened_contracted_right);
+    std::vector<Complex> screened_contracted;
+    auto screened_contracted_memory = watch_memory("screened_contracted", screened_contracted);
     std::vector<Complex> screened_pair_product;
     auto screened_pair_product_memory =
         watch_memory("screened_pair_product", screened_pair_product);
@@ -1955,17 +1961,27 @@ void MolecularLri::add_batched_screened(std::vector<Complex> &matrix,
                 screened_seconds_coefficients += MPI_Wtime() - screened_coefficients_start;
 
                 const double screened_gemm_start = MPI_Wtime();
-                screened_contracted_right.resize(screened_auxiliary_rows * screened_right_width);
                 screened_pair_product.resize(screened_left_width * screened_right_width);
-                // D[P][(m3 m4)] = sum_Q W_PQ(q) C^Q_{m3 m4}
-                row_major_gemm('N', 'N', screened_auxiliary_rows, screened_right_width,
-                               screened_auxiliary_columns, screened_interaction_q.data(),
-                               screened_right_coefficients.data(),
-                               screened_contracted_right.data());
-                // T[(m1 m2)][(m3 m4)] = sum_P C^P_{m1 m2} D[P][(m3 m4)]
-                row_major_gemm('T', 'N', screened_left_width, screened_right_width,
-                               screened_auxiliary_rows, screened_left_coefficients.data(),
-                               screened_contracted_right.data(), screened_pair_product.data());
+                if (contract_left)
+                {
+                    screened_contracted.resize(screened_auxiliary_columns * screened_left_width);
+                    row_major_gemm('T', 'N', screened_left_width, screened_auxiliary_columns,
+                                   screened_auxiliary_rows, screened_left_coefficients.data(),
+                                   screened_interaction_q.data(), screened_contracted.data());
+                    row_major_gemm('N', 'N', screened_left_width, screened_right_width,
+                                   screened_auxiliary_columns, screened_contracted.data(),
+                                   screened_right_coefficients.data(), screened_pair_product.data());
+                }
+                else
+                {
+                    screened_contracted.resize(screened_auxiliary_rows * screened_right_width);
+                    row_major_gemm('N', 'N', screened_auxiliary_rows, screened_right_width,
+                                   screened_auxiliary_columns, screened_interaction_q.data(),
+                                   screened_right_coefficients.data(), screened_contracted.data());
+                    row_major_gemm('T', 'N', screened_left_width, screened_right_width,
+                                   screened_auxiliary_rows, screened_left_coefficients.data(),
+                                   screened_contracted.data(), screened_pair_product.data());
+                }
                 screened_seconds_gemm += MPI_Wtime() - screened_gemm_start;
 
                 RI::Tensor<Complex> screened_block({nocc, nvirt, nocc, nvirt});
@@ -2038,13 +2054,8 @@ void MolecularLri::add_shared_hartree(std::vector<Complex> &matrix,
     // Hartree kernel with all atoms on this rank, written directly into the
     // block-cyclic part owned by this rank (no block exchange between ranks).
     // Global row r = (k1, i a), global column c = (k2, j b):
-    //   A^H[r][c] = f sum_{PQ} conj(M^P_{ia}(k1,k1)) V_PQ(q=0) M^Q_{jb}(k2,k2)
-    //   B^H[r][c] = f sum_{PQ} conj(M^P_{ia}(k1,k1)) V_PQ(q=0) conj(M^Q_{jb}(k2,k2))
-    // with f = coefficient * (Hartree -> Rydberg) / nk as in transform_k_2dlocal.
-    // Step 1: Y[r][P] = conj(M^P_{ia}(k1,k1))            for the local rows
-    // Step 2: X[c][Q] = M^Q_{jb}(k2,k2) (B: conjugated)  for a batch of local columns
-    // Step 3: D[c][P] = sum_Q X[c][Q] V_PQ(0)
-    // Step 4: matrix[r][c] += f sum_P Y[r][P] D[c][P]
+    // Rows use conj(M(k1,k1+Q)). Columns use M(k2,k2+Q) for A,
+    // conj(M(k2,k2-Q)) for B. Both contractions use V(Q).
     const std::size_t hartree_pair_width = static_cast<std::size_t>(pair_dimension_);
     const std::size_t hartree_auxiliary_total = kernel_coefficients_.auxiliary_total();
     const std::size_t hartree_local_rows = static_cast<std::size_t>(descriptor.m_loc());
@@ -2068,8 +2079,8 @@ void MolecularLri::add_shared_hartree(std::vector<Complex> &matrix,
                   << hartree_columns_per_batch << " columns per batch" << std::endl;
 
     const AuxiliaryLayout hartree_layout = build_store_auxiliary_layout(kernel_coefficients_);
-    std::vector<Complex> hartree_coulomb_q0;
-    auto hartree_coulomb_q0_memory = watch_memory("hartree_coulomb_q0", hartree_coulomb_q0);
+    std::vector<Complex> hartree_coulomb_q;
+    auto hartree_coulomb_q_memory = watch_memory("hartree_coulomb_q", hartree_coulomb_q);
     const Complex *hartree_coulomb_values = nullptr;
     std::vector<Complex> hartree_row_coefficients;
     auto hartree_row_coefficients_memory =
@@ -2086,7 +2097,7 @@ void MolecularLri::add_shared_hartree(std::vector<Complex> &matrix,
     double hartree_seconds_gemm = 0.0;
     if (hartree_local_rows > 0 && hartree_local_columns > 0)
     {
-        // V_PQ(q=0) = sum_R V_PQ(R), all atom pairs.
+        // Fourier transform the bare interaction once for this sector.
         const double hartree_interaction_start = MPI_Wtime();
         if (use_shared_interaction_)
         {
@@ -2098,15 +2109,17 @@ void MolecularLri::add_shared_hartree(std::vector<Complex> &matrix,
         }
         else
         {
-            build_dense_interaction_q(lr_.lrik, "Vs_", KPoint{0.0, 0.0, 0.0}, {},
-                                      hartree_layout, hartree_layout, hartree_coulomb_q0);
-            hartree_coulomb_values = hartree_coulomb_q0.data();
+            build_dense_interaction_q(lr_.lrik, "Vs_", momentum_.q(), {},
+                                      hartree_layout, hartree_layout, hartree_coulomb_q,
+                                      options_.bse_w_boundary_average && momentum_.finite()
+                                          ? &dataset_.pbc.period_array : nullptr);
+            hartree_coulomb_values = hartree_coulomb_q.data();
         }
         hartree_seconds_interaction += MPI_Wtime() - hartree_interaction_start;
 
-        // Step 1: Y[r][P] = conj(M^P_{ia}(k1,k1))
+        // Step 1: Y[r][P] = conj(M^P_{ia}(k1,k1+Q))
         const double hartree_row_start = MPI_Wtime();
-        fill_hartree_local_coefficients(kernel_coefficients_, descriptor.l2g_r(), 0,
+        fill_hartree_local_coefficients(kernel_coefficients_, momentum_, false, descriptor.l2g_r(), 0,
                                         hartree_local_rows, hartree_pair_width, true,
                                         hartree_row_coefficients);
         hartree_seconds_coefficients += MPI_Wtime() - hartree_row_start;
@@ -2119,9 +2132,9 @@ void MolecularLri::add_shared_hartree(std::vector<Complex> &matrix,
                 hartree_column_begin + hartree_columns_per_batch, hartree_local_columns);
             const std::size_t hartree_batch_columns = hartree_column_end - hartree_column_begin;
 
-            // Step 2: X[c][Q] = M^Q_{jb}(k2,k2) for A, conj(M^Q_{jb}(k2,k2)) for B
+            // Step 2: X[c][Q] = M^Q_{jb}(k2,k2+Q) for A, conj(M^Q_{jb}(k2,k2-Q)) for B
             const double hartree_column_start = MPI_Wtime();
-            fill_hartree_local_coefficients(kernel_coefficients_, descriptor.l2g_c(),
+            fill_hartree_local_coefficients(kernel_coefficients_, momentum_, !is_a, descriptor.l2g_c(),
                                             hartree_column_begin, hartree_column_end,
                                             hartree_pair_width, !is_a,
                                             hartree_column_coefficients);
@@ -2129,7 +2142,7 @@ void MolecularLri::add_shared_hartree(std::vector<Complex> &matrix,
 
             const double hartree_gemm_start = MPI_Wtime();
             hartree_contracted_columns.resize(hartree_batch_columns * hartree_auxiliary_total);
-            // Step 3: D[c][P] = sum_Q X[c][Q] V_PQ(0)
+            // Step 3: D[c][P] = sum_Q X[c][Q] V_PQ(Q_exc)
             row_major_gemm_strided('N', 'T', hartree_batch_columns, hartree_auxiliary_total,
                                    hartree_auxiliary_total, Complex(1.0, 0.0),
                                    hartree_column_coefficients.data(), hartree_auxiliary_total,
@@ -2150,7 +2163,7 @@ void MolecularLri::add_shared_hartree(std::vector<Complex> &matrix,
         }
     }
     report_rank_seconds(descriptor.comm(), "RI shared Hartree",
-                        {"V(q=0)", "MO coefficients", "gemm"},
+                        {"V(Q)", "MO coefficients", "gemm"},
                         {hartree_seconds_interaction, hartree_seconds_coefficients,
                          hartree_seconds_gemm});
 }
@@ -2363,9 +2376,10 @@ void MolecularLri::add_shared_screened(std::vector<Complex> &matrix,
                     }
                     else
                     {
-                        build_dense_interaction_q(
-                            lr_.lrik, "Ws_", kernel_q_point(screened_q_index, fine_qmesh_),
-                            correct_w_, screened_layout, screened_layout, screened_interaction_q);
+                        const auto transfer = screened_transfer(
+                            kernel_q_point(screened_q_index, fine_qmesh_), is_a, momentum_, fine_qmesh_);
+                        build_dense_interaction_q(lr_.lrik, "Ws_", transfer, correct_w_,
+                                                  screened_layout, screened_layout, screened_interaction_q);
                     }
                     screened_seconds_interaction += MPI_Wtime() - screened_interaction_start;
                     screened_cached_q_index = screened_q_index;
@@ -2422,7 +2436,7 @@ void MolecularLri::add_shared_screened(std::vector<Complex> &matrix,
                         try
                         {
                             compute_screened_chunk_blocks(
-                                kernel_coefficients_, screened_interaction_q,
+                                kernel_coefficients_, momentum_, screened_interaction_q,
                                 screened_pairs.data() + screened_group_begin + screened_chunk_begin,
                                 screened_chunk_size, is_a, screened_use_hermitian,
                                 screened_left_coefficients[screened_thread],

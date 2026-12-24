@@ -482,6 +482,7 @@ S(E) = \sum_n f_n \,\frac{1}{\pi}\,\frac{\gamma}{(E-\Omega_n)^2 + \gamma^2} .
 <div class="opt" id="bse_memory_optimized"><h3><a href="#bse_memory_optimized">bse_memory_optimized</a></h3>
 <p class="meta"><b>boolean</b> · default <code>true</code></p>
 <p>Frees the BSE matrix as soon as it has been diagonalized and builds the RI contractions in batches instead of all at once. Leave it on; <code>false</code> is the old behaviour for comparison.</p>
+<p>At finite momentum, a uniform mesh with enough k pairs and complete atom and wavefunction data on each rank can share transformed RI coefficients within a node. The driver groups screened products by transfer, shifts the transfer by &minus;Q for the coupling block and evaluates V(Q) from real-space blocks. It retains the rank-local interaction maps. Ranks with incomplete atom sets use the LibRI decomposition. Both paths choose the order of the two screened matrix products based on their dimensions.</p>
 </div>
 
 <div class="opt" id="bse_ri_batch_blocks"><h3><a href="#bse_ri_batch_blocks">bse_ri_batch_blocks</a></h3>

@@ -40,8 +40,8 @@ std::vector<Complex> apply_wavefunction_gauge(
 class MolecularLri
 {
 public:
-    // Callers supplying C, V and W as tensor maps need the LibRI path
-    // even on meshes eligible for the dataset's node-shared storage.
+    // Tensor maps may share the transformed coefficients, but supply
+    // their own C, V and W instead of reading the dataset stores.
     enum class InputSource { dataset, tensor_maps };
     // Only a scan needs every electron k on ranks owning a hole pair.
     // A coupled solve needs the union for Q and -Q on the local pairs.
@@ -153,7 +153,7 @@ private:
     // coefficients of all k are stored once per node in shared memory.
     // Collective; true if every rank holds all wavefunctions and, where the
     // path still reads LibRI's rank-local maps, all atoms.
-    bool select_shared_kernel() const;
+    bool select_shared_kernel(bool shared_interactions) const;
     // True if the input options allow W(R) in the node-shared store.
     bool interaction_options_allow_sharing() const;
     // AO->MO transform of this rank's share of k into kernel_coefficients_.
@@ -162,8 +162,6 @@ private:
     // kernel_fill_first + kernel_fill_count), straight from LibRPA's real RI
     // tensors; releases those tensors afterwards.
     void fill_kernel_coefficients_from_real(int kernel_fill_first, int kernel_fill_count);
-    // True if W(R) can be kept in the node-shared store (see shares_interactions()).
-    bool select_shared_interaction() const;
     // Move this rank's W(R) blocks into screened_cells_. Collective.
     void fill_screened_cells(TensorMap<Complex> &screened_owned_blocks);
     void add_shared_hartree(std::vector<Complex> &matrix,
