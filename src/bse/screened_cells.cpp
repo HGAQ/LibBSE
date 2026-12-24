@@ -87,11 +87,11 @@ void add_scaled_complex_values(const Complex screened_factor,
 
 void ScreenedCellStore::allocate(
     MPI_Comm screened_comm, const std::array<int, 3> &screened_period,
-    const std::vector<std::size_t> &screened_atom_auxiliary_counts)
+    const std::vector<std::size_t> &screened_atom_auxiliary_counts, const char *label)
 {
     for (int axis = 0; axis < 3; ++axis)
         if (screened_period[axis] <= 0)
-            throw std::invalid_argument("the W(R) store needs a positive BvK period");
+            throw std::invalid_argument("the interaction store needs a positive BvK period");
     screened_period_ = screened_period;
     screened_atom_auxiliary_counts_ = screened_atom_auxiliary_counts;
     screened_atom_auxiliary_offsets_.clear();
@@ -107,7 +107,7 @@ void ScreenedCellStore::allocate(
         * static_cast<std::size_t>(screened_period_[2]);
     screened_cell_stride_ = screened_auxiliary_total_ * screened_auxiliary_total_;
     screened_cell_values_.allocate(screened_comm, screened_cell_count * screened_cell_stride_,
-                                   "screened_cell_values");
+                                   label);
 }
 
 void ScreenedCellStore::release()
@@ -146,7 +146,7 @@ void ScreenedCellStore::store_pair_block(int screened_iat, int screened_jat,
         || static_cast<std::size_t>(screened_iat) >= screened_atom_auxiliary_counts_.size()
         || screened_jat < 0
         || static_cast<std::size_t>(screened_jat) >= screened_atom_auxiliary_counts_.size())
-        throw std::out_of_range("W(R) block of an unknown atom");
+        throw std::out_of_range("interaction block of an unknown atom");
     const std::size_t screened_block_rows =
         screened_atom_auxiliary_counts_[static_cast<std::size_t>(screened_iat)];
     const std::size_t screened_block_columns =
@@ -155,7 +155,7 @@ void ScreenedCellStore::store_pair_block(int screened_iat, int screened_jat,
         || screened_pair_block.shape[0] != screened_block_rows
         || screened_pair_block.shape[1] != screened_block_columns)
         throw std::runtime_error(
-            "W(R) block of atoms " + std::to_string(screened_iat) + ", "
+            "interaction block of atoms " + std::to_string(screened_iat) + ", "
             + std::to_string(screened_jat)
             + " does not match the auxiliary sizes of its atoms");
 

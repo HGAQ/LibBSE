@@ -410,6 +410,7 @@ out_bse_eigenvectors  false</pre>
 <p class="meta"><b>three fractional reciprocal coordinates</b> · default <code>0 0 0</code></p>
 <p>Exciton momentum Q pairs a hole at k with an electron at k+Q. Enter decimals or fractions. For example, <code>bse_q 1/3 0 0</code> requires a multiple of three points along the first direction. Translation by Q must permute the complete uniform BSE mesh.</p>
 <p>At finite Q the driver supports static TDA, full BSE and independent-particle transitions. Interacting channels require <a href="#bse_memory_optimized"><code>bse_memory_optimized true</code></a> and a positive <a href="#bse_ri_batch_blocks"><code>bse_ri_batch_blocks</code></a>. Use a separate output directory for each Q. Use <code>bse_solver elpa</code> for finite Q. The driver skips vertical optical spectra. Lanczos optics, spectrum restarts and dynamical corrections require Q = 0.</p>
+<p>On the shared-kernel path a static W(R) can be stored once per node, with its own interpolation period. The screened A and B kernels sample W at l−k and l−k−Q, respectively. The shared file reader takes V(Q) directly on the SCF mesh. For a Q between mesh points it interpolates the node-shared V(R) on the SCF cell. Look for <code>RI interaction storage</code> in the log. Long-range subtraction and dynamical screening keep rank-local W blocks.</p>
 </div>
 
 <div class="opt" id="bse_tda"><h3><a href="#bse_tda">bse_tda</a></h3>

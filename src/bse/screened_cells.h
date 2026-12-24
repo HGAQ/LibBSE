@@ -14,6 +14,7 @@
 namespace libbse
 {
 
+// Also used for bare V(R), with the SCF period and its own window.
 // Screened interaction W_{PQ}(R) of ALL auxiliary functions (all atoms) on
 // the BvK cells, stored once per compute node (MPI shared memory).
 //
@@ -37,7 +38,8 @@ class ScreenedCellStore
 public:
     // Collective over screened_comm. The values are not initialized.
     void allocate(MPI_Comm screened_comm, const std::array<int, 3> &screened_period,
-                  const std::vector<std::size_t> &screened_atom_auxiliary_counts);
+                  const std::vector<std::size_t> &screened_atom_auxiliary_counts,
+                  const char *label = "screened_cell_values");
     // Collective over the ranks of one node.
     void release();
     bool allocated() const { return screened_cell_values_.allocated(); }

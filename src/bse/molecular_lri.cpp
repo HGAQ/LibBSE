@@ -12,6 +12,7 @@
 #include <RI/global/Array_Operator.h>
 #include <RI/global/Blas_Interface.h>
 #include <RI/ri/LRI_Cal_Aux.h>
+#include <RI/ri/RI_Tools.h>
 #include <RI/distribute/Divide_Atoms.h>
 
 #include <malloc.h>
@@ -248,7 +249,7 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
     }
     memory_ = std::make_unique<MemoryWatch>([this](MemoryVisitor &v) {
         visit_memory(v, w_boundary_tensors_, "LibRI.w_boundary_tensors");
-        visit_memory(v, hartree_coulomb_gamma_, "hartree_coulomb_gamma");
+        visit_memory(v, hartree_coulomb_, "hartree_coulomb");
         visit_memory(v, lr_.map_psi, "LibRI.wavefunctions");
         visit_memory(v, lr_.Csk_ao_mo, "LibRI.Csk_ao_mo");
         for (const auto &entry : lr_.lrik.data_pool)
@@ -265,9 +266,7 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
          ++kernel_atom)
         kernel_all_atoms_.push_back(kernel_atom);
     // The transformed coefficients depend on k but not on exciton momentum.
-    // Only the interaction store assumes a single, vertical V(Gamma).
     const bool share_interactions = source == InputSource::dataset
-        && scope_ == MomentumScope::single && !momentum_.finite()
         && interaction_options_allow_sharing();
     use_shared_kernel_ = select_shared_kernel(share_interactions);
     // The shared kernel transforms LibRPA's real RI tensors itself. Analytic
@@ -277,12 +276,11 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
         use_shared_kernel_ && source == InputSource::dataset
         && !(options_.screens_with_chi0() && options_.chi0_headwing);
     use_shared_interaction_ = use_shared_kernel_ && share_interactions;
-    // The file reader's Gamma-only shortcut is independent of the W(R)
-    // layout. A static screened interaction can be reused for all Q.
+    // A static screened interaction can be reused for all Q.
     share_screened_ = use_shared_kernel_ && options_.requires_screened()
         && !options_.bse_2d_lr_correction && !options_.bse_3d_lr_correction
         && !(options_.bse_plasma_energy_ev > 0);
-    if (share_screened_)
+    if (use_shared_kernel_)
         interaction_ownership_ = build_interaction_ownership(
             dataset_.comm_h.comm, static_cast<int>(dataset_.atoms.size()),
             dataset_.pbc.Rlist.size());
@@ -293,10 +291,6 @@ MolecularLri::MolecularLri(librpa_int::Dataset &dataset,
                           ? "k pairs by transfer q, node-shared AO->MO coefficients"
                           : "LibRI atom and k blocks")
                   << std::endl;
-        if (use_shared_interaction_)
-            std::cout << "RI interaction storage: node-shared W(R), V(q=0) only" << std::endl;
-        else if (share_screened_)
-            std::cout << "RI interaction storage: node-shared W(R)" << std::endl;
     }
 }
 
@@ -313,9 +307,18 @@ bool MolecularLri::interaction_options_allow_sharing() const
     return true;
 }
 
-void MolecularLri::set_hartree_coulomb_gamma(std::vector<Complex> &&hartree_coulomb_gamma)
+void MolecularLri::set_hartree_coulomb_q(std::vector<Complex> &&values)
 {
-    hartree_coulomb_gamma_ = std::move(hartree_coulomb_gamma);
+    if (scope_ == MomentumScope::all)
+        throw std::logic_error("a momentum scan needs V(R) or a V(Q) lookup");
+    hartree_coulomb_ = std::move(values);
+}
+
+void MolecularLri::set_bare_lookup(BareLookup lookup)
+{
+    if (!use_shared_kernel_)
+        throw std::logic_error("a V(Q) lookup needs the shared kernel");
+    bare_lookup_ = std::move(lookup);
 }
 
 bool MolecularLri::select_shared_kernel(bool shared_interactions) const
@@ -334,7 +337,7 @@ bool MolecularLri::select_shared_kernel(bool shared_interactions) const
     // The shared path sums all atom pairs on every rank and reads the
     // wavefunctions of all k points on every rank. With W(R) in the
     // node-shared store it takes nothing from LibRI's rank-local maps (real
-    // RI tensors, V(q=0), W(R) store), so any number of atoms works. Every
+    // RI tensors, V(Q) or shared V(R), W(R) store), so any number of atoms works. Every
     // other case reads LibRI's V(R)/W(R) maps or its complex coefficient
     // copy, which hold only the atoms LibRI gave to the rank: those cases
     // need all atoms on every rank (many k points, few atoms).
@@ -359,6 +362,13 @@ void MolecularLri::set_momentum(const KPoint &q)
     ExcitonMomentum next(lr_.kindex_map, q);
     if (scope_ == MomentumScope::paired && !momentum_.same_pair(next))
         throw std::invalid_argument("paired momentum scope only covers Q and -Q");
+    if (next.q() != momentum_.q())
+    {
+        // The native fixed-Q reader uses a real inverse transform so the
+        // paired sector has V(-Q) = conj(V(Q)). Tensor input can be complex.
+        if (bare_cells_.allocated()) hartree_coulomb_.clear();
+        else for (auto &value : hartree_coulomb_) value = std::conj(value);
+    }
     momentum_ = std::move(next);
 }
 
@@ -449,10 +459,18 @@ void MolecularLri::initialize(TensorMap<Complex> &Cs_in,
         lr_.set_Cs(Cs_in, PARAM.constants.cs_threshold, set_ij, all_atoms);
     libbse::MemoryTracker::instance().checkpoint();
     Cs_in.clear();
-    // Shared-interaction mode: no V(R) map (hartree_coulomb_gamma_ holds
-    // V(q=0)), and W(R) goes into the node-shared store instead of LibRI.
-    if (!use_shared_interaction_)
+    if (!use_shared_kernel_)
         lr_.set_Vs(Vs_in, PARAM.constants.coulomb_threshold, set_i, set_j);
+    else if (!bare_lookup_ && hartree_coulomb_.empty() && options_.requires_hartree())
+        fill_interaction_cells(bare_cells_, Vs_in, dataset_.pbc.period_array, false);
+    if (use_shared_kernel_ && dataset_.comm_h.myid == 0)
+    {
+        std::cout << "RI interaction storage: "
+                  << (share_screened_ ? "node-shared W(R)" : "local or unused W(R)")
+                  << (!options_.requires_hartree() ? ", no Hartree kernel"
+                      : bare_cells_.allocated() ? ", node-shared V(R)"
+                      : ", direct V(Q)") << std::endl;
+    }
     libbse::MemoryTracker::instance().checkpoint();
     Vs_in.clear();
     if (write_screened)
@@ -463,7 +481,7 @@ void MolecularLri::initialize(TensorMap<Complex> &Cs_in,
         screened_cells_.wait_for_node();
     }
     else if (share_screened_)
-        fill_screened_cells(Ws_in);
+        fill_interaction_cells(screened_cells_, Ws_in, screened_period_, use_shared_interaction_);
     else if (options_.requires_screened())
         lr_.set_Ws(Ws_in, PARAM.constants.coulomb_threshold, set_i, set_j);
     libbse::MemoryTracker::instance().checkpoint();
@@ -729,13 +747,19 @@ void MolecularLri::fill_kernel_coefficients_from_real(int kernel_fill_first,
     dataset_.cs_data.clear();
 }
 
-void MolecularLri::fill_screened_cells(TensorMap<Complex> &screened_owned_blocks)
+void MolecularLri::fill_interaction_cells(ScreenedCellStore &store,
+                                           TensorMap<Complex> &screened_owned_blocks,
+                                           const Cell &period, bool reader_owns_blocks)
 {
-    // W(R) has its own period, possibly coarser than the orbital grid.
-    screened_cells_.allocate(dataset_.comm_h.comm, screened_period_,
-                             dataset_.basis_aux.get_atom_nbs());
-    screened_cells_.zero_local_share();
-    screened_cells_.wait_for_node();
+    // Tensor maps can contain several images of the same (I,J,R).
+    // Fold them as in LibRI before assigning one writer per destination.
+    // The distributed reader already supplies a unique block for each cell.
+    if (!reader_owns_blocks)
+        screened_owned_blocks = RI::RI_Tools::cal_period(screened_owned_blocks, period);
+    store.allocate(dataset_.comm_h.comm, period, dataset_.basis_aux.get_atom_nbs(),
+                   &store == &bare_cells_ ? "bare_cell_values" : "screened_cell_values");
+    store.zero_local_share();
+    store.wait_for_node();
 
     // Flat list of this rank's blocks for the threaded copy.
     std::vector<int> screened_owned_row_atoms;
@@ -745,7 +769,7 @@ void MolecularLri::fill_screened_cells(TensorMap<Complex> &screened_owned_blocks
     {
         // The file reader already assigned a unique writer per (I,J,R).
         // With replicated maps, select a single writer per row instead.
-        if (!use_shared_interaction_ && !owns_cell_row(screened_iat)) continue;
+        if (!reader_owns_blocks && !owns_cell_row(screened_iat)) continue;
         for (const auto &[screened_key, screened_tensor] : screened_atom_blocks)
         {
             screened_owned_row_atoms.push_back(screened_iat);
@@ -764,7 +788,7 @@ void MolecularLri::fill_screened_cells(TensorMap<Complex> &screened_owned_blocks
         // An exception must not leave the OpenMP region.
         try
         {
-            screened_cells_.store_pair_block(
+            store.store_pair_block(
                 screened_owned_row_atoms[screened_owned_index],
                 screened_owned_keys[screened_owned_index]->first,
                 screened_owned_keys[screened_owned_index]->second,
@@ -782,13 +806,13 @@ void MolecularLri::fill_screened_cells(TensorMap<Complex> &screened_owned_blocks
     MPI_Allreduce(MPI_IN_PLACE, &screened_copy_error, 1, MPI_INT, MPI_MAX, dataset_.comm_h.comm);
     if (screened_copy_error)
     {
-        screened_cells_.release();
+        store.release();
         throw std::runtime_error(screened_copy_error_message.empty()
-                                     ? "invalid shared W(R) block on another rank"
+                                     ? "invalid shared interaction block on another rank"
                                      : screened_copy_error_message);
     }
     screened_owned_blocks.clear();
-    screened_cells_.wait_for_node();
+    store.wait_for_node();
 }
 
 void MolecularLri::build_exact_q_map()
@@ -2102,9 +2126,6 @@ void MolecularLri::add_shared_hartree(std::vector<Complex> &matrix,
                   << hartree_local_columns << " local matrix on rank 0, "
                   << hartree_columns_per_batch << " columns per batch" << std::endl;
 
-    const AuxiliaryLayout hartree_layout = build_store_auxiliary_layout(kernel_coefficients_);
-    std::vector<Complex> hartree_coulomb_q;
-    auto hartree_coulomb_q_memory = watch_memory("hartree_coulomb_q", hartree_coulomb_q);
     const Complex *hartree_coulomb_values = nullptr;
     std::vector<Complex> hartree_row_coefficients;
     auto hartree_row_coefficients_memory =
@@ -2123,22 +2144,21 @@ void MolecularLri::add_shared_hartree(std::vector<Complex> &matrix,
     {
         // Fourier transform the bare interaction once for this sector.
         const double hartree_interaction_start = MPI_Wtime();
-        if (use_shared_interaction_)
-        {
-            // Supplied directly as Re V_PQ(q=0) (set_hartree_coulomb_gamma).
-            if (hartree_coulomb_gamma_.size()
-                != hartree_auxiliary_total * hartree_auxiliary_total)
-                throw std::runtime_error("V(q=0) was not set for the Hartree kernel");
-            hartree_coulomb_values = hartree_coulomb_gamma_.data();
-        }
+        if (bare_lookup_)
+            hartree_coulomb_values = bare_lookup_(momentum_.q());
         else
         {
-            build_dense_interaction_q(lr_.lrik, "Vs_", momentum_.q(), {},
-                                      hartree_layout, hartree_layout, hartree_coulomb_q,
-                                      options_.bse_w_boundary_average && momentum_.finite()
-                                          ? &dataset_.pbc.period_array : nullptr);
-            hartree_coulomb_values = hartree_coulomb_q.data();
+            if (bare_cells_.allocated() && hartree_coulomb_.empty())
+            {
+                const auto &q = momentum_.q();
+                bare_cells_.build_interaction_q_direct(q[0], q[1], q[2],
+                    options_.bse_w_boundary_average && momentum_.finite(), hartree_coulomb_);
+            }
+            if (hartree_coulomb_.size() != hartree_auxiliary_total * hartree_auxiliary_total)
+                throw std::runtime_error("missing Hartree V(Q)");
+            hartree_coulomb_values = hartree_coulomb_.data();
         }
+        if (!hartree_coulomb_values) throw std::runtime_error("invalid V(Q) lookup");
         hartree_seconds_interaction += MPI_Wtime() - hartree_interaction_start;
 
         // Step 1: Y[r][P] = conj(M^P_{ia}(k1,k1+Q))
@@ -2712,9 +2732,11 @@ void MolecularLri::replace_screened(TensorMap<Complex> &screened)
     screened.clear();
 }
 
-void MolecularLri::release_hartree_coulomb_gamma()
+void MolecularLri::release_hartree_coulomb()
 {
-    std::vector<Complex>().swap(hartree_coulomb_gamma_);
+    bare_lookup_ = {};
+    if (bare_cells_.allocated()) bare_cells_.release();
+    std::vector<Complex>().swap(hartree_coulomb_);
 }
 
 void MolecularLri::release_interactions()
@@ -2727,10 +2749,7 @@ void MolecularLri::release_interactions()
     if (use_shared_kernel_ && !(options_.bse_plasma_energy_ev > 0))
         kernel_coefficients_.release();
     if (share_screened_) screened_cells_.release();
-    if (use_shared_interaction_)
-    {
-        std::vector<Complex>().swap(hartree_coulomb_gamma_);
-    }
+    release_hartree_coulomb();
 }
 
 } // namespace libbse

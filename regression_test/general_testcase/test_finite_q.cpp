@@ -78,6 +78,18 @@ void check(librpa_int::Dataset &ds, double q, bool interpolate = false,
     if (lri.uses_shared_kernel() && !lri.shares_screened_cells())
         throw std::runtime_error("static W(R) was not shared");
     Blocks cs, vs = interaction(2., 0.3), ws = interaction(1., 0.2);
+    if (!interpolate && scope == Scope::all)
+    {
+        // Two equivalent cells must add to the original onsite value,
+        // even when different threads copy the blocks to a shared store.
+        for (Blocks *blocks : {&vs, &ws})
+        {
+            RI::Tensor<Complex> image({1, 1});
+            image(0,0) = .25;
+            blocks->at(0).at({0, {0,0,0}})(0,0) -= image(0,0);
+            (*blocks)[0][{0, {nk,0,0}}] = image;
+        }
+    }
     if (interpolate)
     {
         // Coarse W(0)=1.4, W(1/2)=0.6. The two-cell inverse transform has
@@ -93,6 +105,7 @@ void check(librpa_int::Dataset &ds, double q, bool interpolate = false,
     cs[0][{0,{1,0,0}}] = t;
     // A writer may be the only node rank holding a row.
     if (lri.shares_screened_cells() && !lri.owns_cell_row(0)) ws.clear();
+    if (lri.uses_shared_kernel() && !lri.owns_cell_row(0)) vs.clear();
     if (lri.shares_screened_cells() && interpolate && scope == Scope::all)
     {
         ws.clear();
@@ -105,6 +118,8 @@ void check(librpa_int::Dataset &ds, double q, bool interpolate = false,
     }
     else lri.initialize(cs, vs, ws);
 
+    if (lri.uses_shared_kernel() && !lri.shares_bare_cells())
+        throw std::runtime_error("tensor input did not share V(R)");
     auto verify = [&](double q) {
         librpa_int::ArrayDesc desc(ds.blacs_h);
         if (desc.init(nk,nk,1,1,0,0)) throw std::runtime_error("descriptor failed");
@@ -163,8 +178,38 @@ void check(librpa_int::Dataset &ds, double q, bool interpolate = false,
     throw std::runtime_error("single-momentum state allowed a scan");
 }
 
+void check_coulomb_mesh()
+{
+    librpa_int::Dataset ds(MPI_COMM_WORLD);
+    ds.basis_aux = librpa_int::AtomicBasis(std::vector<std::size_t>{1, 1});
+    ds.pbc.set_latvec({8.,0.,0.,0.,8.,0.,0.,0.,8.});
+    ds.pbc.set_period(4, 1, 1);
+    const librpa_int::Vector3_Order<double> plus(.25/8., 0., 0.), minus(-.25/8., 0., 0.);
+    ds.pbc.map_irk_ks[plus] = {plus, minus};
+    const Complex a(2.), b(.2, .4);
+    const std::vector<libbse::CoulombBlockView> v{
+        {0, 0, plus, 1, 1, &a}, {0, 1, plus, 1, 1, &b}, {1, 1, plus, 1, 1, &a}};
+    for (double q : {.25, -.25})
+    {
+        const auto result = LibRPA_API::build_bare_coulomb_q(ds, v, {q, 0., 0.});
+        const Complex off = q > 0 ? b : std::conj(b);
+        if (result != std::vector<Complex>{a, off, std::conj(off), a})
+            throw std::runtime_error("complex bare Coulomb star or reverse pair is incorrect");
+    }
+    if (!LibRPA_API::build_bare_coulomb_q(ds, v, {.125, 0., 0.}).empty())
+        throw std::runtime_error("off-mesh Q must interpolate V(R)");
+    const librpa_int::Vector3_Order<double> zero(0., 0., 0.);
+    ds.pbc.map_irk_ks[zero] = {zero};
+    auto gamma = v;
+    for (auto &block : gamma) block.coulomb_q = zero;
+    if (LibRPA_API::build_bare_coulomb_gamma(ds, gamma)
+        != std::vector<Complex>{a, b.real(), b.real(), a})
+        throw std::runtime_error("Gamma Coulomb must retain the real part");
+}
+
 void run()
 {
+    check_coulomb_mesh();
     librpa_int::Dataset ds(MPI_COMM_WORLD);
     ds.atoms.types[0] = 1;
     ds.atoms.coords[0] = librpa_int::coord_t(0,0,0);

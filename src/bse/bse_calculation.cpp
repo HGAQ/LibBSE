@@ -511,10 +511,6 @@ void run_bse(const InputParameters &options,
         else
             cut_coulomb_views = list_coulomb_blocks(dataset->vq_cut);
     }
-    if (rank == 0)
-        std::cout << (molecular.shares_interactions()
-                          ? "Taking cut Coulomb at q = 0 for the Hartree kernel...\n"
-                          : "Transforming cut Coulomb from q to R...\n");
     TensorMap<Complex> bare;
     auto bare_memory = watch_memory("bare", bare);
     {
@@ -522,11 +518,31 @@ void run_bse(const InputParameters &options,
                           "Transform bare Coulomb q to R", dataset->comm_h.comm);
         if (molecular.shares_interactions())
         {
-            // V(R) is not stored in this mode: the Hartree kernel needs only
-            // sum_R V(R) = Re V(q=0), and the Wc reader adds V(R) cell by cell.
             if (options.requires_hartree())
-                molecular.set_hartree_coulomb_gamma(
-                    LibRPA_API::build_bare_coulomb_gamma(*dataset, cut_coulomb_views));
+            {
+                auto v = LibRPA_API::build_bare_coulomb_q(
+                    *dataset, cut_coulomb_views, qp.momentum.q());
+                if (!v.empty())
+                    molecular.set_hartree_coulomb_q(std::move(v));
+                else
+                {
+                    // Q between SCF mesh points: compute only this node rank's
+                    // rows. The shared cell store centres the periodic images.
+                    const LibRPA_API::BareCoulombCellTransform transform(*dataset, cut_coulomb_views);
+                    for (int i : molecular.local_i_atoms())
+                    {
+                        if (!molecular.owns_cell_row(i)) continue;
+                        for (int j : molecular.local_j_atoms())
+                            for (const auto &r : dataset->pbc.Rlist)
+                            {
+                                const Cell cell{r.x, r.y, r.z};
+                                RI::Tensor<Complex> block({dataset->basis_aux[i], dataset->basis_aux[j]});
+                                transform.add_cell_block(i, j, cell, block);
+                                bare[i][{j, cell}] = std::move(block);
+                            }
+                    }
+                }
+            }
             if (options.screened_format != "librpa_wc")
             {
                 MemoryTracker::instance().checkpoint();
@@ -733,9 +749,9 @@ void run_bse(const InputParameters &options,
                 molecular.add_hartree_a(tda_channel_matrix, descriptor,
                                         tda_channel_coefficients.hartree);
             }
-            // The only Hartree kernel of this run: V(q=0) is not held during
+            // The only Hartree kernel of this run: V(Q) is not held during
             // the screened kernel.
-            molecular.release_hartree_coulomb_gamma();
+            molecular.release_hartree_coulomb();
         }
         add_qp_diagonal(tda_channel_matrix, descriptor, qp, options);
         if (options.requires_screened() && tda_channel_coefficients.screened != 0.0)
@@ -753,10 +769,10 @@ void run_bse(const InputParameters &options,
             ScopedTimer timer(global::profiler, "hartree_a", "LibRI Hartree A", dataset->comm_h.comm);
             molecular.add_hartree_a(hartree_a, descriptor, 1.0);
         }
-        // TDA only: this was the last Hartree kernel, so V(q=0) of the
+        // TDA only: this was the last Hartree kernel, so V(Q) of the
         // shared-interaction mode is not held during the screened kernel.
         if (!options.solve_full())
-            molecular.release_hartree_coulomb_gamma();
+            molecular.release_hartree_coulomb();
 
     }
     if (!tda_assemble_in_place && options.requires_screened())
@@ -776,8 +792,7 @@ void run_bse(const InputParameters &options,
             ScopedTimer timer(global::profiler, "hartree_b", "LibRI Hartree B", dataset->comm_h.comm);
             molecular.add_hartree_b(hartree_b, descriptor, 1.0);
         }
-        // Last Hartree kernel of the full BSE.
-        molecular.release_hartree_coulomb_gamma();
+        if (!distinct_opposite) molecular.release_hartree_coulomb();
 
     }
     if (options.solve_full() && options.requires_screened())
@@ -804,6 +819,7 @@ void run_bse(const InputParameters &options,
         {
             hartree_minus.assign(local_size, Complex{});
             molecular.add_hartree_a(hartree_minus, descriptor, 1.);
+            molecular.release_hartree_coulomb();
         }
         if (options.requires_screened())
         {

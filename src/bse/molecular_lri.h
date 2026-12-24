@@ -18,10 +18,12 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <utility>
 #include <vector>
 
 #define LIBBSE_HAS_MOMENTUM_REUSE 1
 #define LIBBSE_HAS_TENSOR_MAP_INPUT 1
+#define LIBBSE_HAS_SHARED_CELL_INPUT 1
 
 namespace libbse
 {
@@ -68,15 +70,13 @@ public:
         return use_shared_interaction_ ? kernel_all_atoms_ : lr_.list_J;
     }
 
-    // Shared-interaction mode (a part of the shared-kernel path): W(R) is
-    // stored once per node, each W(R) block is built by the one rank named by
-    // interaction_ownership(), and V(R) is not stored (the Hartree kernel
-    // takes V(q=0) from set_hartree_coulomb_gamma()). The W reader must then
-    // return only the owned blocks, and initialize() gets an empty V map.
+    // File-reader mode: one writer per (I,J,R) on each node. The static
+    // W and bare V cell stores can also be used with tensor-map input.
     bool shares_interactions() const { return use_shared_interaction_; }
+    bool shares_bare_cells() const { return bare_cells_.allocated(); }
+    bool shares_screened_cells() const { return share_screened_; }
     // For tensor input and readers returning complete maps, supply at least
     // the indicated atom rows on this node rank. Extra rows are ignored.
-    bool shares_screened_cells() const { return share_screened_; }
     bool owns_cell_row(int atom) const
     {
         return atom % interaction_ownership_.ownership_node_size
@@ -100,11 +100,19 @@ public:
     {
         return interaction_ownership_;
     }
-    // Dense V_PQ(q=0) of all atoms in atom order (row major), in Hartree.
-    void set_hartree_coulomb_gamma(std::vector<Complex> &&hartree_coulomb_gamma);
-    // Free that V(q=0) (N_aux^2 values on every rank). Call after the last
-    // Hartree kernel, so that it is not held while the screened kernel runs.
-    void release_hartree_coulomb_gamma();
+    // Dense V(Q) in atom order, row major, Ha. A fixed sector and its
+    // partner can share one matrix. Scans may instead borrow a matrix
+    // at each Q from a lookup that remains alive until release.
+    void set_hartree_coulomb_q(std::vector<Complex> &&values);
+    using BareLookup = std::function<const Complex *(const KPoint &)>;
+    void set_bare_lookup(BareLookup lookup);
+    void release_hartree_coulomb();
+    // Source compatibility for the original vertical interaction reader.
+    void set_hartree_coulomb_gamma(std::vector<Complex> &&values)
+    {
+        set_hartree_coulomb_q(std::move(values));
+    }
+    void release_hartree_coulomb_gamma() { release_hartree_coulomb(); }
 
     void prepare_2d_lr(const TensorMap<Complex> &bare_coulomb,
                        TensorMap<Complex> &screened_interaction,
@@ -174,8 +182,9 @@ private:
     // kernel_fill_first + kernel_fill_count), straight from LibRPA's real RI
     // tensors; releases those tensors afterwards.
     void fill_kernel_coefficients_from_real(int kernel_fill_first, int kernel_fill_count);
-    // Move this rank's W(R) blocks into screened_cells_. Collective.
-    void fill_screened_cells(TensorMap<Complex> &screened_owned_blocks);
+    // Move this rank's V(R) or W(R) blocks into a node window. Collective.
+    void fill_interaction_cells(ScreenedCellStore &store, TensorMap<Complex> &blocks,
+                                const Cell &period, bool reader_owns_blocks);
     void add_shared_hartree(std::vector<Complex> &matrix,
                             const librpa_int::ArrayDesc &descriptor,
                             double coefficient, bool is_a);
@@ -219,7 +228,9 @@ private:
     InteractionOwnership interaction_ownership_;
     ScreenedCellStore screened_cells_;
     bool screened_auxiliary_compressed_ = false;
-    std::vector<Complex> hartree_coulomb_gamma_;
+    ScreenedCellStore bare_cells_;
+    BareLookup bare_lookup_;
+    std::vector<Complex> hartree_coulomb_;
     RI::LR<int, int, 3, Complex> lr_;
     std::ofstream log_;
     std::unique_ptr<MemoryWatch> memory_;

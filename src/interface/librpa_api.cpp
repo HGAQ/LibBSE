@@ -227,12 +227,29 @@ libbse::TensorMap<libbse::Complex> build_bare_coulomb(
     return coulomb_real_space_output;
 }
 
-std::vector<libbse::Complex> build_bare_coulomb_gamma(
+std::vector<libbse::Complex> build_bare_coulomb_q(
     const librpa_int::Dataset &dataset,
-    const std::vector<libbse::CoulombBlockView> &coulomb_block_views)
+    const std::vector<libbse::CoulombBlockView> &coulomb_block_views,
+    const std::array<double, 3> &momentum)
 {
-    // sum_R V(R) = sum_R Re[(1/N_q) sum_q exp(-2*pi*i*q.R) V(q)] = Re V(q=0):
-    // the sum of the phase over the N_q BvK cells is N_q for q = 0, else 0.
+    // On the SCF mesh the real inverse transform of build_bare_coulomb
+    // followed by the forward transform is [V(Q) + conj(V(-Q))]/2.
+    // This also handles self-inverse Q and inverse-only stars.
+    for (int d = 0; d < 3; ++d)
+    {
+        const double index = momentum[d] * dataset.pbc.period_array[d];
+        if (std::abs(index - std::round(index)) > 1.e-8) return {};
+    }
+    const auto matches = [&](const auto &q, double sign) {
+        for (int d = 0; d < 3; ++d)
+        {
+            const auto &a = dataset.pbc.latvec_array[d];
+            const double delta = q.x*a[0] + q.y*a[1] + q.z*a[2] - sign*momentum[d];
+            if (std::abs(delta - std::round(delta)) > 1.e-8) return false;
+        }
+        return true;
+    };
+
     const std::vector<std::size_t> coulomb_atom_auxiliary_counts =
         dataset.basis_aux.get_atom_nbs();
     const std::size_t coulomb_atom_count = coulomb_atom_auxiliary_counts.size();
@@ -259,20 +276,20 @@ std::vector<libbse::Complex> build_bare_coulomb_gamma(
                                + static_cast<std::size_t>(coulomb_block_view.coulomb_jat)] = 1;
     }
 
-    std::vector<libbse::Complex> coulomb_gamma_dense(
+    std::vector<libbse::Complex> coulomb_dense(
         coulomb_auxiliary_total * coulomb_auxiliary_total, libbse::Complex(0.0, 0.0));
-    // 1 where the atom-pair block (I, J) has been written.
-    std::vector<int> coulomb_pair_is_filled(coulomb_atom_count * coulomb_atom_count, 0);
-    const double coulomb_gamma_tolerance = 1.0e-10;
+    std::vector<int> terms(coulomb_atom_count * coulomb_atom_count, 0);
     for (const libbse::CoulombBlockView &coulomb_block_view : coulomb_block_views)
     {
-        const librpa_int::Vector3_Order<double> &q = coulomb_block_view.coulomb_q;
-        if (std::abs(q.x) > coulomb_gamma_tolerance ||
-            std::abs(q.y) > coulomb_gamma_tolerance ||
-            std::abs(q.z) > coulomb_gamma_tolerance)
+        const auto &q = coulomb_block_view.coulomb_q;
+        int normal = 0, conjugate = 0;
+        for (const auto &point : dataset.pbc.map_irk_ks.at(q))
         {
-            continue;
+            const bool stored = point == q;
+            if (matches(point, 1.)) ++(stored ? normal : conjugate);
+            if (matches(point, -1.)) ++(stored ? conjugate : normal);
         }
+        if (normal + conjugate == 0) continue;
         const std::size_t iat = static_cast<std::size_t>(coulomb_block_view.coulomb_iat);
         const std::size_t jat = static_cast<std::size_t>(coulomb_block_view.coulomb_jat);
         const std::size_t n_mu = dataset.basis_aux[iat];
@@ -291,33 +308,32 @@ std::vector<libbse::Complex> build_bare_coulomb_gamma(
         {
             for (std::size_t j = 0; j < n_nu; ++j)
             {
-                const double coulomb_gamma_real = coulomb_q_values[i * n_nu + j].real();
-                // V_IJ(q=0)(i, j)
-                coulomb_gamma_dense[(coulomb_row_offset + i) * coulomb_auxiliary_total
-                                    + coulomb_column_offset + j] = coulomb_gamma_real;
+                const auto v = coulomb_q_values[i * n_nu + j];
+                const auto value = 0.5 * (double(normal)*v + double(conjugate)*std::conj(v));
+                coulomb_dense[(coulomb_row_offset + i) * coulomb_auxiliary_total
+                              + coulomb_column_offset + j] += value;
                 if (coulomb_needs_reverse_pair)
-                {
-                    // V_JI(q=0) = V_IJ(q=0)^H; its real part is the transpose.
-                    coulomb_gamma_dense[(coulomb_column_offset + j) * coulomb_auxiliary_total
-                                        + coulomb_row_offset + i] = coulomb_gamma_real;
-                }
+                    coulomb_dense[(coulomb_column_offset + j) * coulomb_auxiliary_total
+                                  + coulomb_row_offset + i] += std::conj(value);
             }
         }
-        coulomb_pair_is_filled[iat * coulomb_atom_count + jat] = 1;
+        terms[iat * coulomb_atom_count + jat] += normal + conjugate;
         if (coulomb_needs_reverse_pair)
-        {
-            coulomb_pair_is_filled[jat * coulomb_atom_count + iat] = 1;
-        }
+            terms[jat * coulomb_atom_count + iat] += normal + conjugate;
     }
-    for (const int coulomb_pair_filled : coulomb_pair_is_filled)
-    {
-        if (coulomb_pair_filled == 0)
-        {
-            throw std::runtime_error(
-                "cut Coulomb at q = 0 is missing for an atom pair on this MPI rank");
-        }
-    }
-    return coulomb_gamma_dense;
+    for (int count : terms)
+        if (count != 2) return {};
+    return coulomb_dense;
+}
+
+std::vector<libbse::Complex> build_bare_coulomb_gamma(
+    const librpa_int::Dataset &dataset,
+    const std::vector<libbse::CoulombBlockView> &coulomb_block_views)
+{
+    auto values = build_bare_coulomb_q(dataset, coulomb_block_views, {0., 0., 0.});
+    if (values.empty())
+        throw std::runtime_error("cut Coulomb at q = 0 is missing for an atom pair on this MPI rank");
+    return values;
 }
 
 BareCoulombCellTransform::BareCoulombCellTransform(
