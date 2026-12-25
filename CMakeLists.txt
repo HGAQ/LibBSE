@@ -59,6 +59,7 @@ add_library(libbse_core
   src/bse/bse_calculation.cpp
   src/bse/distributed_amplitudes.cpp
   src/bse/elpa_solver.cpp
+  src/bse/auxiliary_compression.cpp
   src/bse/kernel_coefficients.cpp
   src/bse/interaction_ownership.cpp
   src/bse/lanczos_spectrum.cpp
@@ -272,6 +273,16 @@ if(LIBBSE_BUILD_TESTING)
       COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${ranks}
               $<TARGET_FILE:test_lanczos_spectrum>)
     set_tests_properties(LibBSE_lanczos_spectrum_${ranks} PROPERTIES
+      ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1")
+  endforeach()
+
+  add_executable(test_auxiliary_compression regression_test/general_testcase/test_auxiliary_compression.cpp)
+  target_link_libraries(test_auxiliary_compression PRIVATE libbse_core)
+  foreach(ranks IN ITEMS 1 2 4)
+    add_test(NAME LibBSE_auxiliary_compression_${ranks}
+      COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${ranks}
+              $<TARGET_FILE:test_auxiliary_compression>)
+    set_tests_properties(LibBSE_auxiliary_compression_${ranks} PROPERTIES
       ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1")
   endforeach()
 

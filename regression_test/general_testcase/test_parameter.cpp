@@ -240,6 +240,12 @@ void test_invalid_or_unsupported_parameters_are_rejected()
             "bse_solver lanczos was accepted with a number of states");
     require(rejected(lanczos_input + "bse_lanczos_tolerance 0\n"),
             "a zero Lanczos tolerance was accepted");
+    require(!rejected("bse_tda tda\nbse_ri_compression 3e-3\n"),
+            "a valid auxiliary compression was rejected");
+    require(rejected("bse_tda full\nbse_ri_compression 3e-3\n"),
+            "bse_ri_compression was accepted for the full BSE");
+    require(rejected("bse_tda tda\nbse_ri_compression -1e-3\n"),
+            "a negative bse_ri_compression was accepted");
     require(rejected("suffix old_output\n"), "obsolete suffix parameter was not rejected");
     require(rejected("read_file_dir old_input\n"),
             "obsolete read_file_dir parameter was not rejected");

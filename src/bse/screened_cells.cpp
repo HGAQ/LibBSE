@@ -1,5 +1,7 @@
 #include "screened_cells.h"
 
+#include <RI/global/Blas_Interface.h>
+
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -103,10 +105,9 @@ void ScreenedCellStore::allocate(
         static_cast<std::size_t>(screened_period_[0])
         * static_cast<std::size_t>(screened_period_[1])
         * static_cast<std::size_t>(screened_period_[2]);
-    screened_cell_values_.allocate(
-        screened_comm,
-        screened_cell_count * screened_auxiliary_total_ * screened_auxiliary_total_,
-        "screened_cell_values");
+    screened_cell_stride_ = screened_auxiliary_total_ * screened_auxiliary_total_;
+    screened_cell_values_.allocate(screened_comm, screened_cell_count * screened_cell_stride_,
+                                   "screened_cell_values");
 }
 
 void ScreenedCellStore::release()
@@ -186,6 +187,103 @@ void ScreenedCellStore::wait_for_node() const
     MPI_Barrier(screened_cell_values_.node_comm());
 }
 
+std::vector<double> ScreenedCellStore::onsite_interaction(std::size_t screened_atom) const
+{
+    const std::size_t atom_auxiliary_count = screened_atom_auxiliary_counts_.at(screened_atom);
+    const std::size_t atom_offset = screened_atom_auxiliary_offsets_[screened_atom];
+    const std::size_t home_cell_index =
+        (centred_cell_index(0, screened_period_[0]) * static_cast<std::size_t>(screened_period_[1])
+         + centred_cell_index(0, screened_period_[1]))
+            * static_cast<std::size_t>(screened_period_[2])
+        + centred_cell_index(0, screened_period_[2]);
+    const Complex *atom_block = screened_cell_values_.data()
+                                + home_cell_index * screened_cell_stride_
+                                + atom_offset * screened_auxiliary_total_ + atom_offset;
+    std::vector<double> onsite_block(atom_auxiliary_count * atom_auxiliary_count);
+    for (std::size_t row = 0; row < atom_auxiliary_count; ++row)
+        for (std::size_t column = 0; column < atom_auxiliary_count; ++column)
+            onsite_block[row * atom_auxiliary_count + column] =
+                0.5 * (atom_block[row * screened_auxiliary_total_ + column].real()
+                       + atom_block[column * screened_auxiliary_total_ + row].real());
+    return onsite_block;
+}
+
+void ScreenedCellStore::compress_auxiliary(
+    const std::vector<std::size_t> &compressed_auxiliary_counts,
+    const std::vector<std::vector<double>> &compression_vectors)
+{
+    const std::size_t screened_atom_total = screened_atom_auxiliary_counts_.size();
+    if (compressed_auxiliary_counts.size() != screened_atom_total
+        || compression_vectors.size() != screened_atom_total)
+        throw std::invalid_argument("the auxiliary compression does not match the atoms of W(R)");
+    std::vector<std::size_t> compressed_atom_offsets(screened_atom_total, 0);
+    std::size_t compressed_total = 0;
+    for (std::size_t atom = 0; atom < screened_atom_total; ++atom)
+    {
+        if (compression_vectors[atom].size()
+            != screened_atom_auxiliary_counts_[atom] * compressed_auxiliary_counts[atom])
+            throw std::invalid_argument("invalid auxiliary compression vectors for W(R)");
+        compressed_atom_offsets[atom] = compressed_total;
+        compressed_total += compressed_auxiliary_counts[atom];
+    }
+    // B(P, a) of all atoms: block diagonal, row-major N_aux x N_compressed.
+    std::vector<Complex> screened_compression(screened_auxiliary_total_ * compressed_total,
+                                              Complex(0.0, 0.0));
+    for (std::size_t atom = 0; atom < screened_atom_total; ++atom)
+        for (std::size_t row = 0; row < screened_atom_auxiliary_counts_[atom]; ++row)
+            for (std::size_t column = 0; column < compressed_auxiliary_counts[atom]; ++column)
+                screened_compression[(screened_atom_auxiliary_offsets_[atom] + row)
+                                         * compressed_total
+                                     + compressed_atom_offsets[atom] + column] =
+                    compression_vectors[atom][row * compressed_auxiliary_counts[atom] + column];
+
+    // Node rank r of m handles the cells [n r / m, n (r + 1) / m). A cell keeps
+    // its place; its smaller matrix fills only the start of that place.
+    const std::size_t screened_cell_count = screened_cell_values_.size() / screened_cell_stride_;
+    const std::size_t screened_node_rank =
+        static_cast<std::size_t>(screened_cell_values_.node_rank());
+    const std::size_t screened_node_size =
+        static_cast<std::size_t>(screened_cell_values_.node_size());
+    const long long screened_cell_begin = static_cast<long long>(
+        screened_cell_count * screened_node_rank / screened_node_size);
+    const long long screened_cell_end = static_cast<long long>(
+        screened_cell_count * (screened_node_rank + 1) / screened_node_size);
+    const int full_dimension = static_cast<int>(screened_auxiliary_total_);
+    const int compressed_dimension = static_cast<int>(compressed_total);
+    MPI_Barrier(screened_cell_values_.node_comm());
+#pragma omp parallel
+    {
+        std::vector<Complex> screened_half_product(screened_auxiliary_total_ * compressed_total);
+        std::vector<Complex> compressed_cell(compressed_total * compressed_total);
+#pragma omp for schedule(static)
+        for (long long screened_cell_index = screened_cell_begin;
+             screened_cell_index < screened_cell_end; ++screened_cell_index)
+        {
+            Complex *screened_cell_matrix =
+                screened_cell_values_.data()
+                + static_cast<std::size_t>(screened_cell_index) * screened_cell_stride_;
+            // Y(P, b) = sum_Q W_PQ(R) B(Q, b)
+            RI::Blas_Interface::gemm(
+                'N', 'N', full_dimension, compressed_dimension, full_dimension,
+                Complex(1.0, 0.0), screened_cell_matrix, full_dimension,
+                screened_compression.data(), compressed_dimension, Complex(0.0, 0.0),
+                screened_half_product.data(), compressed_dimension);
+            // W_ab(R) = sum_P B(P, a) Y(P, b)
+            RI::Blas_Interface::gemm(
+                'T', 'N', compressed_dimension, compressed_dimension, full_dimension,
+                Complex(1.0, 0.0), screened_compression.data(), compressed_dimension,
+                screened_half_product.data(), compressed_dimension, Complex(0.0, 0.0),
+                compressed_cell.data(), compressed_dimension);
+            std::copy(compressed_cell.begin(), compressed_cell.end(), screened_cell_matrix);
+        }
+    }
+    MPI_Barrier(screened_cell_values_.node_comm());
+
+    screened_atom_auxiliary_counts_ = compressed_auxiliary_counts;
+    screened_atom_auxiliary_offsets_ = compressed_atom_offsets;
+    screened_auxiliary_total_ = compressed_total;
+}
+
 std::size_t ScreenedCellStore::axis_sum_bytes() const
 {
     return static_cast<std::size_t>(screened_period_[2]) * screened_auxiliary_total_
@@ -237,7 +335,7 @@ void ScreenedCellStore::build_axis_sums(double screened_q1, double screened_q2,
                         screened_axis1_factors[c1] * screened_axis2_factors[c2];
                     const Complex *screened_source =
                         screened_values
-                        + ((c1 * screened_n2 + c2) * screened_n3 + c3) * screened_matrix_size
+                        + ((c1 * screened_n2 + c2) * screened_n3 + c3) * screened_cell_stride_
                         + screened_piece_offset;
                     add_scaled_complex_values(screened_factor, screened_source,
                                               screened_piece_values, screened_target);
@@ -334,7 +432,7 @@ void ScreenedCellStore::build_interaction_q_direct(
                     // W(q) += f1(q1, R1) f2(q2, R2) f3(q3, R3) W(R1, R2, R3)
                     const Complex *screened_source =
                         screened_values
-                        + ((c1 * screened_n2 + c2) * screened_n3 + c3) * screened_matrix_size
+                        + ((c1 * screened_n2 + c2) * screened_n3 + c3) * screened_cell_stride_
                         + screened_piece_offset;
                     add_scaled_complex_values(
                         screened_plane_factor * screened_axis3_factors[c3],

@@ -49,6 +49,13 @@ public:
     // (nocc + nvirt) x (all orbitals), replicated on every rank (small).
     void set_wavefunctions(int kernel_k, const Complex *kernel_k_wavefunctions);
 
+    // Replace the auxiliary functions P of every atom by fewer functions a:
+    //   C_k(a, s, m) = sum_P T_mu(P, a) C_k(P, s, m)
+    // T_mu is real, row-major auxiliary_count(mu) x compressed_auxiliary_counts[mu]
+    // (AuxiliaryCompression). In place; collective over the ranks of one node.
+    void compress_auxiliary(const std::vector<std::size_t> &compressed_auxiliary_counts,
+                            const std::vector<std::vector<double>> &compression_vectors);
+
     std::size_t atom_count() const { return kernel_atom_auxiliary_counts_.size(); }
     std::size_t auxiliary_total() const { return kernel_auxiliary_total_; }
     std::size_t auxiliary_offset(std::size_t kernel_atom) const

@@ -136,6 +136,93 @@ void KernelCoefficientStore::set_wavefunctions(int kernel_k,
                   + static_cast<std::size_t>(kernel_k) * kernel_values_per_k_point);
 }
 
+void KernelCoefficientStore::compress_auxiliary(
+    const std::vector<std::size_t> &compressed_auxiliary_counts,
+    const std::vector<std::vector<double>> &compression_vectors)
+{
+    if (compressed_auxiliary_counts.size() != atom_count()
+        || compression_vectors.size() != atom_count())
+        throw std::invalid_argument("the auxiliary compression does not match the atoms");
+    std::size_t largest_block_values = 0;
+    for (std::size_t kernel_atom = 0; kernel_atom < atom_count(); ++kernel_atom)
+    {
+        const std::size_t kernel_auxiliary_count = kernel_atom_auxiliary_counts_[kernel_atom];
+        const std::size_t compressed_count = compressed_auxiliary_counts[kernel_atom];
+        if (compressed_count > kernel_auxiliary_count
+            || compression_vectors[kernel_atom].size()
+                   != kernel_auxiliary_count * compressed_count)
+            throw std::invalid_argument("invalid auxiliary compression vectors");
+        largest_block_values = std::max(
+            largest_block_values, compressed_count * (nocc_ + nvirt_)
+                                      * kernel_atom_orbital_counts_[kernel_atom]);
+    }
+
+    // Every rank of the node handles its own k points. The (k, atom) blocks
+    // keep their places; a compressed block fills only the start of its place.
+    int kernel_range_first = 0;
+    int kernel_range_count = 0;
+    fill_range(kernel_range_first, kernel_range_count);
+    MPI_Barrier(kernel_coefficient_values_.node_comm());
+#pragma omp parallel
+    {
+        std::vector<Complex> compressed_block(largest_block_values);
+#pragma omp for schedule(static)
+        for (int kernel_k = kernel_range_first;
+             kernel_k < kernel_range_first + kernel_range_count; ++kernel_k)
+        {
+            for (std::size_t kernel_atom = 0; kernel_atom < atom_count(); ++kernel_atom)
+            {
+                const std::size_t kernel_auxiliary_count =
+                    kernel_atom_auxiliary_counts_[kernel_atom];
+                const std::size_t compressed_count = compressed_auxiliary_counts[kernel_atom];
+                const std::size_t kernel_orbital_count =
+                    kernel_atom_orbital_counts_[kernel_atom];
+                if (compressed_count == 0 || kernel_orbital_count == 0) continue;
+                Complex *kernel_block_values =
+                    kernel_coefficient_values_.data()
+                    + static_cast<std::size_t>(kernel_k) * kernel_values_per_k_
+                    + kernel_atom_value_offsets_[kernel_atom];
+                // The occupied part comes first, then the virtual part.
+                std::size_t source_offset = 0;
+                std::size_t target_offset = 0;
+                for (int band_type = 0; band_type < 2; ++band_type)
+                {
+                    const std::size_t kernel_band_total = band_type == 0 ? nocc_ : nvirt_;
+                    // X'[a][(m, s)] = sum_P T(P, a) X[P][(m, s)]. T is real, so
+                    // the complex columns count as pairs of real columns.
+                    const int real_columns = kernel_blas_dimension(
+                        2 * kernel_band_total * kernel_orbital_count);
+                    RI::Blas_Interface::gemm(
+                        'T', 'N', kernel_blas_dimension(compressed_count), real_columns,
+                        kernel_blas_dimension(kernel_auxiliary_count), 1.0,
+                        compression_vectors[kernel_atom].data(),
+                        kernel_blas_dimension(compressed_count),
+                        reinterpret_cast<const double *>(kernel_block_values + source_offset),
+                        real_columns, 0.0,
+                        reinterpret_cast<double *>(compressed_block.data() + target_offset),
+                        real_columns);
+                    source_offset +=
+                        kernel_auxiliary_count * kernel_band_total * kernel_orbital_count;
+                    target_offset +=
+                        compressed_count * kernel_band_total * kernel_orbital_count;
+                }
+                std::copy(compressed_block.begin(),
+                          compressed_block.begin() + static_cast<std::ptrdiff_t>(target_offset),
+                          kernel_block_values);
+            }
+        }
+    }
+    MPI_Barrier(kernel_coefficient_values_.node_comm());
+
+    kernel_atom_auxiliary_counts_ = compressed_auxiliary_counts;
+    kernel_auxiliary_total_ = 0;
+    for (std::size_t kernel_atom = 0; kernel_atom < atom_count(); ++kernel_atom)
+    {
+        kernel_atom_auxiliary_offsets_[kernel_atom] = kernel_auxiliary_total_;
+        kernel_auxiliary_total_ += kernel_atom_auxiliary_counts_[kernel_atom];
+    }
+}
+
 const Complex *KernelCoefficientStore::coefficient_block(
     int kernel_k, std::size_t kernel_atom, bool kernel_band_is_virtual) const
 {

@@ -291,6 +291,8 @@ void Parameter::parse(const std::string &contents, const fs::path &base_director
         inp.screened_dir = value;
     if (auto value = take("bse_memory_optimized"); !value.empty())
         inp.bse_memory_optimized = parse_boolean("bse_memory_optimized", value);
+    if (auto value = take("bse_ri_compression"); !value.empty())
+        inp.bse_ri_compression = parse_double("bse_ri_compression", value);
     if (auto value = take("bse_ri_batch_blocks"); !value.empty())
         inp.bse_ri_batch_blocks = parse_integer("bse_ri_batch_blocks", value);
     const std::string bse_screened_a_hermitian_text = take("bse_screened_a_hermitian");
@@ -437,6 +439,14 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
             "bse_screened_a_hermitian requires bse_memory_optimized and bse_ri_batch_blocks >= 2");
     if (inp.bse_ri_batch_blocks < 0)
         throw std::invalid_argument("bse_ri_batch_blocks must be nonnegative");
+    if (!std::isfinite(inp.bse_ri_compression) || inp.bse_ri_compression < 0.0
+        || inp.bse_ri_compression >= 1.0)
+        throw std::invalid_argument("bse_ri_compression must be in [0, 1)");
+    if (inp.bse_ri_compression > 0.0
+        && (inp.bse_tda != "tda" || !inp.bse_memory_optimized || inp.bse_ri_batch_blocks < 1))
+        throw std::invalid_argument(
+            "bse_ri_compression needs bse_tda tda, bse_memory_optimized and "
+            "bse_ri_batch_blocks >= 1");
     inp.bse_solver = lower(trim(inp.bse_solver));
     for (std::string &spin_type : inp.bse_spin_types)
         spin_type = lower(trim(spin_type));
@@ -574,6 +584,7 @@ void Parameter::print(std::ostream &output) const
            << "  bse_plasma_energy_ev: " << inp.bse_plasma_energy_ev << '\n'
            << "  screened_dir: " << inp.screened_dir << '\n'
            << "  bse_memory_optimized: " << inp.bse_memory_optimized << '\n'
+           << "  bse_ri_compression: " << inp.bse_ri_compression << '\n'
            << "  bse_ri_batch_blocks: " << inp.bse_ri_batch_blocks << '\n'
            << "  bse_screened_a_hermitian: " << inp.bse_screened_a_hermitian << '\n'
            << "  bse_nstates: " << inp.bse_nstates << '\n'

@@ -102,6 +102,13 @@ ctest --test-dir build-bse --output-on-failure
   from all eigenstates of ELPA. The start vectors include a zero vector and a
   unit vector.
 
+## `test_auxiliary_compression.cpp`
+
+- RI coefficients made from fewer functions than the auxiliary basis has:
+  the compression must find that number, and the screened kernel elements must
+  stay the same. With threshold 0 the kernel must stay the same as well.
+- After the compression, the two ways to sum W(R) to W(q) must still agree.
+
 ## `test_elpa_solver.cpp`
 
 - `require()` and the two `require_close()` overloads provide Boolean, real,

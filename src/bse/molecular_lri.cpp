@@ -1,3 +1,4 @@
+#include "auxiliary_compression.h"
 #include "w_boundary_phase.h"
 #include "utils/memory_views.h"
 #include "utils/profiler.h"
@@ -1561,7 +1562,10 @@ void MolecularLri::add_batched(std::vector<Complex> &matrix,
         if (hartree)
             add_shared_hartree(matrix, descriptor, coefficient, is_a);
         else
+        {
+            compress_screened_auxiliary();
             add_shared_screened(matrix, descriptor, coefficient, is_a);
+        }
     }
     else
     {
@@ -2086,6 +2090,39 @@ void MolecularLri::add_shared_hartree(std::vector<Complex> &matrix,
                         {"V(q=0)", "MO coefficients", "gemm"},
                         {hartree_seconds_interaction, hartree_seconds_coefficients,
                          hartree_seconds_gemm});
+}
+
+void MolecularLri::compress_screened_auxiliary()
+{
+    if (screened_auxiliary_compressed_ || options_.bse_ri_compression <= 0.0) return;
+    if (!use_shared_interaction_)
+        throw std::runtime_error(
+            "bse_ri_compression needs the node-shared kernel (W read from files, static "
+            "screening, no long-range correction)");
+    ScopedTimer timer(global::profiler, "compress_screened_auxiliary",
+                      "Compress auxiliary basis", dataset_.comm_h.comm);
+    const std::size_t full_auxiliary_total = kernel_coefficients_.auxiliary_total();
+    std::vector<std::vector<double>> screened_onsite_interactions;
+    for (std::size_t kernel_atom = 0; kernel_atom < kernel_coefficients_.atom_count();
+         ++kernel_atom)
+        screened_onsite_interactions.push_back(screened_cells_.onsite_interaction(kernel_atom));
+    const AuxiliaryCompression auxiliary_compression = build_auxiliary_compression(
+        kernel_coefficients_, static_cast<std::size_t>(nk_), screened_onsite_interactions,
+        options_.bse_ri_compression, dataset_.comm_h.comm);
+    // C_k(a, s, m) = sum_P T(P, a) C_k(P, s, m) ,  W_ab(R) = sum_PQ B(P, a) W_PQ(R) B(Q, b)
+    kernel_coefficients_.compress_auxiliary(auxiliary_compression.compressed_auxiliary_counts,
+                                            auxiliary_compression.coefficient_vectors);
+    screened_cells_.compress_auxiliary(auxiliary_compression.compressed_auxiliary_counts,
+                                       auxiliary_compression.interaction_vectors);
+    screened_auxiliary_compressed_ = true;
+
+    int rank = 0;
+    MPI_Comm_rank(dataset_.comm_h.comm, &rank);
+    if (rank == 0)
+        std::cout << "RI auxiliary compression: " << full_auxiliary_total << " -> "
+                  << kernel_coefficients_.auxiliary_total()
+                  << " functions (threshold " << options_.bse_ri_compression << ")"
+                  << std::endl;
 }
 
 void MolecularLri::add_shared_screened(std::vector<Complex> &matrix,

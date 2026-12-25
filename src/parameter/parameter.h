@@ -84,6 +84,10 @@ struct InputParameters
     // Storage/scheduling controls only: do not change the transition space.
     bool bse_memory_optimized = true;
     int bse_ri_batch_blocks = 64; // maximum returned k-pair blocks/rank; 0 = legacy
+    // Screened kernel in a smaller auxiliary basis made for the BSE bands.
+    // The value is the allowed relative error of the RI coefficients of the
+    // band pairs (for example 1e-5). 0 = off: the full auxiliary basis.
+    double bse_ri_compression = 0.0;
     // Build each screened-A k-pair block once and fill its partner by
     // A(k2,k1) = A(k1,k2)^H. On by default; it needs the batched path with
     // bse_ri_batch_blocks >= 2. If the key is not given and that path is off,

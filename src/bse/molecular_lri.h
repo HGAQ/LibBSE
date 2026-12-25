@@ -152,6 +152,10 @@ private:
     void add_shared_hartree(std::vector<Complex> &matrix,
                             const librpa_int::ArrayDesc &descriptor,
                             double coefficient, bool is_a);
+    // bse_ri_compression > 0: rewrite kernel_coefficients_ and
+    // screened_cells_ in the smaller auxiliary basis of the BSE bands.
+    // Collective; runs once, before the first screened kernel.
+    void compress_screened_auxiliary();
     void add_shared_screened(std::vector<Complex> &matrix,
                              const librpa_int::ArrayDesc &descriptor,
                              double coefficient, bool is_a);
@@ -191,6 +195,7 @@ private:
     bool use_shared_interaction_ = false;
     InteractionOwnership interaction_ownership_;
     ScreenedCellStore screened_cells_;
+    bool screened_auxiliary_compressed_ = false;
     std::vector<Complex> hartree_coulomb_gamma_;
     RI::LR<int, int, 3, Complex> lr_;
     std::ofstream log_;

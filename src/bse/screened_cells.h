@@ -52,6 +52,15 @@ public:
     // Wait until every rank of the node has finished its writes.
     void wait_for_node() const;
 
+    // (S + S^T) / 2 of the real part of the on-site block S = W_mu,mu(R = 0),
+    // row-major. All writes to the store must be finished.
+    std::vector<double> onsite_interaction(std::size_t screened_atom) const;
+    // Go over to the smaller auxiliary basis of AuxiliaryCompression:
+    //   W_ab(R) = sum_PQ B_mu(P, a) W_PQ(R) B_nu(Q, b)
+    // In place; collective over the ranks of one node.
+    void compress_auxiliary(const std::vector<std::size_t> &compressed_auxiliary_counts,
+                            const std::vector<std::vector<double>> &compression_vectors);
+
     std::size_t auxiliary_total() const { return screened_auxiliary_total_; }
     // Bytes of the buffer filled by build_axis_sums().
     std::size_t axis_sum_bytes() const;
@@ -78,6 +87,9 @@ private:
     std::vector<std::size_t> screened_atom_auxiliary_counts_;
     std::vector<std::size_t> screened_atom_auxiliary_offsets_;
     std::size_t screened_auxiliary_total_ = 0;
+    // Values from one cell to the next; larger than the matrix of one cell
+    // after compress_auxiliary().
+    std::size_t screened_cell_stride_ = 0;
 };
 
 } // namespace libbse

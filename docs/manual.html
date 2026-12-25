@@ -115,6 +115,7 @@
   <a href="#bse_memory_optimized">bse_memory_optimized</a>
   <a href="#bse_ri_batch_blocks">bse_ri_batch_blocks</a>
   <a href="#bse_screened_a_hermitian">bse_screened_a_hermitian</a>
+  <a href="#bse_ri_compression">bse_ri_compression</a>
   <a href="#out_bse_eigenvectors">out_bse_eigenvectors</a>
   <a href="#out_bse_ab">out_bse_ab</a>
   <b>Results</b>
@@ -484,6 +485,19 @@ S(E) = \sum_n f_n \,\frac{1}{\pi}\,\frac{\gamma}{(E-\Omega_n)^2 + \gamma^2} .
 <p class="meta"><b>boolean</b> · default <code>true</code> · needs <code>bse_memory_optimized true</code> and <code>bse_ri_batch_blocks ≥ 2</code></p>
 <p>The screened part of \(A\) is Hermitian, \(W_{\mathbf{k}\mathbf{k}'} = W_{\mathbf{k}'\mathbf{k}}^{\dagger}\). With this on, only one of each pair of k-blocks is computed and the other is filled by conjugate transposition, roughly halving the time of the \(W\) contraction. It applies to \(A\) only, not to \(B\). On Si 7×7×7 the energies agree with the full build to about \(10^{-7}\) eV.</p>
 <p>If you do not write this key and the batched path is off (<code>bse_memory_optimized false</code> or <code>bse_ri_batch_blocks</code> 0 or 1), LibBSE turns it off by itself. If you write <code>true</code> there, the run stops with an error.</p>
+</div>
+
+<div class="opt" id="bse_ri_compression"><h3><a href="#bse_ri_compression">bse_ri_compression</a></h3>
+<p class="meta"><b>real</b> · default <code>0</code> (off) · values from 0 to below 1 · needs <code>bse_tda tda</code>, <code>bse_memory_optimized true</code> and <code>bse_ri_batch_blocks ≥ 1</code></p>
+<p>Computes the screened part of \(A\) with fewer auxiliary functions. LibBSE makes new functions that fit the selected bands and drops those that hardly matter. The value is the allowed relative error of the RI coefficients. It works with every solver.</p>
+<p>This is an approximation. Test it on a small k-grid first. Results for Si with 4 occupied and 4 virtual bands, 794 auxiliary functions, 4×4×4 fine grid:</p>
+<table>
+<tr><th>bse_ri_compression</th><th>functions kept</th><th>largest change of an excitation energy</th></tr>
+<tr><td>1e-2</td><td>238</td><td>2.1 meV</td></tr>
+<tr><td>3e-3</td><td>394</td><td>0.4 meV</td></tr>
+<tr><td>1e-3</td><td>544</td><td>0.1 meV</td></tr>
+</table>
+<p>It needs \(W\) from files (<code>screened_format librpa_wc</code> or <code>fhi_aims_w</code>) and a static kernel without long-range corrections. Other runs stop with an error.</p>
 </div>
 
 <div class="opt" id="out_bse_eigenvectors"><h3><a href="#out_bse_eigenvectors">out_bse_eigenvectors</a></h3>
