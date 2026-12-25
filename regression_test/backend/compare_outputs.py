@@ -9,7 +9,12 @@ RY_EV=13.605693122994
 
 def read_eigenpairs(output_root):
     excitation_energies=np.loadtxt(output_root/'Excitation_Energy_singlet.dat',ndmin=1)*RY_EV
-    amplitude_paths=list(output_root.glob('Excitation_Amplitude_singlet_*.dat'))
+    if not np.isfinite(excitation_energies).all():
+        raise ValueError('Nonfinite eigenvalue')
+    return excitation_energies,read_amplitudes(output_root,'singlet',len(excitation_energies))
+
+def read_amplitudes(output_root, channel, nstates):
+    amplitude_paths=list(output_root.glob(f'Excitation_Amplitude_{channel}_*.dat'))
     amplitude_ranks={int(path.stem.rsplit('_',1)[1]):path for path in amplitude_paths}
     if not amplitude_ranks or sorted(amplitude_ranks)!=list(range(len(amplitude_ranks))):
         raise ValueError('Missing or noncontiguous amplitude ranks')
@@ -22,13 +27,13 @@ def read_eigenpairs(output_root):
             amplitude_tokens=re.findall(r'\(([^,]+),([^\)]+)\)',amplitude_line)
             amplitude_rows.append([complex(float(real),float(imag)) for real,imag in amplitude_tokens])
         amplitude_part=np.asarray(amplitude_rows,dtype=complex)
-        if amplitude_part.ndim!=2 or len(amplitude_part)!=len(excitation_energies):
+        if amplitude_part.ndim!=2 or len(amplitude_part)!=nstates:
             raise ValueError('Amplitude state count does not match energies')
         amplitude_parts.append(amplitude_part)
     excitation_amplitudes=np.concatenate(amplitude_parts,axis=1).T
-    if not np.isfinite(excitation_amplitudes).all() or not np.isfinite(excitation_energies).all():
-        raise ValueError('Nonfinite eigenpair')
-    return excitation_energies,excitation_amplitudes
+    if not np.isfinite(excitation_amplitudes).all():
+        raise ValueError('Nonfinite eigenvector')
+    return excitation_amplitudes
 
 def compare_eigenpairs(reference_energies,reference_amplitudes,candidate_energies,candidate_amplitudes,
                        energy_atol=2e-6,amplitude_atol=2e-4,degeneracy_ev=1e-5):

@@ -4,6 +4,7 @@
 #include "bse_types.h"
 #include "interaction_ownership.h"
 #include "kernel_coefficients.h"
+#include "exciton_momentum.h"
 #include "lr_2d.h"
 #include "lr_3d.h"
 #include "molecular_lri_comm.h"
@@ -15,8 +16,14 @@
 #include <RI/physics/LR.h>
 
 #include <fstream>
+#include <functional>
 #include <map>
+#include <utility>
 #include <vector>
+
+#define LIBBSE_HAS_MOMENTUM_REUSE 1
+#define LIBBSE_HAS_TENSOR_MAP_INPUT 1
+#define LIBBSE_HAS_SHARED_CELL_INPUT 1
 
 namespace libbse
 {
@@ -35,9 +42,21 @@ std::vector<Complex> apply_wavefunction_gauge(
 class MolecularLri
 {
 public:
+    // Tensor maps may share the transformed coefficients, but supply
+    // their own C, V and W instead of reading the dataset stores.
+    enum class InputSource { dataset, tensor_maps };
+    // Only a scan needs every electron k on ranks owning a hole pair.
+    // A coupled solve needs the union for Q and -Q on the local pairs.
+    enum class MomentumScope { single, all, paired };
     MolecularLri(librpa_int::Dataset &dataset,
                  const InputParameters &options,
-                 const QuasiparticleBands &qp);
+                 const QuasiparticleBands &qp,
+                 MomentumScope scope = MomentumScope::single,
+                 InputSource source = InputSource::dataset);
+
+    // Switch electron permutations without rebuilding the AO-to-MO or
+    // interaction data. Paired mode accepts only the initial Q and -Q.
+    void set_momentum(const KPoint &q);
 
     // Atoms whose interaction blocks this rank reads. Shared-interaction mode:
     // all atoms (interaction_ownership() then names the one rank of the node
@@ -51,12 +70,18 @@ public:
         return use_shared_interaction_ ? kernel_all_atoms_ : lr_.list_J;
     }
 
-    // Shared-interaction mode (a part of the shared-kernel path): W(R) is
-    // stored once per node, each W(R) block is built by the one rank named by
-    // interaction_ownership(), and V(R) is not stored (the Hartree kernel
-    // takes V(q=0) from set_hartree_coulomb_gamma()). The W reader must then
-    // return only the owned blocks, and initialize() gets an empty V map.
+    // File-reader mode: one writer per (I,J,R) on each node. The static
+    // W and bare V cell stores can also be used with tensor-map input.
     bool shares_interactions() const { return use_shared_interaction_; }
+    bool shares_bare_cells() const { return bare_cells_.allocated(); }
+    bool shares_screened_cells() const { return share_screened_; }
+    // For tensor input and readers returning complete maps, supply at least
+    // the indicated atom rows on this node rank. Extra rows are ignored.
+    bool owns_cell_row(int atom) const
+    {
+        return atom % interaction_ownership_.ownership_node_size
+               == interaction_ownership_.ownership_node_rank;
+    }
     // True after initialize() if the kernels are built on the shared-kernel
     // path: every matrix element then gets one Hartree and one screened term.
     bool uses_shared_kernel() const { return use_shared_kernel_; }
@@ -75,20 +100,32 @@ public:
     {
         return interaction_ownership_;
     }
-    // Dense V_PQ(q=0) of all atoms in atom order (row major), in Hartree.
-    void set_hartree_coulomb_gamma(std::vector<Complex> &&hartree_coulomb_gamma);
-    // Free that V(q=0) (N_aux^2 values on every rank). Call after the last
-    // Hartree kernel, so that it is not held while the screened kernel runs.
-    void release_hartree_coulomb_gamma();
+    // Dense V(Q) in atom order, row major, Ha. A fixed sector and its
+    // partner can share one matrix. Scans may instead borrow a matrix
+    // at each Q from a lookup that remains alive until release.
+    void set_hartree_coulomb_q(std::vector<Complex> &&values);
+    using BareLookup = std::function<const Complex *(const KPoint &)>;
+    void set_bare_lookup(BareLookup lookup);
+    void release_hartree_coulomb();
+    // Source compatibility for the original vertical interaction reader.
+    void set_hartree_coulomb_gamma(std::vector<Complex> &&values)
+    {
+        set_hartree_coulomb_q(std::move(values));
+    }
+    void release_hartree_coulomb_gamma() { release_hartree_coulomb(); }
 
     void prepare_2d_lr(const TensorMap<Complex> &bare_coulomb,
                        TensorMap<Complex> &screened_interaction,
                        bool used_full_v_for_w = false);
     void prepare_3d_lr(const TensorMap<Complex> &bare_coulomb,
                        TensorMap<Complex> &screened_interaction);
+    // An optional collective producer can write disjoint W(R) rows
+    // directly into the node window instead of supplying a tensor map.
+    using ScreenedWriter = std::function<void(ScreenedCellStore &)>;
     void initialize(TensorMap<Complex> &coefficients,
                     TensorMap<Complex> &bare_coulomb,
-                    TensorMap<Complex> &screened_interaction);
+                    TensorMap<Complex> &screened_interaction,
+                    const ScreenedWriter &write_screened = {});
 
     void add_hartree_a(std::vector<Complex> &matrix,
                        const librpa_int::ArrayDesc &descriptor,
@@ -116,7 +153,7 @@ public:
     void release_interactions();
 
 private:
-    // Memory-bounded path (bse_ri_batch_blocks > 0). The interaction V(q=0)
+    // Memory-bounded path (bse_ri_batch_blocks > 0). The interaction V(Q)
     // or W(q) is assembled once per q as a dense rank-local auxiliary matrix,
     // and each returned k-pair block is formed by two threaded BLAS-3 products.
     void add_batched(std::vector<Complex> &matrix,
@@ -136,7 +173,7 @@ private:
     // coefficients of all k are stored once per node in shared memory.
     // Collective; true if every rank holds all wavefunctions and, where the
     // path still reads LibRI's rank-local maps, all atoms.
-    bool select_shared_kernel() const;
+    bool select_shared_kernel(bool shared_interactions) const;
     // True if the input options allow W(R) in the node-shared store.
     bool interaction_options_allow_sharing() const;
     // AO->MO transform of this rank's share of k into kernel_coefficients_.
@@ -145,10 +182,9 @@ private:
     // kernel_fill_first + kernel_fill_count), straight from LibRPA's real RI
     // tensors; releases those tensors afterwards.
     void fill_kernel_coefficients_from_real(int kernel_fill_first, int kernel_fill_count);
-    // True if W(R) can be kept in the node-shared store (see shares_interactions()).
-    bool select_shared_interaction() const;
-    // Move this rank's W(R) blocks into screened_cells_. Collective.
-    void fill_screened_cells(TensorMap<Complex> &screened_owned_blocks);
+    // Move this rank's V(R) or W(R) blocks into a node window. Collective.
+    void fill_interaction_cells(ScreenedCellStore &store, TensorMap<Complex> &blocks,
+                                const Cell &period, bool reader_owns_blocks);
     void add_shared_hartree(std::vector<Complex> &matrix,
                             const librpa_int::ArrayDesc &descriptor,
                             double coefficient, bool is_a);
@@ -160,15 +196,8 @@ private:
                              const librpa_int::ArrayDesc &descriptor,
                              double coefficient, bool is_a);
 
-    // LibRI calls this object with the atom pair, q, and the W(q) tensor.
-    struct WBoundaryCorrection
-    {
-        const MolecularLri *owner; // Non-owning; the callback stays inside owner.
-        void operator()(int iatom, int jatom, const KPoint &qfrac,
-                        RI::Tensor<Complex> &w_pair) const{
-            owner->apply_w_boundary_correction(iatom, jatom, qfrac, w_pair);
-        }
-    };
+    std::function<void(int, int, const KPoint &, RI::Tensor<Complex> &)> correct_w_;
+    void prepare_legacy_screening();
 
     // Add the boundary correction to w_boundary_pair in place.
     void apply_w_boundary_correction(
@@ -184,6 +213,8 @@ private:
     LongRange3DState lr_3d_;
     std::array<int, 3> fine_qmesh_{0, 0, 0};
     std::array<int, 3> screened_period_{};
+    MomentumScope scope_;
+    ExcitonMomentum momentum_;
     int nk_ = 0;
     int pair_dimension_ = 0;
     bool use_shared_kernel_ = false;
@@ -193,10 +224,13 @@ private:
     bool use_real_coefficients_ = false;
     NodeSharedCoefficients *shared_real_coefficients_ = nullptr;
     bool use_shared_interaction_ = false;
+    bool share_screened_ = false;
     InteractionOwnership interaction_ownership_;
     ScreenedCellStore screened_cells_;
     bool screened_auxiliary_compressed_ = false;
-    std::vector<Complex> hartree_coulomb_gamma_;
+    ScreenedCellStore bare_cells_;
+    BareLookup bare_lookup_;
+    std::vector<Complex> hartree_coulomb_;
     RI::LR<int, int, 3, Complex> lr_;
     std::ofstream log_;
     std::unique_ptr<MemoryWatch> memory_;

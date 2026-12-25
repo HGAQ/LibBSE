@@ -26,7 +26,7 @@ void require(bool condition, const std::string &message)
 void require_close(double actual, double expected, double tolerance,
                    const std::string &message)
 {
-    if (std::abs(actual - expected) > tolerance)
+    if (!(std::abs(actual - expected) <= tolerance))
         throw std::runtime_error(message + ": actual=" + std::to_string(actual)
                                  + ", expected=" + std::to_string(expected));
 }
@@ -34,7 +34,7 @@ void require_close(double actual, double expected, double tolerance,
 void require_close(Complex actual, Complex expected, double tolerance,
                    const std::string &message)
 {
-    if (std::abs(actual - expected) > tolerance)
+    if (!(std::abs(actual - expected) <= tolerance))
         throw std::runtime_error(message);
 }
 
@@ -132,6 +132,7 @@ std::vector<Complex> deterministic_symmetric(int dimension)
 }
 
 std::vector<Complex> full_bse_matrix(const std::vector<Complex> &a,
+                                     const std::vector<Complex> &a_minus,
                                      const std::vector<Complex> &b,
                                      int dimension)
 {
@@ -147,9 +148,9 @@ std::vector<Complex> full_bse_matrix(const std::vector<Complex> &a,
             result[static_cast<std::size_t>(row)
                    + (column + dimension) * full_dimension] = bv;
             result[static_cast<std::size_t>(row + dimension)
-                   + column * full_dimension] = -std::conj(bv);
+                   + column * full_dimension] = -std::conj(b[column + row * dimension]);
             result[static_cast<std::size_t>(row + dimension)
-                   + (column + dimension) * full_dimension] = -std::conj(av);
+                   + (column + dimension) * full_dimension] = -std::conj(a_minus[row + column * dimension]);
         }
     return result;
 }
@@ -329,22 +330,41 @@ void test_tda_solver_residual(const librpa_int::BlacsCtxtHandler &blacs)
                                               + state * dimension];
             require_close(hv, omega_v, 1.0e-10, "TDA ELPA residual exceeds tolerance");
         }
+
+    // A single transition leaves empty tiles on every multi-rank grid.
+    auto tiny = make_descriptor(blacs, 1);
+    auto scalar = localize({Complex(2.5)}, tiny);
+    const auto one = libbse::solve_tda_elpa(scalar, tiny, 1);
+    require_close(one.energies_ry.at(0), 2.5, 1.e-12, "incorrect scalar TDA energy");
+    require_close(std::abs(globalize(one.vectors_local, tiny).at(0)), 1., 1.e-12,
+                  "incorrect scalar TDA amplitude");
 }
 
 void test_full_solver_residual_and_metric(
-    const librpa_int::BlacsCtxtHandler &blacs)
+    const librpa_int::BlacsCtxtHandler &blacs, bool finite_q)
 {
     constexpr int dimension = 5;
     constexpr int full_dimension = 2 * dimension;
     auto pair_descriptor = make_descriptor(blacs, dimension);
     auto full_descriptor = make_descriptor(blacs, full_dimension);
     const auto original_a = deterministic_hermitian(dimension);
-    const auto original_b = deterministic_symmetric(dimension);
+    auto original_minus = original_a;
+    auto original_b = deterministic_symmetric(dimension);
+    if (finite_q)
+    {
+        // A(-Q) differs in energies and phases. B(Q) is not symmetric.
+        original_minus[0] += 1.5;
+        original_minus[1] += Complex(0.3, -0.5);
+        original_minus[dimension] = std::conj(original_minus[1]);
+        original_b[1] += Complex(0.9, 0.2);
+    }
     auto a = localize(original_a, pair_descriptor);
     auto b = localize(original_b, pair_descriptor);
-    const auto solution = libbse::solve_full_elpa(
-        a, b, pair_descriptor, full_descriptor, dimension);
-    const auto hamiltonian = full_bse_matrix(original_a, original_b, dimension);
+    auto am = localize(original_minus, pair_descriptor);
+    const auto solution = finite_q
+        ? libbse::solve_full_finite_q_elpa(a, am, b, pair_descriptor, full_descriptor, -1)
+        : libbse::solve_full_elpa(a, b, pair_descriptor, full_descriptor, dimension);
+    const auto hamiltonian = full_bse_matrix(original_a, original_minus, original_b, dimension);
     const auto vectors = globalize(solution.vectors_local, full_descriptor);
     const auto distributed_x = libbse::redistribute_amplitudes(
         MPI_COMM_WORLD, solution.vectors_local, full_descriptor,
@@ -411,6 +431,58 @@ void test_full_solver_residual_and_metric(
             require_close(metric, left == right ? Complex(1.0) : Complex{}, 1.0e-9,
                           "full-BSE symplectic eigenvector metric is incorrect");
         }
+
+    if (!finite_q) return;
+    // Partial spectrum with a block boundary cutting through the Q/-Q split.
+    librpa_int::ArrayDesc blocked(blacs);
+    require(blocked.init(full_dimension, full_dimension, 2, 2, 0, 0) == 0,
+            "cannot initialize blocked descriptor");
+    a = localize(original_a, pair_descriptor);
+    b = localize(original_b, pair_descriptor);
+    am = localize(original_minus, pair_descriptor);
+    std::vector<double> opposite;
+    const auto partial = libbse::solve_full_finite_q_elpa(
+        a, am, b, pair_descriptor, blocked, 2, &opposite);
+    require(partial.energies_ry.size() == 2, "incorrect number of positive roots");
+    require(opposite.size() == 2 && opposite[0] > 0. && opposite[0] <= opposite[1],
+            "incorrect opposite spectrum");
+    const auto partial_vectors = globalize(partial.vectors_local, blocked);
+    for (int state = 0; state < 2; ++state)
+    {
+        require_close(partial.energies_ry[state], solution.energies_ry[state], 1.e-10,
+                      "incorrect partial spectrum");
+        Complex overlap{};
+        for (int row = 0; row < full_dimension; ++row)
+        {
+            const auto i = row + (dimension + state) * full_dimension;
+            overlap += (row < dimension ? 1. : -1.) * std::conj(vectors[i]) * partial_vectors[i];
+        }
+        require_close(std::abs(overlap), 1., 1.e-9, "incorrect partial eigenvector");
+        const int start = (dimension - 1 - state) * full_dimension;
+        double metric = 0.;
+        for (int row = 0; row < full_dimension; ++row)
+        {
+            Complex hv{};
+            for (int col = 0; col < full_dimension; ++col)
+                hv += hamiltonian[row + col * full_dimension] * partial_vectors[start + col];
+            const Complex z = partial_vectors[start + row];
+            require_close(hv, -opposite[state] * z, 1.e-9, "incorrect opposite eigenvector");
+            metric += (row < dimension ? 1. : -1.) * std::norm(z);
+        }
+        require_close(metric, -1., 1.e-9, "incorrect negative mode metric");
+    }
+    auto unstable = original_a;
+    unstable[0] = -1.;
+    a = localize(unstable, pair_descriptor);
+    b = localize(original_b, pair_descriptor);
+    am = localize(original_minus, pair_descriptor);
+    try { libbse::solve_full_finite_q_elpa(a, am, b, pair_descriptor, full_descriptor, -1); }
+    catch (const std::runtime_error &e)
+    {
+        if (std::string(e.what()).find("not positive definite") != std::string::npos) return;
+        throw;
+    }
+    throw std::runtime_error("indefinite stability matrix was accepted");
 }
 
 // Coulomb square-root eigensolver helpers: all eigenpairs, ascending order,
@@ -523,7 +595,8 @@ int main(int argc, char **argv)
             test_distributed_matrix_checks(blacs);
             test_skew_solver_reference(blacs);
             test_tda_solver_residual(blacs);
-            test_full_solver_residual_and_metric(blacs);
+            test_full_solver_residual_and_metric(blacs, false);
+            test_full_solver_residual_and_metric(blacs, true);
             test_coulomb_eigenvector_helpers(blacs);
         }
     }

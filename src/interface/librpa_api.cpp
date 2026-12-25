@@ -39,7 +39,8 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
     const bool velocity_on_fine_grid = bse_input.velocity_kgrid == "fine";
     const bool headwing_needs_scf_velocity = options.read_ri
         && bse_input.requires_chi0_headwing();
-    const bool read_scf_optics = !velocity_on_fine_grid || headwing_needs_scf_velocity;
+    const bool read_scf_optics = (!bse_input.finite_q() && !velocity_on_fine_grid)
+                                 || headwing_needs_scf_velocity;
 
     std::string reader_input = options.input_dir;
     if (options.input_format == "fhi_aims")
@@ -54,8 +55,8 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
     libbse::CalculationReadOptions calculation_options;
     calculation_options.read_scf_optics = read_scf_optics;
     // The built-in chi0 sums over the SCF-grid KS states.
-    calculation_options.read_scf_eigenvectors = options.read_ri && bse_input.builds_chi0()
-        && bse_input.requires_screened();
+    calculation_options.read_scf_eigenvectors = !options.read_band_data
+        || (options.read_ri && bse_input.builds_chi0() && bse_input.requires_screened());
     librpa::FileReaderOptions &reader_options = calculation_options.librpa_files;
     reader_options.input_dir = reader_input;
     reader_options.cs_threshold = libbse::PARAM.constants.cs_threshold;
@@ -75,7 +76,7 @@ std::shared_ptr<librpa_int::Dataset> read_dataset(
     calculation_options.shared_cut_coulomb = shared_cut_coulomb;
     calculation_options.shared_real_coefficients = shared_real_coefficients;
     const auto dataset = libbse::read_calculation_files(comm, calculation_options);
-    if (velocity_on_fine_grid)
+    if (velocity_on_fine_grid && !bse_input.finite_q())
     {
         // Check the header now: the elements are read only after the diagonalization.
         (void)libbse::read_fine_velocity_window(
@@ -226,12 +227,29 @@ libbse::TensorMap<libbse::Complex> build_bare_coulomb(
     return coulomb_real_space_output;
 }
 
-std::vector<libbse::Complex> build_bare_coulomb_gamma(
+std::vector<libbse::Complex> build_bare_coulomb_q(
     const librpa_int::Dataset &dataset,
-    const std::vector<libbse::CoulombBlockView> &coulomb_block_views)
+    const std::vector<libbse::CoulombBlockView> &coulomb_block_views,
+    const std::array<double, 3> &momentum)
 {
-    // sum_R V(R) = sum_R Re[(1/N_q) sum_q exp(-2*pi*i*q.R) V(q)] = Re V(q=0):
-    // the sum of the phase over the N_q BvK cells is N_q for q = 0, else 0.
+    // On the SCF mesh the real inverse transform of build_bare_coulomb
+    // followed by the forward transform is [V(Q) + conj(V(-Q))]/2.
+    // This also handles self-inverse Q and inverse-only stars.
+    for (int d = 0; d < 3; ++d)
+    {
+        const double index = momentum[d] * dataset.pbc.period_array[d];
+        if (std::abs(index - std::round(index)) > 1.e-8) return {};
+    }
+    const auto matches = [&](const auto &q, double sign) {
+        for (int d = 0; d < 3; ++d)
+        {
+            const auto &a = dataset.pbc.latvec_array[d];
+            const double delta = q.x*a[0] + q.y*a[1] + q.z*a[2] - sign*momentum[d];
+            if (std::abs(delta - std::round(delta)) > 1.e-8) return false;
+        }
+        return true;
+    };
+
     const std::vector<std::size_t> coulomb_atom_auxiliary_counts =
         dataset.basis_aux.get_atom_nbs();
     const std::size_t coulomb_atom_count = coulomb_atom_auxiliary_counts.size();
@@ -258,20 +276,20 @@ std::vector<libbse::Complex> build_bare_coulomb_gamma(
                                + static_cast<std::size_t>(coulomb_block_view.coulomb_jat)] = 1;
     }
 
-    std::vector<libbse::Complex> coulomb_gamma_dense(
+    std::vector<libbse::Complex> coulomb_dense(
         coulomb_auxiliary_total * coulomb_auxiliary_total, libbse::Complex(0.0, 0.0));
-    // 1 where the atom-pair block (I, J) has been written.
-    std::vector<int> coulomb_pair_is_filled(coulomb_atom_count * coulomb_atom_count, 0);
-    const double coulomb_gamma_tolerance = 1.0e-10;
+    std::vector<int> terms(coulomb_atom_count * coulomb_atom_count, 0);
     for (const libbse::CoulombBlockView &coulomb_block_view : coulomb_block_views)
     {
-        const librpa_int::Vector3_Order<double> &q = coulomb_block_view.coulomb_q;
-        if (std::abs(q.x) > coulomb_gamma_tolerance ||
-            std::abs(q.y) > coulomb_gamma_tolerance ||
-            std::abs(q.z) > coulomb_gamma_tolerance)
+        const auto &q = coulomb_block_view.coulomb_q;
+        int normal = 0, conjugate = 0;
+        for (const auto &point : dataset.pbc.map_irk_ks.at(q))
         {
-            continue;
+            const bool stored = point == q;
+            if (matches(point, 1.)) ++(stored ? normal : conjugate);
+            if (matches(point, -1.)) ++(stored ? conjugate : normal);
         }
+        if (normal + conjugate == 0) continue;
         const std::size_t iat = static_cast<std::size_t>(coulomb_block_view.coulomb_iat);
         const std::size_t jat = static_cast<std::size_t>(coulomb_block_view.coulomb_jat);
         const std::size_t n_mu = dataset.basis_aux[iat];
@@ -290,33 +308,32 @@ std::vector<libbse::Complex> build_bare_coulomb_gamma(
         {
             for (std::size_t j = 0; j < n_nu; ++j)
             {
-                const double coulomb_gamma_real = coulomb_q_values[i * n_nu + j].real();
-                // V_IJ(q=0)(i, j)
-                coulomb_gamma_dense[(coulomb_row_offset + i) * coulomb_auxiliary_total
-                                    + coulomb_column_offset + j] = coulomb_gamma_real;
+                const auto v = coulomb_q_values[i * n_nu + j];
+                const auto value = 0.5 * (double(normal)*v + double(conjugate)*std::conj(v));
+                coulomb_dense[(coulomb_row_offset + i) * coulomb_auxiliary_total
+                              + coulomb_column_offset + j] += value;
                 if (coulomb_needs_reverse_pair)
-                {
-                    // V_JI(q=0) = V_IJ(q=0)^H; its real part is the transpose.
-                    coulomb_gamma_dense[(coulomb_column_offset + j) * coulomb_auxiliary_total
-                                        + coulomb_row_offset + i] = coulomb_gamma_real;
-                }
+                    coulomb_dense[(coulomb_column_offset + j) * coulomb_auxiliary_total
+                                  + coulomb_row_offset + i] += std::conj(value);
             }
         }
-        coulomb_pair_is_filled[iat * coulomb_atom_count + jat] = 1;
+        terms[iat * coulomb_atom_count + jat] += normal + conjugate;
         if (coulomb_needs_reverse_pair)
-        {
-            coulomb_pair_is_filled[jat * coulomb_atom_count + iat] = 1;
-        }
+            terms[jat * coulomb_atom_count + iat] += normal + conjugate;
     }
-    for (const int coulomb_pair_filled : coulomb_pair_is_filled)
-    {
-        if (coulomb_pair_filled == 0)
-        {
-            throw std::runtime_error(
-                "cut Coulomb at q = 0 is missing for an atom pair on this MPI rank");
-        }
-    }
-    return coulomb_gamma_dense;
+    for (int count : terms)
+        if (count != 2) return {};
+    return coulomb_dense;
+}
+
+std::vector<libbse::Complex> build_bare_coulomb_gamma(
+    const librpa_int::Dataset &dataset,
+    const std::vector<libbse::CoulombBlockView> &coulomb_block_views)
+{
+    auto values = build_bare_coulomb_q(dataset, coulomb_block_views, {0., 0., 0.});
+    if (values.empty())
+        throw std::runtime_error("cut Coulomb at q = 0 is missing for an atom pair on this MPI rank");
+    return values;
 }
 
 BareCoulombCellTransform::BareCoulombCellTransform(
@@ -676,73 +693,6 @@ void scale_accumulate(libbse::Complex factor,
                       librpa_int::ComplexMatrix &target)
 {
     librpa_int::scale_accumulate(factor, source, target);
-}
-
-void redistribute(int rows, int columns,
-                  const libbse::Complex *source, int source_row, int source_column,
-                  const librpa_int::ArrayDesc &source_descriptor,
-                  libbse::Complex *target, int target_row, int target_column,
-                  const librpa_int::ArrayDesc &target_descriptor)
-{
-    librpa_int::ScalapackConnector::pgemr2d_f(
-        rows, columns, source, source_row, source_column, source_descriptor.desc,
-        target, target_row, target_column, target_descriptor.desc,
-        source_descriptor.ictxt());
-}
-
-void redistribute(int rows, int columns,
-                  const double *source, int source_row, int source_column,
-                  const librpa_int::ArrayDesc &source_descriptor,
-                  double *target, int target_row, int target_column,
-                  const librpa_int::ArrayDesc &target_descriptor)
-{
-    librpa_int::ScalapackConnector::pgemr2d_f(
-        rows, columns, source, source_row, source_column, source_descriptor.desc,
-        target, target_row, target_column, target_descriptor.desc,
-        source_descriptor.ictxt());
-}
-
-void distributed_transpose_rows(
-    int first_source_row, bool conjugate, const libbse::Complex *source,
-    const librpa_int::ArrayDesc &source_descriptor, libbse::Complex *target,
-    const librpa_int::ArrayDesc &target_descriptor)
-{
-    if (conjugate)
-        librpa_int::ScalapackConnector::ptranc_f(
-            target_descriptor.m(), target_descriptor.n(), libbse::Complex(1.0),
-            source, first_source_row + 1, 1, source_descriptor.desc,
-            libbse::Complex(0.0), target, 1, 1, target_descriptor.desc);
-    else
-        librpa_int::ScalapackConnector::ptranu_f(
-            target_descriptor.m(), target_descriptor.n(), libbse::Complex(1.0),
-            source, first_source_row + 1, 1, source_descriptor.desc,
-            libbse::Complex(0.0), target, 1, 1, target_descriptor.desc);
-}
-
-void multiply(char trans_a, char trans_b, int m, int n, int k,
-              double alpha,
-              const double *a, const librpa_int::ArrayDesc &a_descriptor,
-              const double *b, const librpa_int::ArrayDesc &b_descriptor,
-              double beta,
-              double *c, const librpa_int::ArrayDesc &c_descriptor)
-{
-    librpa_int::ScalapackConnector::pgemm_f(
-        trans_a, trans_b, m, n, k, alpha,
-        a, 1, 1, a_descriptor.desc, b, 1, 1, b_descriptor.desc,
-        beta, c, 1, 1, c_descriptor.desc);
-}
-
-void multiply(char trans_a, char trans_b, int m, int n, int k,
-              libbse::Complex alpha,
-              const libbse::Complex *a, const librpa_int::ArrayDesc &a_descriptor,
-              const libbse::Complex *b, const librpa_int::ArrayDesc &b_descriptor,
-              libbse::Complex beta,
-              libbse::Complex *c, const librpa_int::ArrayDesc &c_descriptor)
-{
-    librpa_int::ScalapackConnector::pgemm_f(
-        trans_a, trans_b, m, n, k, alpha,
-        a, 1, 1, a_descriptor.desc, b, 1, 1, b_descriptor.desc,
-        beta, c, 1, 1, c_descriptor.desc);
 }
 
 } // namespace LibRPA_API

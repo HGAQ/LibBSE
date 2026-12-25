@@ -100,6 +100,7 @@
   <a href="#bse_lanczos_tolerance">bse_lanczos_tolerance</a>
   <a href="#bse_lanczos_max_steps">bse_lanczos_max_steps</a>
   <a href="#bse_spin_types">bse_spin_types</a>
+  <a href="#bse_q">bse_q</a>
   <a href="#bse_tda">bse_tda</a>
   <b>Dynamical kernel</b>
   <a href="#bse_plasma_energy_ev">bse_plasma_energy_ev</a>
@@ -144,12 +145,12 @@ bse_spin_types  singlet triplet  <span class="cm"># lists: separated by spaces o
 <p>The run starts with <code>mpirun -np N $LIBBSE_EXE</code>. All options are listed back in the log, so you can check what was actually used.</p>
 
 <h2 id="equations">Equations the options refer to</h2>
-<p>For every k-point \(\mathbf{k}\), occupied band \(v\) and empty band \(c\) in the active window, the BSE Hamiltonian in the electron–hole basis is</p>
+<p>For exciton momentum \(\mathbf Q\) let \(p=(v,c,\mathbf k)\) denote a hole in band \(v\) at \(\mathbf k\) and an electron in band \(c\) at \(\mathbf k+\mathbf Q\). The resonant block is</p>
 \[
-A_{vc\mathbf{k},\,v'c'\mathbf{k}'} = \big(\varepsilon^{\mathrm{QP}}_{c\mathbf{k}} - \varepsilon^{\mathrm{QP}}_{v\mathbf{k}}\big)\,\delta_{vv'}\delta_{cc'}\delta_{\mathbf{k}\mathbf{k}'}
-\;+\; \alpha\, V_{vc\mathbf{k},\,v'c'\mathbf{k}'} \;-\; \beta\, W_{vc\mathbf{k},\,v'c'\mathbf{k}'} ,
+(A_Q)_{pp'} = \big(\varepsilon^{\mathrm{QP}}_{c,\mathbf{k}+\mathbf Q} - \varepsilon^{\mathrm{QP}}_{v,\mathbf{k}}\big)\,\delta_{pp'}
+\;+\; \alpha\, (V_Q)_{pp'} \;-\; \beta\, (W_Q)_{pp'} ,
 \]
-<p>with \(V\) the bare Coulomb exchange term and \(W\) the statically screened Coulomb interaction. The channel chosen with <a href="#bse_spin_types"><code>bse_spin_types</code></a> fixes \(\alpha\) and \(\beta\):</p>
+<p>Here \(V_Q\) and \(W_Q\) are the bare exchange and statically screened direct kernels in sector \(Q\). The bare interaction is evaluated at \(Q\) and the screened interaction at the transfer between hole momenta. The channel chosen with <a href="#bse_spin_types"><code>bse_spin_types</code></a> fixes \(\alpha\) and \(\beta\).</p>
 <table>
   <tr><th>channel</th><th>\(\alpha\)</th><th>\(\beta\)</th><th>reads W</th></tr>
   <tr><td><code>singlet</code></td><td>2</td><td>1</td><td>yes</td></tr>
@@ -157,12 +158,13 @@ A_{vc\mathbf{k},\,v'c'\mathbf{k}'} = \big(\varepsilon^{\mathrm{QP}}_{c\mathbf{k}
   <tr><td><code>rpa</code></td><td>2</td><td>0</td><td>no</td></tr>
   <tr><td><code>ipa</code></td><td>0</td><td>0</td><td>no</td></tr>
 </table>
-<p>In the Tamm–Dancoff approximation (TDA) only \(A\) is diagonalized. The full BSE adds the coupling block \(B\) and solves</p>
+<p>In the Tamm–Dancoff approximation (TDA) only \(A_Q\) is diagonalized. The full BSE couples a resonant transition at \(Q\) to an antiresonant transition at \(-Q\):</p>
 \[
-\begin{pmatrix} A & B \\ -B^{*} & -A^{*} \end{pmatrix}
-\begin{pmatrix} X \\ Y \end{pmatrix}
-= \Omega \begin{pmatrix} X \\ Y \end{pmatrix} .
+\begin{pmatrix} A_Q & B_Q \\ -B_Q^\dagger & -A_{-Q}^{*} \end{pmatrix}
+\begin{pmatrix} X_Q \\ Y_{-Q} \end{pmatrix}
+= \Omega \begin{pmatrix} X_Q \\ Y_{-Q} \end{pmatrix} .
 \]
+<p>The hole index is \(k\) in both blocks. The electron indices are \(k+Q\) for \(X_Q\) and \(k-Q\) for \(Y_{-Q}\). The coupling obeys \(B_Q=B_{-Q}^T\). At zero momentum this gives \(B=B^T\) and \(B^\dagger=B^*\).</p>
 <p>The matrix dimension per channel is \(N = N_{\mathbf{k}}\cdot n_{\mathrm{occ}}\cdot n_{\mathrm{virt}}\). A dense complex \(A\) takes \(16 N^2\) bytes.</p>
 
 <h2>Data</h2>
@@ -278,7 +280,7 @@ M^{\mu}_{nm}(\mathbf{k},\mathbf{q}) = \langle \psi_{n\mathbf{k}} | P_{\mu}(\math
 
 <div class="opt" id="bse_w_boundary_average"><h3><a href="#bse_w_boundary_average">bse_w_boundary_average</a></h3>
 <p class="meta"><b>boolean</b> · default <code>false</code> · static screening only</p>
-<p>On an even k-grid the zone-boundary point \(\mathbf{q} = \pm\tfrac12\mathbf{b}\) is its own image. When \(W\) is interpolated from the coarse to a fine grid, this option averages the two symmetric images at the boundary instead of taking one of them. It is an experimental setting studied for the interpolated runs and is rejected together with <a href="#bse_plasma_energy_ev"><code>bse_plasma_energy_ev</code></a> &gt; 0.</p>
+<p>For each even grid dimension this option averages the Fourier phases of the two equivalent real-space boundary images at \(R_d=\pm N_d/2\). It applies to \(W(q)\) on the screening grid and to the bare \(V(Q)\) on the ground-state grid. The original samples are unchanged. Enable it when interpolating to a finer exciton mesh, where a single image can break Hermiticity. It is incompatible with <a href="#bse_plasma_energy_ev"><code>bse_plasma_energy_ev</code></a> &gt; 0.</p>
 </div>
 
 <h2>Long-range separation</h2>
@@ -365,7 +367,7 @@ A_{\mathrm{LR}}=\frac{A_V}{\varepsilon_\infty}=\frac{4\pi |s|^2}{\Omega\,\vareps
 
 <div class="opt" id="bse_nstates"><h3><a href="#bse_nstates">bse_nstates</a></h3>
 <p class="meta"><b>integer</b> · default <code>-1</code> · values <code>-1</code> or 1 … \(N\)</p>
-<p>How many of the lowest excitations to keep. <code>-1</code> keeps all \(N = N_{\mathbf{k}}\, n_{\mathrm{occ}}\, n_{\mathrm{virt}}\). The matrix is still built and diagonalized in full; this only trims the output and the spectrum, so states above the cut no longer contribute to the broadened spectrum.</p>
+<p>How many of the lowest excitations to keep. <code>-1</code> keeps all \(N = N_{\mathbf{k}}\, n_{\mathrm{occ}}\, n_{\mathrm{virt}}\). The solver still builds dense matrices. For a coupled calculation at finite momentum, requesting \(n\) positive modes requires the lowest \(N+n\) eigenvectors, including the entire negative sector.</p>
 </div>
 
 <div class="opt" id="bse_use_fine_kgrid"><h3><a href="#bse_use_fine_kgrid">bse_use_fine_kgrid</a></h3>
@@ -404,10 +406,17 @@ out_bse_eigenvectors  false</pre>
 <p>Which channels to solve; each gets its own matrix and its own output files. The coefficients are in the <a href="#equations">equations</a> table. <code>singlet</code> is the optical one. <code>singlet</code> and <code>rpa</code> use the bare exchange term \(V\), built from the RI coefficients; <code>singlet</code> and <code>triplet</code> need screening; <code>ipa</code> alone needs <a href="#bse_tda"><code>bse_tda tda</code></a>. The default solves two channels, which doubles the time; the examples set <code>singlet</code> only.</p>
 </div>
 
+<div class="opt" id="bse_q"><h3><a href="#bse_q">bse_q</a></h3>
+<p class="meta"><b>three fractional reciprocal coordinates</b> · default <code>0 0 0</code></p>
+<p>Exciton momentum Q pairs a hole at k with an electron at k+Q. Enter decimals or fractions. For example, <code>bse_q 1/3 0 0</code> requires a multiple of three points along the first direction. Translation by Q must permute the complete uniform BSE mesh.</p>
+<p>At finite Q the driver supports static TDA, full BSE and independent-particle transitions. Interacting channels require <a href="#bse_memory_optimized"><code>bse_memory_optimized true</code></a> and a positive <a href="#bse_ri_batch_blocks"><code>bse_ri_batch_blocks</code></a>. Use a separate output directory for each Q. Use <code>bse_solver elpa</code> for finite Q. The driver skips vertical optical spectra. Lanczos optics, spectrum restarts and dynamical corrections require Q = 0.</p>
+<p>On the shared-kernel path a static W(R) can be stored once per node, with its own interpolation period. The screened A and B kernels sample W at l−k and l−k−Q, respectively. The shared file reader takes V(Q) directly on the SCF mesh. For a Q between mesh points it interpolates the node-shared V(R) on the SCF cell. Look for <code>RI interaction storage</code> in the log. Long-range subtraction and dynamical screening keep rank-local W blocks.</p>
+</div>
+
 <div class="opt" id="bse_tda"><h3><a href="#bse_tda">bse_tda</a></h3>
-<p class="meta"><b>string</b> · default <code>both</code> · values <code>tda</code>, <code>full</code>, <code>both</code></p>
-<p><code>tda</code> diagonalizes \(A\) only. <code>full</code> solves the coupled problem with \(A\) and \(B\) through the ELPA skew-symmetric interface and writes energies and X/Y amplitudes with a <code>full</code> tag in the file name. <code>both</code> does the two in turn for every channel. The full problem is twice the size, so budget \(2 \times 16 N^2\) bytes. The effective dynamical kernel requires <code>tda</code>.</p>
-<div class="warn">The default is <code>both</code>. Write <code>bse_tda tda</code> unless you really want both sets.</div>
+<p class="meta"><b>string</b> · default <code>both</code> at zero momentum, <code>tda</code> at finite momentum · values <code>tda</code>, <code>full</code>, <code>both</code></p>
+<p><code>tda</code> diagonalizes \(A_Q\) only. <code>full</code> solves the coupled problem and writes positive energies and optional X/Y amplitudes with a <code>full</code> tag. <code>both</code> runs the two in turn. The effective dynamical kernel requires <code>tda</code>.</p>
+<p>At zero momentum the full solver uses the real skew-symmetric ELPA interface. At finite momentum it uses \(J=\mathrm{diag}(I,-I)\) and factors the Hermitian stability matrix \(M=JH=U^\dagger U\), where \(H\) is the coupled matrix above. ELPA diagonalizes \(UJU^\dagger\). The solver recovers the positive modes with \(X^\dagger X-Y^\dagger Y=I\). The stability matrix must be positive definite. Each distributed complex \(2N\times 2N\) matrix takes \(64N^2\) bytes across all ranks. The factor, transformed matrix and eigenvectors coexist during the solve.</p>
 </div>
 
 <h2>Dynamical kernel</h2>
@@ -474,6 +483,7 @@ S(E) = \sum_n f_n \,\frac{1}{\pi}\,\frac{\gamma}{(E-\Omega_n)^2 + \gamma^2} .
 <div class="opt" id="bse_memory_optimized"><h3><a href="#bse_memory_optimized">bse_memory_optimized</a></h3>
 <p class="meta"><b>boolean</b> · default <code>true</code></p>
 <p>Frees the BSE matrix as soon as it has been diagonalized and builds the RI contractions in batches instead of all at once. Leave it on; <code>false</code> is the old behaviour for comparison.</p>
+<p>At finite momentum, a uniform mesh with enough k pairs and complete atom and wavefunction data on each rank can share transformed RI coefficients within a node. The driver groups screened products by transfer and shifts the transfer by &minus;Q for the coupling block. When the shared kernel is unavailable, the driver uses the LibRI decomposition. Both paths choose the order of the two screened matrix products based on their dimensions.</p>
 </div>
 
 <div class="opt" id="bse_ri_batch_blocks"><h3><a href="#bse_ri_batch_blocks">bse_ri_batch_blocks</a></h3>
@@ -509,7 +519,7 @@ S(E) = \sum_n f_n \,\frac{1}{\pi}\,\frac{\gamma}{(E-\Omega_n)^2 + \gamma^2} .
 <p class="meta"><b>boolean</b> · default <code>false</code> · not with <code>bse_solver spectrum</code> or an <code>ipa</code>-only run</p>
 <p>Writes the BSE matrix of every channel to text files: \(A\) always, and \(B\) when the full BSE is solved. The matrix is the one that is diagonalized, with the QP transition energies on the diagonal and the channel coefficients already applied. With a positive <a href="#bse_plasma_energy_ev"><code>bse_plasma_energy_ev</code></a> it is the dynamical \(A\).</p>
 <p>Each MPI rank writes the part of the matrix it holds, so nothing is collected on one rank. Read all files of a matrix together to get the whole matrix. Each element is in exactly one file. File names: <code>BSE_A_&lt;type&gt;_&lt;rank&gt;.dat</code> and <code>BSE_B_&lt;type&gt;_&lt;rank&gt;.dat</code>.</p>
-<p>Each line is <code>row col real imag</code>, in Ry. Indices start at 0. The pair index is \(p = i_{\mathbf{k}}\, n_{\mathrm{occ}} n_{\mathrm{virt}} + i\, n_{\mathrm{virt}} + a\), where \(i\) and \(a\) count the occupied and empty bands of the window from the lowest. The header gives the dimension, the band counts and the channel coefficients. The full problem is \(\begin{pmatrix} A & B \\ -B^{*} & -A^{*} \end{pmatrix}\).</p>
+<p>Each line is <code>row col real imag</code>, in Ry. Indices start at 0. The pair index is \(p = i_{\mathbf{k}}\, n_{\mathrm{occ}} n_{\mathrm{virt}} + i\, n_{\mathrm{virt}} + a\), where \(i\) and \(a\) count the occupied and empty bands of the window from the lowest. The header gives the dimension, the band counts and the channel coefficients. At finite Q, <code>full</code> and <code>both</code> also write \(A_{-Q}\) before conjugation to <code>BSE_Aminus_&lt;type&gt;_&lt;rank&gt;.dat</code>.</p>
 <div class="warn">The files hold every element of a dense \(N \times N\) matrix, about 60 bytes per element. For \(N = 10^4\) that is 6 GB per matrix. Use it for small systems and checks.</div>
 </div>
 
@@ -517,12 +527,13 @@ S(E) = \sum_n f_n \,\frac{1}{\pi}\,\frac{\gamma}{(E-\Omega_n)^2 + \gamma^2} .
 <p>All in <a href="#output_dir"><code>output_dir</code></a>. <code>&lt;type&gt;</code> is the channel name; full-BSE files carry an extra <code>full</code> tag.</p>
 <table>
   <tr><th>file</th><th>content</th></tr>
+  <tr><td><code>exciton_momentum.dat</code></td><td>Finite Q only. Zero-based grid indices \(k,k+Q\) for TDA and \(k,k+Q,k-Q\) for <code>full</code> or <code>both</code>.</td></tr>
   <tr><td><code>Excitation_Energy_&lt;type&gt;.dat</code></td><td>Excitation energies \(\Omega_n\) in <b>Ry</b>, several per line; count the values, not the lines.</td></tr>
   <tr><td><code>Excitation_Amplitude_&lt;type&gt;_&lt;rank&gt;.dat</code></td><td>Exciton amplitudes, one file per MPI rank. Keep all of them together; a <code>spectrum</code> run needs the same rank count.</td></tr>
   <tr><td><code>oscillator_strength_&lt;type&gt;_tda.dat</code></td><td>Columns: state, \(E\) in eV, \(f_x\), \(f_y\), \(f_z\), \(f_{\mathrm{iso}}\).</td></tr>
   <tr><td><code>spectrum_&lt;type&gt;_tda.dat</code></td><td>\(S(E)\) on the energy grid: broadened oscillator-strength density in eV⁻¹. It is not \(\varepsilon_2\); the two differ by a factor that depends on cell volume and energy.</td></tr>
   <tr><td><code>static_excitation_&lt;type&gt;.dat</code>, <code>dynamical_&lt;type&gt;.dat</code></td><td>Dynamical-kernel runs only: the static energies (Ry) and the shift dynamical − static (eV).</td></tr>
-  <tr><td><code>BSE_A_&lt;type&gt;_&lt;rank&gt;.dat</code>, <code>BSE_B_&lt;type&gt;_&lt;rank&gt;.dat</code></td><td>Only with <a href="#out_bse_ab"><code>out_bse_ab true</code></a>: the BSE matrices, one file per MPI rank, lines <code>row col real imag</code> in Ry.</td></tr>
+  <tr><td><code>BSE_A_&lt;type&gt;_&lt;rank&gt;.dat</code>, <code>BSE_B_&lt;type&gt;_&lt;rank&gt;.dat</code>, <code>BSE_Aminus_&lt;type&gt;_&lt;rank&gt;.dat</code></td><td>With <a href="#out_bse_ab"><code>out_bse_ab true</code></a> each MPI rank writes its part of each block as <code>row col real imag</code> in Ry. Only coupled finite-Q runs write <code>Aminus</code>.</td></tr>
   <tr><td><code>screening_q_&lt;i&gt;.bin</code></td><td>Only with <code>out_screening_matrices true</code>: binary \(\sqrt{V_{\mathrm{cut}}}\) and \(\varepsilon^{-1}\) per coarse q-point.</td></tr>
 </table>
 <p>A quick check after a run: the number of values in <code>Excitation_Energy_&lt;type&gt;.dat</code> must equal \(N_{\mathbf{k}}\, n_{\mathrm{occ}}\, n_{\mathrm{virt}}\) (or <code>bse_nstates</code>), and the first column of the oscillator-strength file must be those energies converted to eV (1 Ry = 13.6057 eV).</p>

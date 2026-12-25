@@ -26,10 +26,10 @@ LibBSE 在 FHI-aims、ABACUS 和 LibRPA 的输出基础上求解周期体系的 
 # 编译（完整参数见 docs/build.html）
 cmake -S . -B build -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_Fortran_COMPILER=mpifort \
   -DEXTERNAL_ELPA_DIR=$ELPA_PREFIX \
-  -DCEREAL_INCLUDE_DIR=../LibRPA/thirdparty/cereal-1.3.0/include \
+  -DCEREAL_INCLUDE_DIR=thirdparty/cereal-1.3.0/include \
   -DLIBRPA_INCLUDE_DIR=../LibRPA/include \
   -DLIBRI_INCLUDE_DIR=thirdparty/LibRI/include \
-  -DLIBCOMM_INCLUDE_DIR=../LibRPA/thirdparty/LibComm/include
+  -DLIBCOMM_INCLUDE_DIR=thirdparty/LibComm/include
 cmake --build build -j 8
 ctest --test-dir build --output-on-failure
 
@@ -38,7 +38,23 @@ cd examples/01_abacus_librpa_libbse
 OMP_NUM_THREADS=4 mpirun -np 4 /path/to/LibBSE/build/LibBSE
 ```
 
-LibBSE 需要同级目录下的 [HGAQ/LibRPA_LibBSE](https://github.com/HGAQ/LibRPA_LibBSE/tree/aesm-outputchi-20261001) 分支源码，上游 LibRPA 不能替代。兼容的提交号尚未固定，请向维护者确认。
+`LibBSE` 可执行文件通过 [HGAQ/LibRPA_LibBSE 的文件读取接口](https://github.com/HGAQ/LibRPA_LibBSE/commit/7551e28df26175167eb2415e5dbbaf5bec7d1ce6)加载输入。已用链接中的提交与随附的 LibRI 完成测试。用 `LIBRPA_INCLUDE_DIR` 指定该源码的头文件目录。
+
+## 有限激子动量
+
+在完整均匀的 BSE 网格上，可在 `libbse.in` 中加入以下设置。示例要求第一方向的网格点数是 3 的倍数。
+
+```text
+bse_q 1/3 0 0
+bse_tda tda
+output_dir bse_q_third
+```
+
+[`bse_q`](docs/manual.html#bse_q) 采用倒格矢分数坐标，默认为零，平移后必须仍落在同一网格。不同动量使用独立输出目录。
+
+有限动量下，[`LibBSE` 命令行程序](driver/main.cpp)默认求静态 TDA。设置 [`bse_tda full`](docs/manual.html#bse_tda) 可求完整静态 BSE，`both` 则两者都算。相互作用通道需要批量 RI。完整 BSE 使用 ELPA 的分布式复厄米求解器，要求稳定性矩阵正定。`exciton_momentum.dat` 记录 $k$、$k+Q$ 的网格下标，完整 BSE 还记录 $k-Q$。程序跳过垂直光谱。从偶数粗网格插值时，建议启用 [`bse_w_boundary_average`](docs/manual.html#bse_w_boundary_average) 对 $W(q)$ 和 $V(Q)$ 的边界像取平均。
+
+[`MolecularLri` C++ 接口](src/bse/molecular_lri.h)提供 $A_Q$ 和 $B_Q$ 各自的 Hartree 项和屏蔽项。用 `MomentumScope::paired` 和 `set_momentum` 可复用已变换的轨道构造 $A_{-Q}$。向 `initialize` 直接传入三个张量映射时，选择 `InputSource::tensor_maps`。将 `InputParameters::output_dir` 留空可关闭各进程的日志。
 
 ## 使用 ExciView 分析激子
 
