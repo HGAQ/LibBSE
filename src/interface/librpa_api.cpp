@@ -702,22 +702,21 @@ void redistribute(int rows, int columns,
         source_descriptor.ictxt());
 }
 
-void distributed_transpose(
-    int rows, int columns, const libbse::Complex *source,
-    const librpa_int::ArrayDesc &descriptor, libbse::Complex *target)
+void distributed_transpose_rows(
+    int first_source_row, bool conjugate, const libbse::Complex *source,
+    const librpa_int::ArrayDesc &source_descriptor, libbse::Complex *target,
+    const librpa_int::ArrayDesc &target_descriptor)
 {
-    librpa_int::ScalapackConnector::ptranu_f(
-        rows, columns, libbse::Complex(1.0), source, 1, 1, descriptor.desc,
-        libbse::Complex(0.0), target, 1, 1, descriptor.desc);
-}
-
-void distributed_conjugate_transpose(
-    int rows, int columns, const libbse::Complex *source,
-    const librpa_int::ArrayDesc &descriptor, libbse::Complex *target)
-{
-    librpa_int::ScalapackConnector::ptranc_f(
-        rows, columns, libbse::Complex(1.0), source, 1, 1, descriptor.desc,
-        libbse::Complex(0.0), target, 1, 1, descriptor.desc);
+    if (conjugate)
+        librpa_int::ScalapackConnector::ptranc_f(
+            target_descriptor.m(), target_descriptor.n(), libbse::Complex(1.0),
+            source, first_source_row + 1, 1, source_descriptor.desc,
+            libbse::Complex(0.0), target, 1, 1, target_descriptor.desc);
+    else
+        librpa_int::ScalapackConnector::ptranu_f(
+            target_descriptor.m(), target_descriptor.n(), libbse::Complex(1.0),
+            source, first_source_row + 1, 1, source_descriptor.desc,
+            libbse::Complex(0.0), target, 1, 1, target_descriptor.desc);
 }
 
 void multiply(char trans_a, char trans_b, int m, int n, int k,

@@ -124,12 +124,12 @@ void redistribute(int rows, int columns,
                   double *target, int target_row, int target_column,
                   const librpa_int::ArrayDesc &target_descriptor);
 
-void distributed_transpose(
-    int rows, int columns, const libbse::Complex *source,
-    const librpa_int::ArrayDesc &descriptor, libbse::Complex *target);
-void distributed_conjugate_transpose(
-    int rows, int columns, const libbse::Complex *source,
-    const librpa_int::ArrayDesc &descriptor, libbse::Complex *target);
+// target(i, j) = source(first_source_row + j, i), or its complex conjugate:
+// the rows of source that start at first_source_row become the columns of target.
+void distributed_transpose_rows(
+    int first_source_row, bool conjugate, const libbse::Complex *source,
+    const librpa_int::ArrayDesc &source_descriptor, libbse::Complex *target,
+    const librpa_int::ArrayDesc &target_descriptor);
 
 void multiply(char trans_a, char trans_b, int m, int n, int k,
               double alpha,

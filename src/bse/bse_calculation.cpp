@@ -654,7 +654,9 @@ void run_bse(const InputParameters &options,
     }
 
     librpa_int::ArrayDesc descriptor(dataset->blacs_h);
-    const int block_size = dimension > 1000 ? 64 : (dimension > 500 ? 32 : 1);
+    // 72 and not 64: for a dimension 2^p on a grid with a power of two of rows, blocks of 64 give
+    // local columns that lie a multiple of 128 KiB apart and compete for the same cache sets.
+    const int block_size = dimension > 1000 ? 72 : (dimension > 500 ? 32 : 1);
     if (descriptor.init(dimension, dimension, block_size, block_size, 0, 0) != 0)
         throw std::runtime_error("failed to initialize BSE BLACS descriptor");
     const std::size_t local_size = static_cast<std::size_t>(descriptor.lld())

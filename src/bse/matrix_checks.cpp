@@ -5,6 +5,7 @@
 
 #include <mpi.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
@@ -35,31 +36,54 @@ MatrixCheckSolution check_matrix(const std::vector<Complex> &matrix,
         std::cerr << "Warning: distributed matrix on rank " << rank << " has "
                   << local_size << " local elements; use more MPI processes.\n";
 
-    std::vector<Complex> transposed(local_size);
-    auto transposed_memory = libbse::watch_memory("matrix_checks.transposed", transposed);
-    if (conjugate)
-        LibRPA_API::distributed_conjugate_transpose(
-            descriptor.m(), descriptor.n(), matrix.data(), descriptor,
-            transposed.data());
-    else
-        LibRPA_API::distributed_transpose(
-            descriptor.m(), descriptor.n(), matrix.data(), descriptor,
-            transposed.data());
+    // The transposed matrix is formed in panels of about 1/16 of its columns,
+    // so the check needs little memory beside the matrix. A panel starts at a
+    // multiple of (block size x process columns): its columns then live on the
+    // same process columns, in the same order, as in the matrix.
+    const int column_cycle = descriptor.nb() * descriptor.npcols();
+    const int panel_cycles = std::max(1, (descriptor.n() / 16 + column_cycle - 1) / column_cycle);
+    const int panel_width = panel_cycles * column_cycle;
+    std::vector<Complex> transposed_panel;
+    auto transposed_panel_memory =
+        libbse::watch_memory("matrix_checks.transposed_panel", transposed_panel);
 
     bool local_passed = true;
     double difference_squared = 0.0;
     double sum_squared = 0.0;
-    for (int local_column = 0; local_column < descriptor.n_loc(); ++local_column)
+    std::size_t panel_first_local_column = 0;
+    for (int panel_first_column = 0; panel_first_column < descriptor.n();
+         panel_first_column += panel_width)
     {
-        for (int local_row = 0; local_row < descriptor.m_loc(); ++local_row)
+        const int panel_columns = std::min(panel_width, descriptor.n() - panel_first_column);
+        librpa_int::ArrayDesc panel_descriptor(descriptor.ictxt());
+        if (panel_descriptor.init(descriptor.m(), panel_columns, descriptor.mb(),
+                                  descriptor.nb(), descriptor.irsrc(), descriptor.icsrc()) != 0)
+            throw std::runtime_error("failed to initialize the panel of the symmetry check");
+        const std::size_t panel_local_columns =
+            static_cast<std::size_t>(panel_descriptor.n_loc());
+        transposed_panel.resize(static_cast<std::size_t>(panel_descriptor.lld())
+                                * panel_local_columns);
+        // T(i, j) = A(first + j, i), conjugated for the Hermitian check
+        LibRPA_API::distributed_transpose_rows(panel_first_column, conjugate, matrix.data(),
+                                               descriptor, transposed_panel.data(),
+                                               panel_descriptor);
+        MemoryTracker::instance().checkpoint();
+        for (std::size_t panel_column = 0; panel_column < panel_local_columns; ++panel_column)
         {
-            const std::size_t index = static_cast<std::size_t>(local_column)
-                                      * descriptor.lld() + local_row;
-            const Complex difference = matrix[index] - transposed[index];
-            if (std::abs(difference) > threshold) local_passed = false;
-            difference_squared += std::norm(difference);
-            sum_squared += std::norm(matrix[index] + transposed[index]);
+            for (int local_row = 0; local_row < descriptor.m_loc(); ++local_row)
+            {
+                const Complex matrix_element =
+                    matrix[(panel_first_local_column + panel_column) * descriptor.lld()
+                           + local_row];
+                const Complex transposed_element =
+                    transposed_panel[panel_column * panel_descriptor.lld() + local_row];
+                const Complex difference = matrix_element - transposed_element;
+                if (std::abs(difference) > threshold) local_passed = false;
+                difference_squared += std::norm(difference);
+                sum_squared += std::norm(matrix_element + transposed_element);
+            }
         }
+        panel_first_local_column += panel_local_columns;
     }
 
     double norms[2]{difference_squared, sum_squared};
