@@ -61,6 +61,7 @@ add_library(libbse_core
   src/bse/elpa_solver.cpp
   src/bse/kernel_coefficients.cpp
   src/bse/interaction_ownership.cpp
+  src/bse/lanczos_spectrum.cpp
   src/bse/screened_cells.cpp
   src/bse/kernel_pairs.cpp
   src/bse/kernel_block_exchange.cpp
@@ -264,6 +265,16 @@ if(LIBBSE_BUILD_TESTING)
 endif()
 
 if(LIBBSE_BUILD_TESTING)
+  add_executable(test_lanczos_spectrum regression_test/general_testcase/test_lanczos_spectrum.cpp)
+  target_link_libraries(test_lanczos_spectrum PRIVATE libbse_core)
+  foreach(ranks IN ITEMS 1 2 4)
+    add_test(NAME LibBSE_lanczos_spectrum_${ranks}
+      COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${ranks}
+              $<TARGET_FILE:test_lanczos_spectrum>)
+    set_tests_properties(LibBSE_lanczos_spectrum_${ranks} PROPERTIES
+      ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1")
+  endforeach()
+
   add_executable(test_spectrum_block_cyclic regression_test/general_testcase/test_spectrum_block_cyclic.cpp)
   target_link_libraries(test_spectrum_block_cyclic PRIVATE libbse_core)
   foreach(ranks IN ITEMS 1 2 3 4)

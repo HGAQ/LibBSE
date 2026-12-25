@@ -92,6 +92,15 @@ void write_tda_block_cyclic_outputs(
     const std::vector<Complex> &vectors, const librpa_int::ArrayDesc &descriptor,
     const std::string &spin_type);
 
+// TDA optics without eigenstates: Lanczos recursions of the BSE matrix from the
+// dipole and the momentum vectors. Writes spectrum_, oscillator_strength_ and
+// momentum_strength_ files in the formats of the diagonalization; their rows are
+// Lanczos poles, one per pole and direction.
+void write_tda_lanczos_outputs(
+    const InputParameters &options, const librpa_int::Dataset &dataset,
+    const FineVelocityMo &velocity, const std::vector<Complex> &matrix,
+    const librpa_int::ArrayDesc &descriptor, const std::string &spin_type);
+
 void write_velocity_gauge_outputs(
     const InputParameters &options,
     const librpa_int::Dataset &dataset,

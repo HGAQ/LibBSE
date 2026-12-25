@@ -803,6 +803,25 @@ void run_bse(const InputParameters &options,
                     options, rank, nranks);
             }
 
+            if (options.bse_solver == "lanczos")
+            {
+                // Optical spectrum from matrix-vector products; no eigenstates.
+                FineVelocityMo velocity;
+                auto velocity_memory = watch_memory("velocity", velocity);
+                {
+                    ScopedTimer timer(global::profiler, "prepare_velocity_mo",
+                                      "Prepare fine-grid velocity_mo", dataset->comm_h.comm);
+                    velocity = prepare_fine_velocity_mo(options, qp, dataset, band_gauge_phases);
+                }
+                {
+                    ScopedTimer timer(global::profiler, "tda_spectrum_lanczos",
+                                      "TDA optics with Lanczos", dataset->comm_h.comm);
+                    write_tda_lanczos_outputs(options, *dataset, velocity, matrix, descriptor,
+                                              spin_type);
+                }
+                continue;
+            }
+
             if (rank == 0)
                 std::cout << "Diagonalizing " << spin_type
                           << " TDA matrix with ELPA...\n";

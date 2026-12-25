@@ -227,6 +227,19 @@ void test_invalid_or_unsupported_parameters_are_rejected()
     require(rejected("screened_format librpa_chi0\nchi0_coulomb_metric full\nchi0_headwing true\nvelocity_kgrid fine\n"),
             "chi0 head/wing without an SCF-grid velocity was accepted");
     require(rejected("bse_nstates zero\n"), "malformed integer was not rejected");
+    const std::string lanczos_input =
+        "bse_solver lanczos\nbse_spin_types singlet\nbse_tda tda\nout_bse_eigenvectors false\n";
+    require(!rejected(lanczos_input), "a valid Lanczos input was rejected");
+    require(rejected("bse_solver lanczos\nbse_spin_types singlet\nbse_tda tda\n"),
+            "bse_solver lanczos was accepted with eigenvector output");
+    require(rejected("bse_solver lanczos\nbse_spin_types singlet triplet\nbse_tda tda\nout_bse_eigenvectors false\n"),
+            "bse_solver lanczos was accepted with a triplet channel");
+    require(rejected("bse_solver lanczos\nbse_spin_types singlet\nbse_tda full\nout_bse_eigenvectors false\n"),
+            "bse_solver lanczos was accepted for the full BSE");
+    require(rejected(lanczos_input + "bse_nstates 8\n"),
+            "bse_solver lanczos was accepted with a number of states");
+    require(rejected(lanczos_input + "bse_lanczos_tolerance 0\n"),
+            "a zero Lanczos tolerance was accepted");
     require(rejected("suffix old_output\n"), "obsolete suffix parameter was not rejected");
     require(rejected("read_file_dir old_input\n"),
             "obsolete read_file_dir parameter was not rejected");

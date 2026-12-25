@@ -92,7 +92,13 @@ struct InputParameters
     int bse_nstates = -1;
     int nocc = 4;
     int nvirt = 4;
+    // elpa: all eigenstates. lanczos: only the TDA optical spectrum, from matrix-vector
+    // products (no eigenstates). spectrum: optics from the files of an earlier run.
     std::string bse_solver = "elpa";
+    // Lanczos: stop when the broadened spectrum changes by less than this fraction of
+    // its maximum between two checks, or after the maximum number of steps.
+    double bse_lanczos_tolerance = 1.0e-6;
+    int bse_lanczos_max_steps = 5000;
     std::vector<std::string> bse_spin_types{"singlet", "triplet"};
     std::string bse_tda = "both";
     int bse_use_fine_kgrid = 1;

@@ -97,6 +97,8 @@
   <a href="#bse_use_fine_kgrid">bse_use_fine_kgrid</a>
   <b>Solver</b>
   <a href="#bse_solver">bse_solver</a>
+  <a href="#bse_lanczos_tolerance">bse_lanczos_tolerance</a>
+  <a href="#bse_lanczos_max_steps">bse_lanczos_max_steps</a>
   <a href="#bse_spin_types">bse_spin_types</a>
   <a href="#bse_tda">bse_tda</a>
   <b>Dynamical kernel</b>
@@ -375,9 +377,25 @@ A_{\mathrm{LR}}=\frac{A_V}{\varepsilon_\infty}=\frac{4\pi |s|^2}{\Omega\,\vareps
 <h2>Solver</h2>
 
 <div class="opt" id="bse_solver"><h3><a href="#bse_solver">bse_solver</a></h3>
-<p class="meta"><b>string</b> · default <code>elpa</code> · values <code>elpa</code>, <code>spectrum</code></p>
+<p class="meta"><b>string</b> · default <code>elpa</code> · values <code>elpa</code>, <code>lanczos</code>, <code>spectrum</code></p>
 <p><code>elpa</code> builds the matrix, diagonalizes it with ELPA and computes the optical quantities. A pure <code>ipa</code> run skips the matrix and lists the transitions directly.</p>
+<p><code>lanczos</code> builds the matrix but does not diagonalize it. It gives the TDA optical spectrum only, from repeated matrix-vector products. This is much faster than <code>elpa</code> and needs less memory when the matrix is large. It gives no exciton states. Use <code>elpa</code> when you need exciton energies, dark states or amplitudes. These lines are needed:</p>
+<pre>bse_solver            lanczos
+bse_tda               tda
+bse_spin_types        singlet    <span class="cm"># singlet and rpa work; triplet and ipa do not</span>
+out_bse_eigenvectors  false</pre>
+<p><code>bse_nstates</code> must stay at <code>-1</code>. The spectrum file has the same name and format as with <code>elpa</code>. There is no <code>Excitation_Energy</code> file. The rows of the <code>oscillator_strength</code> and <code>momentum_strength</code> files are Lanczos poles. They add up to the right spectrum, but they are not exciton states.</p>
 <p><code>spectrum</code> skips building and diagonalizing. It reads the energies and the per-rank amplitude files from <code>output_dir</code> and redoes only the optics. Use it to change the broadening or the energy grid. It needs the same number of MPI ranks as the run that wrote the amplitudes, and it cannot be combined with a positive <a href="#bse_plasma_energy_ev"><code>bse_plasma_energy_ev</code></a>.</p>
+</div>
+
+<div class="opt" id="bse_lanczos_tolerance"><h3><a href="#bse_lanczos_tolerance">bse_lanczos_tolerance</a></h3>
+<p class="meta"><b>real</b> · default <code>1e-6</code> · values &gt; 0 · used by <code>bse_solver lanczos</code></p>
+<p>When to stop. Every 20 steps LibBSE compares the broadened spectrum with the one 20 steps before. It stops when the largest change is below this fraction of the highest peak two times in a row. A smaller <a href="#spectrum_broadening_ev"><code>spectrum_broadening_ev</code></a> needs more steps.</p>
+</div>
+
+<div class="opt" id="bse_lanczos_max_steps"><h3><a href="#bse_lanczos_max_steps">bse_lanczos_max_steps</a></h3>
+<p class="meta"><b>integer</b> · default <code>5000</code> · values &gt; 0 · used by <code>bse_solver lanczos</code></p>
+<p>Largest number of steps. The Si tests with 0.1 eV broadening needed about 500. The output says how many steps were done and prints a warning if the spectrum is not converged.</p>
 </div>
 
 <div class="opt" id="bse_spin_types"><h3><a href="#bse_spin_types">bse_spin_types</a></h3>

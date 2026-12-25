@@ -1,5 +1,6 @@
 #include "utils/memory_views.h"
 #include "spectrum.h"
+#include "lanczos_spectrum.h"
 #include "interface/librpa_api.h"
 #include "io/bse_files.h"
 
@@ -71,6 +72,11 @@ double mean_squared(const std::array<Complex, 3> &dipole)
             + std::norm(dipole[2])) / 3.0;
 }
 
+bool oscillator_energy_is_lower(const OscillatorStrength &left, const OscillatorStrength &right)
+{
+    return left.energy_ev < right.energy_ev;
+}
+
 void write_dipoles(const fs::path &file, const std::vector<double> &energies,
                    const std::vector<std::array<Complex, 3>> &dipoles,
                    const std::vector<double> &mean_squared_dipoles)
@@ -99,11 +105,13 @@ void write_dipoles(const fs::path &file, const std::vector<double> &energies,
 
 void write_oscillator_strengths(
     const fs::path &file,
-    const std::vector<OscillatorStrength> &strengths)
+    const std::vector<OscillatorStrength> &strengths,
+    const std::string &extra_comment = "")
 {
     std::ofstream output(file);
     if (!output) throw std::runtime_error("cannot write " + file.string());
     output << "# Velocity-gauge oscillator strengths (ABACUS Ry convention)\n"
+           << extra_comment
            << "# state energy_eV f_x f_y f_z f_isotropic\n"
            << std::scientific << std::setprecision(12);
     for (std::size_t state = 0; state != strengths.size(); ++state)
@@ -202,6 +210,47 @@ void validate_distributed_velocity_inputs(
         || velocity_mo.local_pairs != expected_count)
         throw std::invalid_argument(
             "velocity_mo and excitation-amplitude ownership do not match");
+}
+
+// Copy of the three velocity vectors and of the gap vector on every rank.
+FineVelocityMo replicate_fine_velocity_mo(const FineVelocityMo &local_velocity, int dimension,
+                                          MPI_Comm comm)
+{
+    int rank = 0;
+    int size = 1;
+    MPI_Comm_rank(comm, &rank);
+    MPI_Comm_size(comm, &size);
+    const PairPartition part = pair_partition(dimension, size, rank);
+    FineVelocityMo velocity;
+    auto velocity_memory = watch_memory("spectrum.velocity", velocity);
+    velocity.nk = local_velocity.nk;
+    velocity.nbands = local_velocity.nbands;
+    velocity.first_pair = 0;
+    velocity.local_pairs = dimension;
+    velocity.values.resize(static_cast<std::size_t>(3) * dimension);
+    velocity.gaps_ha.resize(dimension);
+    std::vector<int> counts(size);
+    std::vector<int> offsets(size);
+    auto counts_memory = libbse::watch_memory("spectrum.counts", counts);
+    auto offsets_memory = libbse::watch_memory("spectrum.offsets", offsets);
+    for (int process = 0; process < size; ++process)
+    {
+        const PairPartition range = pair_partition(dimension, size, process);
+        counts[process] = range.count;
+        offsets[process] = range.first;
+    }
+    MPI_Allgatherv(local_velocity.gaps_ha.data(), part.count, MPI_DOUBLE,
+                   velocity.gaps_ha.data(), counts.data(), offsets.data(), MPI_DOUBLE, comm);
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        const Complex *local_axis_values =
+            part.count ? local_velocity.values.data() + static_cast<std::size_t>(axis) * part.count
+                       : nullptr;
+        MPI_Allgatherv(local_axis_values, part.count, MPI_C_DOUBLE_COMPLEX,
+                       velocity.values.data() + static_cast<std::size_t>(axis) * dimension,
+                       counts.data(), offsets.data(), MPI_C_DOUBLE_COMPLEX, comm);
+    }
+    return velocity;
 }
 
 std::array<Complex, 3> transition_dipole_slice(
@@ -1140,26 +1189,8 @@ void write_tda_block_cyclic_outputs(
     if (!all_valid) throw std::invalid_argument("invalid block-cyclic optical input");
     validate_velocity_mo(options,local_velocity);
     // Replicate only 3 velocity vectors and the gap vector: O(D), not O(D^2).
-    FineVelocityMo velocity;
+    FineVelocityMo velocity = replicate_fine_velocity_mo(local_velocity, dimension, desc.comm());
     auto velocity_memory = watch_memory("spectrum.velocity", velocity);
-    velocity.nk=local_velocity.nk; velocity.nbands=local_velocity.nbands;
-    velocity.first_pair=0; velocity.local_pairs=dimension;
-    velocity.values.resize(static_cast<std::size_t>(3)*dimension);
-    velocity.gaps_ha.resize(dimension);
-    std::vector<int> counts(size),offsets(size);
-    auto counts_memory = libbse::watch_memory("spectrum.counts", counts);
-    auto offsets_memory = libbse::watch_memory("spectrum.offsets", offsets);
-    for (int p=0;p<size;++p) {
-        const auto range=pair_partition(dimension,size,p);
-        counts[p]=range.count; offsets[p]=range.first;
-    }
-    MPI_Allgatherv(local_velocity.gaps_ha.data(),part.count,MPI_DOUBLE,
-                   velocity.gaps_ha.data(),counts.data(),offsets.data(),MPI_DOUBLE,desc.comm());
-    for(int axis=0;axis<3;++axis)
-        MPI_Allgatherv(part.count ? local_velocity.values.data()+static_cast<std::size_t>(axis)*part.count : nullptr,
-                       part.count,MPI_C_DOUBLE_COMPLEX,
-                       velocity.values.data()+static_cast<std::size_t>(axis)*dimension,
-                       counts.data(),offsets.data(),MPI_C_DOUBLE_COMPLEX,desc.comm());
     const auto visit = [&](const auto &consume) {
         for(int col=0;col<desc.n_loc();++col) {
             const int state=desc.indx_l2g_c(col);
@@ -1171,6 +1202,123 @@ void write_tda_block_cyclic_outputs(
     };
     write_velocity_gauge_outputs_impl(options,dataset,velocity,energies,
                                      nstates,false,spin,"tda",visit);
+}
+
+void write_tda_lanczos_outputs(
+    const InputParameters &options, const librpa_int::Dataset &dataset,
+    const FineVelocityMo &local_velocity, const std::vector<Complex> &matrix,
+    const librpa_int::ArrayDesc &descriptor, const std::string &spin_type)
+{
+    const MPI_Comm comm = dataset.comm_h.comm;
+    int rank = 0;
+    MPI_Comm_rank(comm, &rank);
+    const int dimension = descriptor.m();
+    if (dimension != local_velocity.nk * options.nocc * options.nvirt)
+        throw std::invalid_argument("invalid optical input for the Lanczos spectrum");
+    validate_velocity_mo(options, local_velocity);
+    FineVelocityMo velocity = replicate_fine_velocity_mo(local_velocity, dimension, comm);
+    auto velocity_memory = watch_memory("spectrum.velocity", velocity);
+
+    // With the eigenstates A X_S = W_S X_S of the TDA matrix:
+    //   dipole    d_S = i sqrt(2) sum_p v_p X_S(p) / gap_p = i <u|X_S> , u_p = sqrt(2) conj(v_p) / gap_p
+    //   momentum  P_S = sum_p v_p X_S(p) = <w|X_S> ,                      w_p = conj(v_p)
+    //   sum_S |d_S|^2 delta(E - W_S) = <u| delta(E - A) |u> , and the same for P and w.
+    // Start vectors 0, 1, 2 are u for x, y, z; 3, 4, 5 are w for x, y, z.
+    const int start_vector_count = 6;
+    std::vector<Complex> lanczos_start_vectors(static_cast<std::size_t>(start_vector_count)
+                                               * dimension);
+    auto lanczos_start_vectors_memory =
+        watch_memory("spectrum.lanczos_start_vectors", lanczos_start_vectors);
+    for (int direction = 0; direction < 3; ++direction)
+    {
+        for (int pair = 0; pair < dimension; ++pair)
+        {
+            const Complex conjugate_velocity =
+                std::conj(velocity.values[velocity_index(direction, pair, dimension)]);
+            lanczos_start_vectors[velocity_index(direction, pair, dimension)] =
+                std::sqrt(2.0) * conjugate_velocity / velocity.gaps_ha[pair];
+            lanczos_start_vectors[velocity_index(direction + 3, pair, dimension)] =
+                conjugate_velocity;
+        }
+    }
+
+    const LanczosSolution lanczos_solution = solve_lanczos_poles(
+        matrix, descriptor, lanczos_start_vectors, start_vector_count,
+        options.spectrum_broadening_ev / PARAM.constants.ry_to_ev, options.bse_lanczos_tolerance,
+        options.bse_lanczos_max_steps);
+    if (rank != 0) return;
+
+    std::cout << "Lanczos spectrum: " << lanczos_solution.lanczos_steps
+              << " steps, relative change of the broadened spectrum "
+              << std::setprecision(3) << lanczos_solution.lanczos_spectrum_change
+              << " (tolerance " << options.bse_lanczos_tolerance << ")\n"
+              << "  matrix products " << lanczos_solution.lanczos_product_seconds
+              << " s, MPI sums " << lanczos_solution.lanczos_reduction_seconds << " s\n";
+    if (!lanczos_solution.lanczos_converged)
+        std::cout << "WARNING: the Lanczos spectrum did not converge; raise "
+                     "bse_lanczos_max_steps or spectrum_broadening_ev\n";
+
+    // One entry per dipole pole and direction, in ascending energy:
+    //   f = 2 W |d|^2 , the convention of calculate_oscillator_strengths.
+    std::vector<OscillatorStrength> lanczos_strengths;
+    auto lanczos_strengths_memory =
+        watch_memory("spectrum.lanczos_strengths", lanczos_strengths);
+    double oscillator_sum = 0.0;
+    for (int direction = 0; direction < 3; ++direction)
+    {
+        const LanczosPoles &dipole_poles = lanczos_solution.lanczos_poles[direction];
+        for (std::size_t pole = 0; pole < dipole_poles.energies_ry.size(); ++pole)
+        {
+            OscillatorStrength pole_strength;
+            pole_strength.energy_ev = dipole_poles.energies_ry[pole] * PARAM.constants.ry_to_ev;
+            pole_strength.directional[direction] =
+                2.0 * dipole_poles.energies_ry[pole] * dipole_poles.weights[pole];
+            pole_strength.isotropic = pole_strength.directional[direction] / 3.0;
+            oscillator_sum += pole_strength.isotropic;
+            lanczos_strengths.push_back(pole_strength);
+        }
+    }
+    std::stable_sort(lanczos_strengths.begin(), lanczos_strengths.end(),
+                     oscillator_energy_is_lower);
+    const std::string label = spin_type + "_tda";
+    std::cout << "Total oscillator strength (" << label << ") = " << std::setprecision(10)
+              << oscillator_sum / (4.0 * velocity.nk * options.nocc) << '\n';
+    if (!lanczos_strengths.empty())
+        std::cout << "Lowest Lanczos pole of the dipole vectors (" << label
+                  << ", eV): " << lanczos_strengths.front().energy_ev << '\n';
+
+    const fs::path output_dir(options.output_dir);
+    const std::string pole_comment =
+        "# bse_solver lanczos: the rows are Lanczos poles (one direction each), not eigenstates\n";
+    write_oscillator_strengths(output_dir / ("oscillator_strength_" + label + ".dat"),
+                               lanczos_strengths, pole_comment);
+    write_spectrum(output_dir / ("spectrum_" + label + ".dat"),
+                   broaden_oscillator_spectrum(options, lanczos_strengths),
+                   options.spectrum_broadening_ev);
+
+    const fs::path momentum_file = output_dir / ("momentum_strength_" + label + ".dat");
+    std::ofstream momentum_output(momentum_file);
+    if (!momentum_output) throw std::runtime_error("cannot write " + momentum_file.string());
+    momentum_output << "# TDA P = sum_(kvc) p_cv X; atomic units; no KS-gap denominator\n"
+                    << "# No spin or k-point weights; Nk = " << velocity.nk << '\n'
+                    << pole_comment
+                    << "# state energy_eV |P_x|^2 |P_y|^2 |P_z|^2\n"
+                    << std::scientific << std::setprecision(16);
+    int momentum_row = 0;
+    for (int direction = 0; direction < 3; ++direction)
+    {
+        const LanczosPoles &momentum_poles = lanczos_solution.lanczos_poles[direction + 3];
+        for (std::size_t pole = 0; pole < momentum_poles.energies_ry.size(); ++pole)
+        {
+            ++momentum_row;
+            momentum_output << momentum_row << ' '
+                            << momentum_poles.energies_ry[pole] * PARAM.constants.ry_to_ev;
+            for (int axis = 0; axis < 3; ++axis)
+                momentum_output << ' ' << (axis == direction ? momentum_poles.weights[pole] : 0.0);
+            momentum_output << '\n';
+        }
+    }
+    if (!momentum_output) throw std::runtime_error("cannot write " + momentum_file.string());
 }
 
 } // namespace libbse

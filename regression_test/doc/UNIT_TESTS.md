@@ -95,6 +95,13 @@ ctest --test-dir build-bse --output-on-failure
   files are not accessed and that the returned local screened interaction is
   `W = V + Wc`.
 
+## `test_lanczos_spectrum.cpp`
+
+- Random Hermitian matrices (N = 12 and 301) on 1, 2 and 4 ranks: the
+  broadened spectral functions from the Lanczos poles must agree with those
+  from all eigenstates of ELPA. The start vectors include a zero vector and a
+  unit vector.
+
 ## `test_elpa_solver.cpp`
 
 - `require()` and the two `require_close()` overloads provide Boolean, real,

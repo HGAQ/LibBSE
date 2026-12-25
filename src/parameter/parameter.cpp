@@ -302,6 +302,10 @@ void Parameter::parse(const std::string &contents, const fs::path &base_director
     if (auto value = take("nocc"); !value.empty()) inp.nocc = parse_integer("nocc", value);
     if (auto value = take("nvirt"); !value.empty()) inp.nvirt = parse_integer("nvirt", value);
     if (auto value = take("bse_solver"); !value.empty()) inp.bse_solver = lower(value);
+    if (auto value = take("bse_lanczos_tolerance"); !value.empty())
+        inp.bse_lanczos_tolerance = parse_double("bse_lanczos_tolerance", value);
+    if (auto value = take("bse_lanczos_max_steps"); !value.empty())
+        inp.bse_lanczos_max_steps = parse_integer("bse_lanczos_max_steps", value);
     if (auto value = take("bse_spin_types"); !value.empty())
         inp.bse_spin_types = parse_string_list(value);
     if (auto value = take("bse_tda"); !value.empty()) inp.bse_tda = lower(value);
@@ -455,8 +459,12 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
     if (inp.nocc <= 0 || inp.nvirt <= 0
         || inp.bse_nstates == 0 || inp.bse_nstates < -1)
         throw std::invalid_argument("invalid nocc, nvirt, or bse_nstates");
-    if (inp.bse_solver != "elpa" && inp.bse_solver != "spectrum")
-        throw std::invalid_argument("bse_solver must be elpa or spectrum");
+    if (inp.bse_solver != "elpa" && inp.bse_solver != "lanczos" && inp.bse_solver != "spectrum")
+        throw std::invalid_argument("bse_solver must be elpa, lanczos, or spectrum");
+    if (!std::isfinite(inp.bse_lanczos_tolerance) || inp.bse_lanczos_tolerance <= 0.0
+        || inp.bse_lanczos_max_steps <= 0)
+        throw std::invalid_argument(
+            "bse_lanczos_tolerance and bse_lanczos_max_steps must be positive");
     if (inp.bse_tda != "tda" && inp.bse_tda != "full" && inp.bse_tda != "both")
         throw std::invalid_argument("bse_tda must be tda, full, or both");
     if (inp.bse_spin_types.empty())
@@ -472,6 +480,12 @@ void Parameter::validate_and_resolve(const fs::path &base_directory)
         throw std::invalid_argument("effective dynamical BSE requires a singlet or triplet screened channel");
     if (inp.ipa_only() && inp.bse_tda != "tda")
         throw std::invalid_argument("IPA requires bse_tda tda");
+    if (inp.bse_solver == "lanczos"
+        && (inp.bse_tda != "tda" || inp.has_spin_type("triplet") || inp.ipa_only()
+            || inp.bse_nstates != -1 || inp.out_bse_eigenvectors))
+        throw std::invalid_argument(
+            "bse_solver lanczos gives the TDA optical spectrum only: it needs bse_tda tda, "
+            "bse_spin_types without triplet and ipa, bse_nstates -1 and out_bse_eigenvectors false");
     if (!std::isfinite(inp.bse_3d_eps_inf) || inp.bse_3d_eps_inf < 0.0)
         throw std::invalid_argument(
             "bse_3d_eps_inf must be finite and nonnegative (0 = derive from the W/V heads)");
@@ -566,6 +580,8 @@ void Parameter::print(std::ostream &output) const
            << "  nocc: " << inp.nocc << '\n'
            << "  nvirt: " << inp.nvirt << '\n'
            << "  bse_solver: " << inp.bse_solver << '\n'
+           << "  bse_lanczos_tolerance: " << inp.bse_lanczos_tolerance << '\n'
+           << "  bse_lanczos_max_steps: " << inp.bse_lanczos_max_steps << '\n'
            << "  bse_spin_types:";
     for (const std::string &spin_type : inp.bse_spin_types)
         output << ' ' << spin_type;
