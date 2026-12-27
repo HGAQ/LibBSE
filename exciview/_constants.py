@@ -1,9 +1,11 @@
-"""CODATA 2018 unit conversions and the LibBSE occupation threshold."""
+"""CODATA 2018 unit conversions and LibBSE constants."""
 
 HARTREE_TO_EV = 27.211386245988
 RYDBERG_TO_EV = HARTREE_TO_EV / 2.0
 BOHR_TO_ANGSTROM = 0.529177210903
 LIBBSE_OCCUPATION_TOLERANCE = 0.1
+
+LIBBSE_CHANNELS = ("singlet", "triplet", "rpa", "ipa")
 
 ELEMENTS = (
     "X H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn "

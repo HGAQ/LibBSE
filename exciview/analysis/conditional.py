@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
-import re
 import tempfile
 import warnings
 from collections.abc import Sequence
@@ -16,73 +14,41 @@ from typing import Optional
 
 import numpy as np
 
-from .._constants import ELEMENTS as _ELEMENTS, RYDBERG_TO_EV
+from .._constants import RYDBERG_TO_EV
 from ..data import ExcitonState
 from ..io.abacus import AbacusCubeProvider
 from ..io.abacus_nao import NaoProvider
 from ..io.abacus_binding import validate_route
-from ..io.abacus_lr import AbacusLRMetadata, _native_states, read_abacus_lr_states
+from ..io.abacus_lr import AbacusLRMetadata
+from ..io.aims_cubes import (
+    OrbitalCubeStore, _check_scalar_directory, _cell_atol, _position, _read_geometry,
+    _CUBE_NAME, _GRID_ATOL,
+)
 from ..io.cube_tools import (
-    BOHR_TO_ANGSTROM,
     _crop_atoms,
     _crop_window,
-    read_cube_grid_fast,
-    read_cube_origin_fast,
     replicated_cube_atoms,
     write_bvk_cube,
 )
 from ..io.libbse import (
     _energy_qp_path,
-    _occupied_band_count,
     _parse_energy_qp,
-    _read_basis_header,
     _read_k_grid,
     _read_parameters,
-    _regular_kpoint_indices,
+    _integer_triplet,
+    canonical_kpoints,
     _relative_provenance,
     _validate_ks_eigenvectors,
 )
+from .._load import (
+    _band_out_index, _orbital_directory, _source_kind,
+    _geometry_for, detect_source, open_orbitals,
+    is_abacus_lr_source, load_conditional_state, load_conditional_states,
+)
 from ..results import (
-    _publish_files, ensure_outputs_do_not_overlap_inputs, sha256_file, write_result_bundle,
+    _publish_files, ensure_outputs_do_not_overlap_inputs, output_path, _verified_provenance, write_result_bundle,
 )
-from ..run import RunMetadata, _read_aims_output
-
-
-_ATOM_ATOL = 1e-4
-_GRID_ATOL = 2e-6
-_CUBE_NAME = re.compile(
-    r"(?:^|_)eigenstate(?P<part>_imag|_density)?_(?P<band>\d+)"
-    r"(?:_spin_(?P<spin>\d+))?(?:_k_point_(?P<k>\d+))?\.cube$"
-)
-_CUBE_SCALE = {"angstrom^-3/2": 1.0, "bohr^-3/2": BOHR_TO_ANGSTROM**-1.5}
-
-
-def _integer_triplet(values, name: str) -> np.ndarray:
-    values = np.asarray(values)
-    if values.shape != (3,) or values.dtype.kind not in "iu" or np.any(values < 1):
-        raise ValueError(f"{name} must contain three positive integers.")
-    return values.astype(int)
-
-
-def _position(values, name: str) -> np.ndarray:
-    values = np.asarray(values)
-    if values.dtype.kind == "U":
-        values = np.char.replace(np.char.replace(values, "D", "E"), "d", "e")
-    values = values.astype(float)
-    if values.shape != (3,) or not np.isfinite(values).all():
-        raise ValueError(f"{name} must contain three finite Cartesian coordinates.")
-    return values
-
-
-def _cell_atol(shape):
-    return max(1e-4, 2e-6 * BOHR_TO_ANGSTROM * max(shape))
-
-
-def canonical_kpoints(kpoints, kmesh, *, atol: float = 1e-5) -> tuple[np.ndarray, np.ndarray]:
-    """Return exact modulo-one Γ-centered coordinates and integer FFT indices."""
-    mesh = _integer_triplet(kmesh, "kmesh")
-    indices = _regular_kpoint_indices(kpoints, mesh, atol=atol)
-    return indices / mesh, indices
+from ..run import RunMetadata
 
 
 def _interpolation_stencil(origin, cell, k_frac, position, shape, periodic):
@@ -149,171 +115,6 @@ def expand_bvk_amplitude(phi_k, fft_indices, kmesh, *,
     del grid
     expanded = np.roll(expanded, tuple(-start), axis=axes)
     return expanded.transpose(0, 3, 1, 4, 2, 5).reshape(tuple(mesh * phi_k.shape[1:])), start
-
-
-def _read_geometry(path):
-    vectors, atoms = [], []
-    for line in Path(path).read_text().splitlines():
-        fields = line.partition("#")[0].split()
-        if fields and fields[0] == "lattice_vector":
-            vectors.append(_position(fields[1:], "Lattice vector"))
-        if fields and fields[0] in ("atom", "atom_frac"):
-            element = re.match(r"^([A-Z][a-z]?)(?:$|[^a-z])", fields[4]) if len(fields) == 5 else None
-            if element is None or element[1] not in _ELEMENTS[1:]:
-                raise ValueError(f"Invalid atom in {path}: {line}")
-            atoms.append((fields[0], _position(fields[1:4], "Atom"), _ELEMENTS.index(element[1])))
-    cell = None
-    if vectors:
-        cell = np.asarray(vectors)
-        if cell.shape != (3, 3) or abs(np.linalg.det(cell)) < 1e-14:
-            raise ValueError("Periodic geometry requires three independent lattice vectors.")
-    if any(kind == "atom_frac" for kind, _, _ in atoms) and cell is None:
-        raise ValueError("atom_frac requires lattice vectors.")
-    return (
-        cell, np.array([number for _, _, number in atoms], dtype=int),
-        np.array([xyz @ cell if kind == "atom_frac" else xyz
-                  for kind, xyz, _ in atoms]).reshape(-1, 3),
-    )
-
-
-def _check_scalar_directory(directory):
-    control = directory / "control.in"
-    if control.is_file():
-        for line in control.read_text().splitlines():
-            words = line.partition("#")[0].lower().split()
-            if (words[:1] in (["include_spin_orbit"], ["out_cube_soc"])
-                    and words[1:] not in ([".false."], ["false"])):
-                raise ValueError("SOC orbital cubes are unsupported.")
-            if words[:2] == ["spin", "collinear"]:
-                raise ValueError("Conditional density requires nspin=1.")
-    output = directory / "aims.out"
-    if output.is_file() and _read_aims_output(output).get("n_spin", 1) != 1:
-        raise ValueError("Conditional density requires nspin=1.")
-
-
-class OrbitalCubeStore:
-    """Locate primitive and translated scalar cubes and read one complex orbital at a time."""
-
-    def __init__(self, directory, *, geometry=None, periodic: Optional[bool] = None,
-                 cube_unit: str = "angstrom^-3/2", nspin: int = 1):
-        self.directory = Path(directory).expanduser().resolve()
-        if nspin != 1:
-            raise ValueError("Conditional density requires nspin=1.")
-        if cube_unit not in _CUBE_SCALE:
-            raise ValueError("Unknown orbital cube unit.")
-        self.cube_unit = cube_unit
-        self.scale = _CUBE_SCALE[cube_unit]
-        self.geometry = Path(geometry) if geometry is not None else self.directory / "geometry.in"
-        lattice = None
-        self.geometry_atoms = None
-        if self.geometry.is_file() or geometry is not None:
-            lattice, numbers, positions = _read_geometry(self.geometry)
-            if len(numbers):
-                self.geometry_atoms = numbers, positions
-        self.periodic = lattice is not None if periodic is None else periodic
-        if self.periodic and lattice is None:
-            raise ValueError("Periodic orbital cubes require geometry.in lattice vectors.")
-        if not self.periodic and lattice is not None:
-            raise ValueError("Molecular mode requires a geometry without lattice vectors.")
-        for folder in {self.directory, self.geometry.parent}:
-            _check_scalar_directory(folder)
-        self.files = {}
-        self.headers = {}
-        for path in sorted(self.directory.glob("*.cube")):
-            if re.search(r"(?:^|_)eigenstate.*_soc(?:_|\.)", path.name):
-                raise ValueError("SOC orbital cubes are unsupported.")
-            match = _CUBE_NAME.search(path.name)
-            if not match:
-                continue
-            band, spin, k = (int(match[name] or 1) for name in ("band", "spin", "k"))
-            if spin != 1:
-                raise ValueError("Conditional density requires nspin=1.")
-            key = k, band, match["part"] or ""
-            self.files.setdefault(key, []).append(path)
-        self.lattice = lattice
-
-    def _get_header(self, path):
-        if path not in self.headers:
-            self.headers[path] = read_cube_origin_fast(path)
-        return self.headers[path]
-
-    def select_grid(self, k_bands):
-        """Choose a common primitive origin for the required orbital set."""
-        keys = [(k, band, "") for k, band in k_bands]
-        parts = keys + [(k, band, "_imag") for k, band, _ in keys
-                        if self.periodic or (k, band, "_imag") in self.files]
-        missing = next((key for key in parts if key not in self.files), None)
-        if missing:
-            raise ValueError(f"Missing orbital cube for k-point {missing[0]}, band {missing[1]}"
-                             f" (eigenstate{missing[2]}).")
-        reference = min(keys, key=lambda key: len(self.files[key]))
-        candidates = []
-        for path in self.files[reference]:
-            origin, cell, shape, spacing, _ = self._get_header(path)
-            if self.periodic and not np.allclose(cell, self.lattice, atol=_cell_atol(shape), rtol=0):
-                continue
-            if all(self.at_origin(key, origin) for key in parts):
-                candidates.append((origin, cell, shape, spacing))
-        if len(candidates) != 1:
-            raise ValueError("Expected one common primitive cube grid matching the geometry.in lattice and origin.")
-        self.origin, cube_cell, self.shape, self.header_spacing = candidates[0]
-        # Use the lattice rather than the six-decimal cube header for periodic translations.
-        self.cell = self.lattice if self.periodic else cube_cell
-        self.spacing = self.cell / np.array(self.shape)[:, None]
-        self.voxel_volume = float(abs(np.linalg.det(self.spacing)))
-        self.atoms = None
-        self.used_files = set()
-
-    def at_origin(self, key, origin):
-        paths = [path for path in self.files.get(key, ())
-                 if np.allclose(self._get_header(path)[0], origin, atol=_GRID_ATOL, rtol=0)]
-        if len(paths) > 1:
-            raise ValueError(f"Duplicate orbital cubes at the same origin: {paths[0]}, {paths[1]}")
-        return paths[0] if paths else None
-
-    def read_grid(self, path, *, reference_atoms: bool = True):
-        grid, header = read_cube_grid_fast(path)
-        expected_origin = self._get_header(path)[0]
-        if (header.shape != self.shape
-                or not np.allclose(header.origin_angstrom, expected_origin, atol=_GRID_ATOL, rtol=0)
-                or not np.allclose(header.voxel_vectors_angstrom, self.header_spacing,
-                                   atol=_GRID_ATOL, rtol=0)
-                or (self.periodic and not np.allclose(
-                    header.cell_angstrom, self.lattice, atol=_cell_atol(header.shape), rtol=0))):
-            raise ValueError(f"Inconsistent orbital cube grid: {path}")
-        atoms = header.atom_numbers, header.atom_positions_angstrom
-        if self.geometry_atoms is not None:
-            numbers, positions = self.geometry_atoms
-            if not np.array_equal(numbers, atoms[0]):
-                raise ValueError(f"Orbital cube atom species/order differ from geometry.in: {path}")
-            displacement = atoms[1] - positions
-            if self.periodic:
-                fractional = displacement @ np.linalg.inv(self.cell)
-                displacement -= np.rint(fractional) @ self.cell
-            if np.any(np.linalg.norm(displacement, axis=1) > _ATOM_ATOL):
-                raise ValueError(f"Orbital cube atom positions differ from geometry.in: {path}")
-        elif reference_atoms:
-            if self.atoms is None:
-                self.atoms = atoms
-            if (not np.array_equal(self.atoms[0], atoms[0])
-                    or not np.allclose(self.atoms[1], atoms[1], atol=_GRID_ATOL, rtol=0)):
-                raise ValueError(f"Inconsistent atom records in primitive cube: {path}")
-        self.used_files.add(path)
-        return grid
-
-    def read_orbital(self, k: int, band: int, *, origin=None) -> tuple[np.ndarray, float]:
-        """Return one orbital in Å⁻³/² and its discrete primitive norm."""
-        base = origin is None
-        origin = self.origin if base else origin
-        real = self.at_origin((k, band, ""), origin)
-        imag = self.at_origin((k, band, "_imag"), origin)
-        if real is None or (self.periodic and imag is None):
-            raise ValueError(f"Incomplete complex orbital at k-point {k}, band {band}, origin {origin}.")
-        grid = self.read_grid(real, reference_atoms=base).astype(np.complex128)
-        if imag is not None:
-            grid.imag = self.read_grid(imag, reference_atoms=base)
-        grid *= self.scale
-        return grid, float(np.vdot(grid, grid).real * self.voxel_volume)
 
 
 def _minkowski_reduce_cell(cell):
@@ -550,52 +351,6 @@ def _accumulate_bvk(chunks, indices, mesh, shape, fix_particle, *,
     return density
 
 
-def _verified_provenance(exciton, source_root, provenance):
-    metadata = exciton.run_metadata
-    root = Path(source_root).expanduser().resolve() if source_root is not None else getattr(
-        metadata, "directory", None
-    )
-    if isinstance(metadata, RunMetadata) and not provenance:
-        provenance.update(_relative_provenance(metadata.source_files, metadata.directory))
-    portable, inputs = {}, []
-    for name, digest in provenance.items():
-        original = Path(name)
-        if root is None and not original.is_absolute():
-            raise ValueError("Source SHA-256 verification requires --source-root.")
-        if original.is_absolute():
-            candidate = original
-            if source_root is not None:
-                # Old archives used absolute paths. A supplied root can suffix-map
-                # those paths if the remapped file is present.
-                candidate = root / original.name
-                for count in range(len(original.parts) - 1, 0, -1):
-                    alternative = root.joinpath(*original.parts[-count:])
-                    if alternative.is_file():
-                        candidate = alternative
-                        break
-        else:
-            candidate = root / original
-        if not candidate.is_file() or sha256_file(candidate) != digest:
-            raise ValueError(f"Source SHA-256 verification failed for {name}. Check --source-root.")
-        key = Path(os.path.relpath(candidate, root)).as_posix() if root is not None else name
-        portable[key] = digest
-        inputs.append(candidate)
-    return portable, inputs
-
-
-def _geometry_for(orbitals, directory, source_root=None, input_paths=(), *, data_directory=None):
-    for path in input_paths:
-        if path.name == "geometry.in":
-            return path
-    run_roots = (path.parent for path in input_paths if path.name == "libbse.in")
-    for root in (source_root, data_directory, directory, *run_roots, orbitals):
-        if root is not None:
-            file = Path(root).expanduser() / "geometry.in"
-            if file.is_file():
-                return file
-    return None
-
-
 def _check_orbital_norm(norm, k, band, check):
     if not np.isfinite(norm) or norm <= 0:
         raise ValueError(f"Invalid orbital norm at k-point {k}, band {band}: {norm}.")
@@ -615,14 +370,6 @@ def _orbital_norm_fields(store, norms, check):
 
 def _cube_provenance(store):
     return _relative_provenance(sorted(getattr(store, "used_files", ())), getattr(store, "directory", None))
-
-
-def _source_kind(metadata):
-    if isinstance(metadata, AbacusLRMetadata):
-        return "abacus-lr"
-    if isinstance(metadata, RunMetadata):
-        return "fhiaims"
-    return "libbse" if metadata is not None else "in_memory"
 
 
 def _check_conditional_states(exciton):
@@ -692,6 +439,13 @@ def resolve_degenerate_states(exciton, *, degeneracy_tol_ev=None):
     return (exciton.id,)
 
 
+def _amplitude_weight(x, y):
+    weight = np.abs(x)**2
+    if y is not None:
+        weight += np.abs(y)**2
+    return weight
+
+
 def _contract_primitive_chunks(x, y, store, kpoints, fixed, fix_particle, fixed_bands, free_bands,
                               fixed_values, read_orbital):
     chunks = _phi_chunks(len(kpoints), store.shape)
@@ -724,7 +478,6 @@ def _contract_primitive_chunks(x, y, store, kpoints, fixed, fix_particle, fixed_
             if fix_particle == "electron":
                 np.conjugate(grid, out=grid)
             acc += weights[i] * grid
-        amplitude_weight = np.abs(x_k)**2
         if y_k is not None:
             cross = fixed_values[k, len(fixed_bands):]
             weights = y_k @ (cross.conj() if fix_particle == "hole" else cross)
@@ -732,8 +485,7 @@ def _contract_primitive_chunks(x, y, store, kpoints, fixed, fix_particle, fixed_
                 if fix_particle == "electron":
                     np.conjugate(grid, out=grid)
                 acc += weight * grid
-            amplitude_weight += np.abs(y_k)**2
-        average += float(left @ amplitude_weight @ right)
+        average += float(left @ _amplitude_weight(x_k, y_k) @ right)
         parseval += float(np.vdot(acc, acc).real)
         start = 0
         for chunk in chunks:
@@ -744,17 +496,26 @@ def _contract_primitive_chunks(x, y, store, kpoints, fixed, fix_particle, fixed_
     return chunks, parseval * dv * len(kpoints), average * len(kpoints) / (dv * math.prod(store.shape))
 
 
-def _nao_vectors(store, x, fixed, particle, fixed_bands, free_bands, fixed_values):
-    """Reduce one TDA state to one moving AO vector per k."""
+def _nao_vectors(store, x, y, fixed, particle, fixed_bands, free_bands, fixed_values):
+    """Reduce X and the band-reversed +Y term to one moving AO vector per k."""
+    bands = [*fixed_bands, *free_bands] if y is not None else fixed_bands
     for k in range(len(x)):
-        fixed_values[k] = store.evaluate(fixed[None], k+1, fixed_bands)[0]
-    c = store.coefficients[:, :, np.array(free_bands)-1]
-    if particle == "hole":
-        weights = np.einsum("kvc,kv->kc", x, fixed_values.conj())
-    else:
-        weights = np.einsum("kvc,kc->kv", x, fixed_values)
-        c = c.conj()
-    return np.einsum("kab,kb->ak", c, weights)
+        fixed_values[k] = store.evaluate(fixed[None], k+1, bands)[0]
+
+    def contract(amplitude, values, moving_bands):
+        c = store.coefficients[:, :, np.array(moving_bands)-1]
+        if particle == "hole":
+            weights = np.einsum("kvc,kv->kc", amplitude, values.conj())
+        else:
+            weights = np.einsum("kvc,kc->kv", amplitude, values)
+            c = c.conj()
+        return np.einsum("kab,kb->ak", c, weights)
+
+    n = len(fixed_bands)
+    vectors = contract(x, fixed_values[:, :n], free_bands)
+    if y is not None:
+        vectors += contract(y.swapaxes(1, 2), fixed_values[:, n:], fixed_bands)
+    return vectors
 
 
 def _nao_chunks(store, vectors, particle, k_norms):
@@ -836,21 +597,11 @@ def compute_conditional_density(
     kpoints, indices = canonical_kpoints(producer_points, kmesh)
     # Integer shifts are invisible to the BvK transform but change the cell-periodic orbital.
     native_kpoints = kpoints + np.rint(producer_points - kpoints)
-    if isinstance(orbitals, (AbacusCubeProvider, NaoProvider)):
-        store = orbitals
+    store = open_orbitals(orbitals, metadata, geometry=geometry, source_root=source_root,
+                          inputs=input_paths, periodic=periodic, cube_unit=cube_unit)
+    if isinstance(store, (AbacusCubeProvider, NaoProvider)):
         binding = validate_route(store, exciton, producer_points, input_paths)
         input_paths.extend(store.used_files)
-    elif isinstance(orbitals, OrbitalCubeStore):
-        store = orbitals
-    else:
-        geometry = geometry or _geometry_for(
-            orbitals, getattr(metadata, "directory", None), source_root, input_paths,
-            data_directory=getattr(metadata, "data_directory", None),
-        )
-        store = OrbitalCubeStore(
-            orbitals, geometry=geometry, periodic=periodic, cube_unit=cube_unit,
-            nspin=getattr(metadata, "n_spin", 1),
-        )
     if not store.periodic and exciton.nk != 1:
         raise ValueError("Molecular conditional density requires a Gamma-only state.")
     vb = range(exciton.v_start, exciton.v_start + exciton.nv)
@@ -913,10 +664,10 @@ def compute_conditional_density(
     for state_index, x in enumerate(xs):
         y = ys[state_index] if ys else None
         if nao:
-            vectors = _nao_vectors(store, x, fixed, fix_particle, fixed_bands, free_bands, fixed_values)
+            vectors = _nao_vectors(store, x, y, fixed, fix_particle, fixed_bands, free_bands, fixed_values)
             k_norms = []
             chunks = _nao_chunks(store, vectors, fix_particle, k_norms)
-            state_average = float(np.einsum("kv,kvc,kc->", band_norms[:, :len(vb)], abs(x)**2,
+            state_average = float(np.einsum("kv,kvc,kc->", band_norms[:, :len(vb)], _amplitude_weight(x, y),
                                             band_norms[:, len(vb):])) * exciton.nk / (dv*math.prod(store.shape))
             if density is None and cropped is None:
                 density = np.zeros(full_shape)
@@ -1100,152 +851,6 @@ def prepare_conditional_cube_inputs(
     return output
 
 
-def _band_out_index(path, nk):
-    """Read LibRPA band_out ordering and the occupied edge without loading KS vectors."""
-    with Path(path).open() as stream:
-        try:
-            count, nspin, nband, nbasis = (int(stream.readline()) for _ in range(4))
-            fermi = float(stream.readline())
-            if nspin != 1:
-                raise ValueError("Conditional density requires nspin=1 in band_out.")
-            if count != nk or not 0 < nband <= nbasis or not np.isfinite(fermi):
-                raise ValueError("Invalid band_out dimensions for the k mesh.")
-            first_virtual = []
-            for k in range(1, nk + 1):
-                if tuple(map(int, stream.readline().split())) != (k, 1):
-                    raise ValueError("Invalid k-point or spin ordering in band_out.")
-                occupations = []
-                for band in range(1, nband + 1):
-                    row = stream.readline().split()
-                    if len(row) != 4 or int(row[0]) != band:
-                        raise ValueError("Invalid band ordering in band_out.")
-                    occupations.append(float(row[1]))
-                first_virtual.append(_occupied_band_count(occupations, "band_out") + 1)
-        except ValueError as error:
-            raise ValueError(f"Invalid band_out: {error}") from error
-    if len(set(first_virtual)) != 1 or not 1 < first_virtual[0] <= nband:
-        raise ValueError("band_out has no uniform occupied/virtual band edge.")
-    basis_file = Path(path).with_name("basis_out")
-    if basis_file.is_file() and _read_basis_header(basis_file)[0][1] != nbasis:
-        raise ValueError("basis_out and band_out basis dimensions differ (possible SOC spinor export).")
-    return first_virtual[0], nband, nbasis
-
-
-def _orbital_directory(directory, explicit, data=None):
-    if explicit is not None:
-        return Path(explicit).expanduser().resolve()
-    candidates = list(dict.fromkeys(path for path in (directory, data, directory / "aims",
-                                                     directory / "orbitals") if path is not None))
-    matches = [path for path in candidates if any(path.glob("*eigenstate*.cube"))]
-    if len(matches) != 1:
-        raise ValueError("Select a unique orbital cube directory with --orbitals.")
-    return matches[0]
-
-
-def _load_legacy_state(source, state: int, *, orbitals=None, spin=None, bse_mode=None,
-                       v_start: Optional[int] = None,
-                       c_start: Optional[int] = None) -> ExcitonState:
-    """Load a native FHI-aims run, LibBSE run, or portable LibBSE NPZ."""
-    source = Path(source).expanduser().resolve()
-    if source.is_file():
-        if source.suffix != ".npz":
-            raise ValueError("The conditional source must be a run directory or LibBSE NPZ.")
-        exciton = ExcitonState.from_npz(source, state)
-    elif (source / "libbse.in").is_file():
-        parameters = _read_parameters(source / "libbse.in")
-        try:
-            nv = int(parameters["nocc"])
-            data = source / parameters["input_dir"]
-        except KeyError as error:
-            raise ValueError("libbse.in requires nocc and input_dir.") from error
-        band_out = data / "band_out"
-        band_edge_inputs = []
-        if band_out.is_file():
-            band_edge_inputs.append(band_out)
-            _, points = _read_k_grid(data / "bz_sampling_out")
-            inferred, _, _ = _band_out_index(band_out, len(points))
-            if c_start is not None and c_start != inferred:
-                raise ValueError("--c-start does not match band_out occupations.")
-            c_start = inferred
-        if c_start is None and v_start is not None:
-            c_start = v_start + nv
-        if c_start is None:
-            qp = _energy_qp_path(source, data, parameters)
-            if qp is not None:
-                _, points = _read_k_grid(data / "bz_sampling_out")
-                c_start = _parse_energy_qp(qp, k_points=points)
-        if c_start is None:
-            for directory in (orbitals, data, source):
-                if directory is None:
-                    continue
-                output = Path(directory).expanduser() / "aims.out"
-                if output.is_file():
-                    band_edge_inputs.append(output)
-                    ne = _read_aims_output(output).get("n_electrons")
-                    if ne is not None and np.isfinite(ne) and ne % 2 == 0:
-                        c_start = int(ne) // 2 + 1
-                        break
-        if c_start is None:
-            raise ValueError("Cannot infer the LibBSE band edge. Supply --c-start.")
-        exciton = ExcitonState.from_libbse(
-            source, state, c_start - nv if v_start is None else v_start, c_start,
-            spin or "singlet", bse_mode or "tda",
-        )
-        exciton.input_paths += tuple(band_edge_inputs)
-        exciton.provenance.update(_relative_provenance(band_edge_inputs, source))
-    else:
-        _check_scalar_directory(source)
-        metadata = RunMetadata.from_directory(source, allow_kpoint_reordering=True)
-        exciton = ExcitonState.from_run(metadata, state)
-        exciton.provenance = _relative_provenance(metadata.source_files, source)
-    if bse_mode is not None and bse_mode != exciton.bse_approximation:
-        raise ValueError("--bse-mode does not match the source approximation.")
-    if spin is not None and spin != exciton.run_metadata.bse_channel:
-        raise ValueError("--spin does not match the source BSE channel.")
-    if ((v_start is not None and v_start != exciton.v_start)
-            or (c_start is not None and c_start != exciton.c_start)):
-        raise ValueError("Requested band indices do not match the source band window.")
-    return exciton
-
-
-def is_abacus_lr_source(root):
-    return (root/"INPUT.info").is_file() and any(root.glob("Excitation_*"))
-
-
-def load_conditional_state(source, state: int, **options) -> ExcitonState:
-    """Load a single state with the same producer checks as a subspace."""
-    return load_conditional_states(source, [state], **options)[0]
-
-
-def load_conditional_states(source, states, *, producer="auto", lr_layout=None, lr_step=None,
-                            ks_dir=None, kmesh=None, **options):
-    """Load a nonempty sequence of distinct zero-based state indices."""
-    if (not isinstance(states, Sequence) or not states or any(
-        isinstance(index, bool) or not isinstance(index, (int, np.integer)) or index < 0
-        for index in states
-    )):
-        raise ValueError("Expected a nonempty sequence of nonnegative integer state indices.")
-    if len(set(states)) != len(states):
-        raise ValueError("Duplicate state indices in the conditional subspace.")
-    root = Path(source).expanduser().resolve()
-    if producer == "abacus-lr" or is_abacus_lr_source(root):
-        if producer not in ("auto", "abacus-lr"):
-            raise ValueError("Requested producer does not match ABACUS LR.")
-        result = read_abacus_lr_states(root, states, spin=options.get("spin"), mode=options.get("bse_mode"),
-                                       step=lr_step, layout=lr_layout, mesh=kmesh, ks_dir=ks_dir)
-        if any(options.get(name) not in (None, getattr(result[0], name)) for name in ("v_start", "c_start")):
-            raise ValueError("Requested band indices do not match the LR band window.")
-        if ks_dir and result[0].wavefunction_gauge == "first_k" and result[0].bse_approximation == "tda":
-            return _native_states(result, ks_dir)
-        return result
-    if any(value is not None for value in (lr_layout, lr_step, ks_dir, kmesh)):
-        raise ValueError("LR options require an ABACUS LR source.")
-    result = tuple(_load_legacy_state(root, index, **options) for index in states)
-    if producer not in ("auto", _source_kind(result[0].run_metadata)):
-        raise ValueError("Requested producer does not match the source.")
-    return result
-
-
 def validate_conditional_producer(run_or_orbital_dir, *, orbitals_dir=None,
                                   producer: str = "auto", json_output=None,
                                   cube_unit: str = "angstrom^-3/2",
@@ -1267,14 +872,9 @@ def validate_conditional_producer(run_or_orbital_dir, *, orbitals_dir=None,
         if len(matches) == 1:
             data = matches[0]
     if producer == "auto":
-        if libinput.is_file():
-            producer = "libbse"
-        elif (root / "bse_eigenvector.csc").is_file():
-            producer = "fhiaims"
-        elif (data / "bz_sampling_out").is_file():
-            producer = "libbse"
-        else:
-            raise ValueError("Cannot detect a LibBSE/LibRPA or native FHI-aims producer.")
+        producer = detect_source(root, data_directory=data)
+        if producer == "abacus-lr":
+            raise ValueError("Cannot validate ABACUS LR as a scalar cube producer.")
     orbitals = _orbital_directory(root, orbitals_dir, data)
     geometry = _geometry_for(orbitals, root, data)
     store = OrbitalCubeStore(orbitals, geometry=geometry, cube_unit=cube_unit)
@@ -1393,9 +993,9 @@ def validate_conditional_producer(run_or_orbital_dir, *, orbitals_dir=None,
 
 def _write_outputs(prefix, arrays, document, cube, unit, crop, mesh, store, input_paths, legacy, force):
     prefix = Path(prefix).expanduser().absolute()
-    npz = prefix.with_suffix(".npz")
-    json_path = prefix.with_suffix(".json")
-    cube_path = (prefix.with_suffix(".cube") if cube is True else
+    npz = output_path(prefix, ".npz")
+    json_path = output_path(prefix, ".json")
+    cube_path = (output_path(prefix, ".cube") if cube is True else
                  Path(cube).expanduser().absolute() if cube else None)
     outputs = [npz] if legacy else [npz, json_path]
     if cube_path is not None:

@@ -1,23 +1,45 @@
 # ExciView User Manual
 
-**ExciView** is an open-source post-processing toolkit for Bethe–Salpeter equation (BSE) and linear-response TDDFT exciton wavefunctions from **FHI-aims**, **HGAQ/LibBSE**, and experimental **ABACUS** workflows.
+Pure-Python + NumPy post-processing for periodic BSE excitons (**FHI-aims**, **HGAQ/LibBSE** with FHI-aims or ABACUS orbitals, experimental native **ABACUS LR/BSE**) and real-time TDDFT **DTOs** (**PySCF**, **QBACH**).
+
+## What do you want to know?
+
+| Goal | Command |
+| --- | --- |
+| Inspect states, k-mesh, and files | `exciview inspect RUN` |
+| Stage ABACUS LibRPA exports | `exciview stage --scf OUT.scf --librpa OUT.librpa --solver solver --analysis analysis` |
+| Dominant k-points and transitions | `exciview report RUN 0 out/state` |
+| Atomic / orbital Mulliken character | `exciview mulliken run --source RUN --files DIR --output-prefix out/mlk` |
+| Incoherent average densities | `exciview average run --source RUN --orbitals DIR --cube-unit bohr^-3` |
+| Coherent conditional density | `exciview conditional run --source RUN --orbitals DIR --state 0 --atom 1` |
+| Per-k NTO pairs (TDA only) | `exciview nto run --source RUN --state 0 --output-prefix out/pairs` |
+| Broadened $\varepsilon_2(\omega)$ CSV | `exciview spectrum RUN out/spec.csv --broadening lorentzian --width 0.2 --energy-min 0 --energy-max 10 --axis x` |
+| Real-time TDDFT DTOs | `exciview dto run --source traj.npz --output-prefix out/dto` |
+
+All 11 subcommands also run via `python -m exciview <cmd>`; `exciview RUN` opens the 0–7 interactive menu. See [CLI Reference](cli-reference.md) for flags and all 8 permanent console scripts.
+
+## Tutorials
+
+- **[Average Exciton Densities](tutorials/average-density.md)** — MgO warm-up, FHI-aims/LibBSE TDA & Full-BSE cubes, ABACUS route, VESTA
+- **[Real-Time DTOs](tutorials/dto.md)** — PySCF benzene kicks & passing proton, QBACH import, VESTA
 
 ## Contents
 
-| Section | Guide | Scope |
-| --- | --- | --- |
-| **1. Overview & Quick Start** | [README.md](../README.md) | Installation (`pip install .` / `.[full]`), LiF benchmark, and interactive walkthrough |
-| **2. Theory & Conventions** | [theory.md](theory.md) | Equations for coherent conditional density (TDA & Full-BSE), per-k NTOs, reciprocal/Mulliken marginals, optical spectra $\varepsilon_2(\omega)$, and unit conventions |
-| **3. CLI Reference** | [cli-reference.md](cli-reference.md) | Complete flags, defaults, and outputs for all 7 ExciView commands |
-| **4. FHI-aims & LibBSE Workflow** | [periodic-bse-workflow.md](periodic-bse-workflow.md) | End-to-end periodic BSE run directory preparation, spectra, reports, Mulliken, average cubes, and conditional density |
-| **5. Natural Transition Orbitals** | [nto.md](nto.md) | Per-k SVD weights, tie groups, coherent marginals, and pair densities (`exciview-nto`) |
-| **6. ABACUS Workflows (Experimental)** | [abacus.md](abacus.md) | LibRPA staging, native LR-TDDFT / internal BSE shards, Bloch cubes, and direct NAO evaluation (Route 2) |
-| **7. Data Contract & Schemas** | [data-contract.md](data-contract.md) | Supported calculation boundaries, ELSI CSC binary layout, gauge rules, serialization, and LibBSE migration |
-| **8. Offline Examples** | [examples/README.md](../examples/README.md) | Runnable offline packages with `input/`, `expected/`, and manifest hash validation |
+| Guide | Scope |
+| --- | --- |
+| [README.md](../README.md) | Pure-NumPy install, 2-minute Quick Start, boundaries, Python API |
+| [theory.md](theory.md) | Equations for conditional density, NTOs, D2 averages, $\varepsilon_2(\omega)$, units |
+| [cli-reference.md](cli-reference.md) | All 11 subcommands, flags, defaults, 8 console scripts, menu |
+| [periodic-bse-workflow.md](periodic-bse-workflow.md) | End-to-end FHI-aims & LibBSE recipes and troubleshooting |
+| [nto.md](nto.md) | TDA per-k SVD weights, tie groups, coherent marginals |
+| [abacus.md](abacus.md) | LibRPA staging, LibBSE Full-BSE parity (cubes & NAOs), native LR, binding |
+| [data-contract.md](data-contract.md) | Boundaries, ELSI layout, Full-BSE D2 keys, schemas, licenses |
+| [dto.md](dto.md) | Residual-SVD principal angles, Input NPZ v1, QBACH import |
+| [examples/README.md](../examples/README.md) | Offline MgO and rock-salt LiF examples |
 
 ## Recommended reading paths
 
-- **First time running on FHI-aims or LibBSE:** start with [README.md Quick Start](../README.md#quick-start), then follow [periodic-bse-workflow.md](periodic-bse-workflow.md).
-- **Analyzing excitons with NTOs or ABACUS:** read [nto.md](nto.md) and [abacus.md](abacus.md).
-- **Checking equations, signs, gauges, or cube units:** consult [theory.md](theory.md) and [data-contract.md](data-contract.md).
-- **Looking up a specific command-line flag:** jump directly to [cli-reference.md](cli-reference.md).
+- **New FHI-aims / LibBSE user:** [Quick Start](../README.md#quick-start) → [periodic-bse-workflow.md](periodic-bse-workflow.md)
+- **ABACUS or NTOs:** [abacus.md](abacus.md) and [nto.md](nto.md)
+- **Real-time TDDFT:** [DTO tutorial](tutorials/dto.md) → [dto.md](dto.md)
+- **Equations, units, or schemas:** [theory.md](theory.md) and [data-contract.md](data-contract.md)

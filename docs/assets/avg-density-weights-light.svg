@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 176" width="820" height="176" fill="none" role="img" aria-label="Minimal formula flow from TDA and Full-BSE transition weights through band weights and retained mass selection to average hole and electron densities">
+  <defs>
+    <marker id="arr-pri-al" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M1.2 1.4 L6.8 4 L1.2 6.6" fill="none" stroke="#1f4e79" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arr-amb-al" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M1.2 1.4 L6.8 4 L1.2 6.6" fill="none" stroke="#d97706" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      .sans { font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: "IBM Plex Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .title { font-size: 13px; font-weight: 600; }
+      .eq { font-size: 11.2px; font-weight: 600; }
+      .pill { font-size: 10px; font-weight: 600; }
+    </style>
+  </defs>
+
+  <rect x="8" y="8" width="804" height="160" rx="12" fill="#fafaf9" stroke="#e4e4e7" stroke-width="1"/>
+
+  <!-- Left Top: TDA -->
+  <rect x="28" y="25" width="234" height="58" rx="9" fill="#ffffff" stroke="#1f4e79" stroke-width="1.25"/>
+  <text x="145" y="48" text-anchor="middle" class="sans title" fill="#1f4e79">TDA</text>
+  <text x="145" y="68" text-anchor="middle" class="mono eq" fill="#0f172a">w(k,v,c) = |X|²</text>
+
+  <!-- Left Bottom: Full-BSE -->
+  <rect x="28" y="95" width="234" height="58" rx="9" fill="#ffffff" stroke="#d97706" stroke-width="1.25"/>
+  <text x="145" y="118" text-anchor="middle" class="sans title" fill="#c2410c">Full-BSE</text>
+  <text x="145" y="138" text-anchor="middle" class="mono eq" fill="#0f172a">w(k,v,c) = (|X|² + |Y|²) / N₊</text>
+
+  <!-- Connectors: Left -> Middle -->
+  <path d="M262 54 C296 54, 298 81, 330 81" stroke="#1f4e79" stroke-width="1.6" marker-end="url(#arr-pri-al)"/>
+  <path d="M262 124 C296 124, 298 95, 330 95" stroke="#d97706" stroke-width="1.6" marker-end="url(#arr-amb-al)"/>
+
+  <!-- Middle: Band Weights -->
+  <rect x="334" y="43" width="184" height="90" rx="9" fill="#ffffff" stroke="#d4d4d8" stroke-width="1.2"/>
+  <text x="426" y="67" text-anchor="middle" class="sans title" fill="#0f172a">Band Weights</text>
+  <text x="426" y="92" text-anchor="middle" class="mono eq" fill="#1f4e79">wʰ(k,v) = Σ<tspan dy="2.5" font-size="8.5">c</tspan><tspan dy="-2.5"> w</tspan></text>
+  <text x="426" y="114" text-anchor="middle" class="mono eq" fill="#1f4e79">wᵉ(k,c) = Σ<tspan dy="2.5" font-size="8.5">v</tspan><tspan dy="-2.5"> w</tspan></text>
+
+  <!-- Connector: Middle -> Right -->
+  <path d="M518 88 L598 88" stroke="#1f4e79" stroke-width="1.6" marker-end="url(#arr-pri-al)"/>
+  <rect x="524" y="58" width="68" height="20" rx="5" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
+  <text x="558" y="71" text-anchor="middle" class="mono pill" fill="#1f4e79">top W<tspan dy="2" font-size="7.5">ret</tspan></text>
+
+  <!-- Right: Average Density -->
+  <rect x="602" y="54" width="190" height="68" rx="9" fill="#f8fafc" stroke="#1f4e79" stroke-width="1.35"/>
+  <text x="697" y="80" text-anchor="middle" class="sans title" fill="#0f172a">Average Density</text>
+  <text x="697" y="102" text-anchor="middle" class="mono eq" fill="#1f4e79">ρ̄ = (1/W<tspan dy="2.5" font-size="8">ret</tspan><tspan dy="-2.5">) Σ w ρ</tspan><tspan dy="2.5" font-size="8">nk</tspan></text>
+</svg>

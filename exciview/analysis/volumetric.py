@@ -7,17 +7,17 @@ from pathlib import Path
 import numpy as np
 
 from exciview._constants import BOHR_TO_ANGSTROM
-from exciview.analysis.conditional import _verified_provenance
 from exciview.analysis.reciprocal import (
     _full_bse_header, _state_weights, full_bse_fields, select_probability_mass,
 )
 from exciview.io.abacus import AbacusCubeProvider
 from exciview.io.abacus_nao import NaoProvider
 from exciview.io.abacus_binding import validate_route
+from exciview.io.aims_cubes import _CUBE_NAME
 from exciview.io.aims_parser import parse_control_for_cubes
-from exciview.io.cube_tools import ASE_AVAILABLE, read_cube_grid, write_bvk_cube, write_cube
+from exciview.io.cube_tools import _write_density_cube, read_cube_grid_fast, write_bvk_cube
 from exciview.results import (
-    _publish_files, ensure_outputs_do_not_overlap_inputs, sha256_file, write_result_bundle,
+    _publish_files, _verified_provenance, ensure_outputs_do_not_overlap_inputs, output_path, sha256_file, write_result_bundle,
 )
 
 
@@ -94,16 +94,15 @@ def generate_cube_inputs(exciton, retained_mass=0.99, filename="cube_snippet.in"
 
 
 def _same_grid(reference, candidate):
-    ref_data, ref_atoms, ref_origin, ref_spacing = reference
-    data, atoms, origin, spacing = candidate
     return (
-        data.shape == ref_data.shape
-        and np.allclose(origin, ref_origin, rtol=0, atol=1e-8)
-        and np.allclose(spacing, ref_spacing, rtol=1e-10, atol=1e-8)
-        and np.allclose(atoms.cell, ref_atoms.cell, rtol=1e-10, atol=1e-8)
-        and np.array_equal(atoms.pbc, ref_atoms.pbc)
-        and np.array_equal(atoms.numbers, ref_atoms.numbers)
-        and np.allclose(atoms.positions, ref_atoms.positions, rtol=1e-10, atol=1e-8)
+        reference.shape == candidate.shape
+        and np.allclose(reference.origin_angstrom, candidate.origin_angstrom, rtol=0, atol=1e-8)
+        and np.allclose(reference.voxel_vectors_angstrom, candidate.voxel_vectors_angstrom,
+                        rtol=1e-10, atol=1e-8)
+        and np.allclose(reference.cell_angstrom, candidate.cell_angstrom, rtol=1e-10, atol=1e-8)
+        and np.array_equal(reference.atom_numbers, candidate.atom_numbers)
+        and np.allclose(reference.atom_positions_angstrom, candidate.atom_positions_angstrom,
+                        rtol=1e-10, atol=1e-8)
     )
 
 
@@ -118,16 +117,12 @@ def sum_average_density(
 ):
     """Validate requested cubes and write retained-weight-normalized averages."""
     hole_weights, electron_weights = _marginal_weights(exciton)
-    if not ASE_AVAILABLE:
-        raise ImportError("ASE is required for cube operations.")
-    from ase.units import Bohr
-
     valid_density_units = ("bohr^-3", "angstrom^-3")
     if density_unit is not None and density_unit not in valid_density_units:
         raise ValueError("density_unit must be bohr^-3 or angstrom^-3.")
     if bundle_prefix is not None and density_unit is None:
         raise ValueError(
-            "density_unit must be explicitly set to bohr^-3 or angstrom^-3 for a bundle."
+            "density_unit must be explicitly set to bohr^-3 or angstrom^-3 for a bundle (--cube-unit)."
         )
     output_paths, outputs = _average_paths(
         exciton, output_directory, bundle_prefix, force,
@@ -159,8 +154,18 @@ def sum_average_density(
     reference_name = None
     hole_sum = None
     electron_sum = None
+    directory = Path(pattern)
+    files = None
+    if directory.is_dir():
+        files = {}
+        for path in directory.glob("*.cube"):
+            match = _CUBE_NAME.search(path.name)
+            if match and match["part"] == "_density" and int(match["spin"] or 1) == 1:
+                key = int(match["k"] or 1), int(match["band"])
+                files.setdefault(key, []).append(path)
     for kpoint, band in sorted(requests):
-        matches = sorted(set(glob.glob(pattern.format(band, kpoint))))
+        matches = (files.get((kpoint, band), []) if files is not None
+                   else sorted(set(glob.glob(pattern.format(band, kpoint)))))
         if not matches:
             raise FileNotFoundError(
                 f"Missing cube for band {band}, k-point {kpoint}: "
@@ -172,26 +177,25 @@ def sum_average_density(
         if path in used_files:
             raise ValueError(f"Cube file {path} maps to both {used_files[path]} and {(kpoint, band)}.")
         used_files[path] = (kpoint, band)
-        cube = read_cube_grid(path)
-        if np.any(cube[0] < 0):
+        data, header = read_cube_grid_fast(path)
+        if np.any(data < 0):
             raise ValueError(f"Cube density contains negative values: {path}.")
-        if not np.any(cube[0]):
+        if not np.any(data):
             raise ValueError(f"Cube density is identically zero: {path}.")
         if reference is None:
-            reference = cube
+            reference = header
             reference_name = path
-            hole_sum = np.zeros(cube[0].shape, dtype=float)
-            electron_sum = np.zeros(cube[0].shape, dtype=float)
-        elif not _same_grid(reference, cube):
+            hole_sum = np.zeros(data.shape, dtype=float)
+            electron_sum = np.zeros(data.shape, dtype=float)
+        elif not _same_grid(reference, header):
             raise ValueError(f"Cube grid/atoms differ between {reference_name} and {path}.")
         key = (kpoint, band)
         if key in selected_hole:
-            hole_sum += selected_hole[key] * cube[0]
+            hole_sum += selected_hole[key] * data
         else:
-            electron_sum += selected_electron[key] * cube[0]
+            electron_sum += selected_electron[key] * data
 
     ensure_outputs_do_not_overlap_inputs(outputs, [control_file, *used_files, *exciton.input_paths])
-    _, ref_atoms, ref_origin, ref_spacing = reference
     averages = {}
     report = {
         "source_files": tuple(sorted(used_files)),
@@ -217,8 +221,8 @@ def sum_average_density(
 
     return _write_average(
         exciton, averages, report, used_files, bundle_prefix, force,
-        grid=(ref_origin, ref_spacing, ref_atoms.cell, ref_atoms.numbers, ref_atoms.positions),
-        bohr=Bohr, ref_atoms=ref_atoms,
+        grid=(reference.origin_angstrom, reference.voxel_vectors_angstrom, reference.cell_angstrom,
+              reference.atom_numbers, reference.atom_positions_angstrom),
     )
 
 
@@ -231,7 +235,7 @@ def _average_paths(exciton, output_directory, bundle_prefix, force):
     outputs = list(output_paths.values())
     if bundle_prefix is not None:
         prefix = Path(bundle_prefix).expanduser()
-        outputs.extend((prefix.with_suffix(".json"), prefix.with_suffix(".npz")))
+        outputs.extend((output_path(prefix, ".json"), output_path(prefix, ".npz")))
     if not force:
         existing = [str(path) for path in output_paths.values() if path.exists()]
         if existing:
@@ -292,12 +296,12 @@ def sum_abacus_average_density(exciton, provider, *, output_directory=".", bundl
     return _write_average(
         exciton, averages, report, cubes, bundle_prefix, force,
         grid=(provider.origin, provider.spacing, provider.cell, *provider.atoms),
-        bohr=BOHR_TO_ANGSTROM, extra=extra,
+        from_orbitals=True, extra=extra,
     )
 
 
 def _write_average(exciton, averages, report, used_files, bundle_prefix, force, *,
-                   grid, bohr, ref_atoms=None, extra=None):
+                   grid, from_orbitals=False, extra=None):
     fields = full_bse_fields(exciton)
     ref_origin, ref_spacing, cell, numbers, positions = grid
     output_directory = report["hole"]["output"].parent
@@ -317,16 +321,14 @@ def _write_average(exciton, averages, report, used_files, bundle_prefix, force, 
             if fields:
                 comment += ("; fullbse=unrelaxed_difference_density; "
                             f"promotion_number={fields['promotion_number']:.15g}")
-            if ref_atoms is None:
+            if from_orbitals:
                 write_bvk_cube(temporary_output, averages[label], ref_origin, ref_spacing,
                                numbers, positions, cube_output_unit=density_unit, comment=comment)
                 if density_unit == "bohr^-3":
-                    averages[label] *= bohr**3
+                    averages[label] *= BOHR_TO_ANGSTROM**3
             else:
-                with temporary_output.open("w") as file:
-                    write_cube(
-                        file, ref_atoms, data=averages[label], origin=ref_origin, comment=comment
-                    )
+                _write_density_cube(temporary_output, averages[label], ref_origin, ref_spacing,
+                                    numbers, positions, comment)
             staged_cubes.append((temporary_output, output))
 
         if bundle_prefix is None:
@@ -334,7 +336,7 @@ def _write_average(exciton, averages, report, used_files, bundle_prefix, force, 
         else:
             voxel_volume = abs(np.linalg.det(ref_spacing))
             integration_volume = (
-                voxel_volume / bohr**3 if density_unit == "bohr^-3" else voxel_volume
+                voxel_volume / BOHR_TO_ANGSTROM**3 if density_unit == "bohr^-3" else voxel_volume
             )
             document = {
                 "schema_version": 1,

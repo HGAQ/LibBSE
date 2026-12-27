@@ -1,11 +1,11 @@
 """Aggregate FHI-aims and ABACUS Mulliken projections."""
 
+import glob
 import tempfile
 from pathlib import Path
 
 import numpy as np
 
-from exciview.analysis.conditional import _verified_provenance
 from exciview.analysis.reciprocal import (
     _full_bse_header, _state_weights, full_bse_fields, select_probability_mass,
 )
@@ -17,7 +17,7 @@ from exciview.io.aims_parser import (
     parse_mulliken_requests,
 )
 from exciview.results import (
-    _publish_files, ensure_outputs_do_not_overlap_inputs, sha256_file, write_result_bundle,
+    _publish_files, _verified_provenance, ensure_outputs_do_not_overlap_inputs, output_path, sha256_file, write_result_bundle,
 )
 
 
@@ -66,7 +66,7 @@ def analyze_mulliken_output(
     outputs = [output]
     if bundle_prefix is not None:
         prefix = Path(bundle_prefix).expanduser()
-        outputs.extend((prefix.with_suffix(".json"), prefix.with_suffix(".npz")))
+        outputs.extend((output_path(prefix, ".json"), output_path(prefix, ".npz")))
 
     snippet_requests = parse_mulliken_requests(snippet_file)
     requests = [index for index, _ in snippet_requests]
@@ -93,12 +93,27 @@ def analyze_mulliken_output(
         raise ValueError("Hole and electron active band ranges overlap.")
     expected_bands = valence_bands | conduction_bands
 
+    matched = {}
+    if offset is None:
+        points = np.array([exciton.get_k_coords(k) for k in requests])
+        for filename in sorted(glob.glob(pattern)):
+            delta = points - parse_mulliken_kpoint(filename)
+            for row in np.flatnonzero(np.max(abs(delta - np.rint(delta)), axis=1) < 5e-6):
+                index = requests[row]
+                if index in matched:
+                    raise ValueError(f"Ambiguous Mulliken files for K_{index}. Narrow --files.")
+                matched[index] = filename
+        missing = set(requests) - matched.keys()
+        if missing:
+            raise FileNotFoundError(f"No Mulliken file in {pattern} for k indices {sorted(missing)}.")
+
     parsed = []
     used_files = set()
     reference_atoms = None
     orbital_count = None
     for sequence, k_index in enumerate(requests):
-        path = Path(pattern.format(offset + sequence)).expanduser().resolve()
+        filename = matched[k_index] if offset is None else pattern.format(offset + sequence)
+        path = Path(filename).expanduser().resolve()
         if path in used_files:
             raise ValueError(f"Mulliken file maps to multiple requests: {path}")
         used_files.add(path)
@@ -171,7 +186,7 @@ def analyze_mulliken_output(
 
 def analyze_abacus_mulliken(exciton, pbands, stru_out, band_out, *, output_file=None,
                             bundle_prefix=None, force=False, source_root=None):
-    """Contract the complete scalar SCF projection table with TDA marginals."""
+    """Contract the complete scalar SCF projection table with diagonal band marginals."""
     weights = _state_weights(exciton, amplitudes=True)
     pbands, stru_out, band_out = (Path(p).expanduser().resolve()
                                   for p in (pbands, stru_out, band_out))
@@ -200,7 +215,7 @@ def analyze_abacus_mulliken(exciton, pbands, stru_out, band_out, *, output_file=
     output = Path(output_file or f"exciton_analysis_state_{exciton.id}.dat").expanduser().absolute()
     prefix = Path(bundle_prefix or output.parent/f"mulliken_state_{exciton.id}").expanduser()
     ensure_outputs_do_not_overlap_inputs(
-        [output, prefix.with_suffix(".json"), prefix.with_suffix(".npz")], sources,
+        [output, output_path(prefix, ".json"), output_path(prefix, ".npz")], sources,
     )
     return _write_populations(
         exciton, output, prefix, force, list(range(exciton.nk)), atoms, tuple(sorted(sources)),
@@ -249,6 +264,7 @@ def _write_populations(exciton, output, bundle_prefix, force, requests, referenc
                 f"retained_hole={retained_hole:.15g}; "
                 f"retained_electron={retained_electron:.15g}\n"
             )
+            file.write(_full_bse_header(exciton))
             for position, atom in enumerate(reference_atoms):
                 file.write(
                     f"Atom: {atom:<4} H: {hole_atoms[position]:.8f} "

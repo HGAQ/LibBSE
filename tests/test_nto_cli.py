@@ -37,8 +37,8 @@ class NTOCommand(unittest.TestCase):
                 self.assertIn(error, stderr.getvalue())
                 return
             self.assertEqual(main(args), 0)
-        doc = json.loads(self.prefix.with_suffix(".json").read_text())
-        self.assertEqual(doc["arrays"]["sha256"], sha256_file(self.prefix.with_suffix(".npz")))
+        doc = json.loads(Path(f"{self.prefix}.json").read_text())
+        self.assertEqual(doc["arrays"]["sha256"], sha256_file(f"{self.prefix}.npz"))
         return doc
 
     def check_fields(self, source, store, *options):
@@ -51,7 +51,7 @@ class NTOCommand(unittest.TestCase):
         self.assertAlmostEqual(doc["pair_omitted_mass"], result.norm2 - result.weights[1, 0])
         self.assertEqual(doc["amplitude_convention"], state.amplitude_convention)
         self.assertEqual(doc["kpoints"], [list(state.get_k_coords(k)) for k in range(state.nk)])
-        with np.load(self.prefix.with_suffix(".npz"), allow_pickle=False) as arrays:
+        with np.load(f"{self.prefix}.npz", allow_pickle=False) as arrays:
             x = (arrays["hole"].conj()*arrays["sigma"][:, None]) @ arrays["electron"].transpose(0, 2, 1)
             np.testing.assert_allclose(x, state.canonical_x_coefficients(), rtol=0, atol=1e-14)
             np.testing.assert_allclose(arrays["fractions"].sum(), 1.)
@@ -71,7 +71,10 @@ class NTOCommand(unittest.TestCase):
         rng = np.random.default_rng(8)
         grids = _unit_orbitals(rng.normal(size=(3, 2, 4, 3, 2)) + 1j)
         _orbital_cubes(self.root, grids)
+        self.prefix = self.root / "scan_0.5"
         doc = self.check_fields(self.root, OrbitalCubeStore(self.root), "--producer", "fhiaims")
+        self.assertEqual(doc["cube_files"][0]["file"], "scan_0.5.coherent.hole.cube")
+        self.assertEqual(doc["cube_files"][-1]["file"], "scan_0.5.k1.i0.electron.cube")
         self.assertEqual(doc["kpoints"][1][0], -0.333333)
         self.invoke(self.root, "--producer", "libbse", error="producer")
         self.invoke(self.root, "--pair", 0, 0, error="require --orbitals")

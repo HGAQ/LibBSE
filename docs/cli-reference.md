@@ -1,194 +1,164 @@
 # CLI Reference
 
-ExciView installs **7 command-line entry points** (defined in [`pyproject.toml`](../pyproject.toml)). All state, k-point, and NTO pair indices are **zero-based** unless explicitly noted as one-based (atom indices and `--v-start`/`--c-start` band indices).
+ExciView provides **11 unified subcommands** (`exciview <cmd>` or `python -m exciview <cmd>`), an interactive 0–7 menu, and **8 permanent console scripts** (`exciview` plus 7 `exciview-*` aliases in `pyproject.toml`) without deprecation warnings.
+
+**Global rules:**
+- **Indices:** states, k-points, and NTO pairs are **0-based**; atoms (`--atom`) and band starts (`--v-start`, `--c-start`) are **1-based**.
+- **Output prefixes:** dots in labels stay intact (`scan_0.5` → `scan_0.5.json`, `scan_0.5.npz`); only `.json`, `.npz`, `.cube`, `.dat`, and `.csv` are replaced. Existing outputs require `--force` (except `import`, which overwrites after warning on stderr).
+- **Menu vs. subcommand:** `exciview run` opens the menu on a directory named `run`. Prefix directories sharing a subcommand name as `./report`.
+- **Shared source flags** (`[SRC]` below, accepted by `inspect`, `mulliken`, `average`, `conditional run`, `nto run`, and the menu): `--spin {singlet,triplet,rpa,ipa}`, `--bse-mode {tda,full}`, `--v-start V`, `--c-start C` (not accepted by the interactive menu), `--producer {auto,fhiaims,libbse,abacus-lr}`, and ABACUS-LR-only `--lr-layout FILE`, `--lr-step N`, `--ks-dir DIR`, `--kmesh NX NY NZ`.
+- **Shared ABACUS orbital flags** (`[ABACUS]` below, on `average run`, `conditional run`, `nto run`): `--orbital-format/--format {aims,abacus,abacus-nao}` (`abacus` requires `--stru-out`; `abacus-nao` requires `--stru` and `--grid`), `--stru-out FILE`, `--binding-manifest FILE`, `--stru FILE`, `--grid NX NY NZ`, `--band-out FILE`, `--orb SPECIES FILE` (repeatable), `--nao-source {ks,dat,txt,gamma-dat,gamma-txt}`, `--overlaps FILE`.
 
 ## Command overview
 
-| Command | Purpose | Backends | Outputs |
+| Subcommand | Alias | Purpose | Outputs |
 | --- | --- | --- | --- |
-| [`exciview`](#1-exciview) | Interactive menu-driven analysis | FHI-aims, LibBSE, ABACUS LR | Snippets, `.dat`, `.json`/`.npz`, `.cube` |
-| [`exciview-conditional`](#2-exciview-conditional) | Prepare, validate, and compute coherent conditional densities | FHI-aims, LibBSE (TDA & Full-BSE), ABACUS | `.json`, `.npz`, optional `.cube` |
-| [`exciview-nto`](#3-exciview-nto) | Per-k natural transition orbitals & coherent marginals | FHI-aims, LibBSE, ABACUS LR (TDA) | `.json`, `.npz`, optional `.cube` |
-| [`exciview-report`](#4-exciview-report) | Single-state reciprocal-space weights & transitions | FHI-aims (TDA), LibBSE (TDA & Full-BSE) | `.json`, `.npz` |
-| [`exciview-spectrum`](#5-exciview-spectrum) | Broadened optical absorption spectrum $\varepsilon_2(\omega)$ | FHI-aims ELSI (TDA) | `.csv` |
-| [`exciview-import-libbse`](#6-exciview-import-libbse) | Gather LibBSE MPI rank shards into one NPZ archive | HGAQ/LibBSE (TDA & Full-BSE) | `.npz` |
-| [`exciview-validate`](#7-exciview-validate) | Verify a run directory against a manifest | FHI-aims golden / fixture runs | Text summary or JSON |
+| [`exciview inspect`](#exciview-inspect) | — | Summarize states, mesh, degeneracies, local files | Text |
+| [`exciview stage`](#exciview-stage) | `tools/stage_abacus_librpa.py` | Stage ABACUS `solver` and `analysis` views | Staged dirs |
+| [`exciview report`](#4-exciview-report) | `exciview-report` | Single-state reciprocal weights & transitions | `.json`, `.npz` |
+| [`exciview mulliken`](#exciview-mulliken) | — | Prepare FHI-aims requests or run Mulliken analysis | Snippet; `.dat/.json/.npz` |
+| [`exciview average`](#exciview-average) | — | Prepare FHI-aims requests or sum average densities | Snippet; `.cube/.json/.npz` |
+| [`exciview conditional`](#2-exciview-conditional) | `exciview-conditional` | Prepare, validate, compute conditional densities | Snippet; `.json/.npz/.cube` |
+| [`exciview nto`](#3-exciview-nto) | `exciview-nto` | Per-k NTOs & coherent marginals (**TDA only**) | `.json/.npz/.cube` |
+| [`exciview dto`](#8-exciview-dto) | `exciview-dto` | Real-time DTOs (NPZ) & QBACH import | `.json/.npz/.cube` |
+| [`exciview import`](#6-exciview-import-libbse) | `exciview-import-libbse` | Gather LibBSE MPI shards into one archive | `.npz` |
+| [`exciview spectrum`](#5-exciview-spectrum) | `exciview-spectrum` | Broadened $\varepsilon_2(\omega)$ from FHI-aims ELSI | `.csv` |
+| [`exciview validate`](#7-exciview-validate) | `exciview-validate` | Check run directory against golden manifest | PASS/FAIL |
+| [`exciview [RUN]`](#1-exciview) | `exciview` | Interactive 0–7 menu (prints batch command) | Delegates |
 
 ---
 
-## 1. `exciview`
-
-Interactive entry point for single-state analysis.
+## `exciview inspect`
 
 ```sh
-exciview [run_directory] \
-  [--orbital-format {aims,abacus,abacus-nao}] \
-  [--producer {auto,fhiaims,libbse,abacus-lr}] \
-  [--lr-layout FILE] [--lr-step N] [--ks-dir DIR] [--kmesh NX NY NZ] \
-  [--spin {singlet,triplet}] [--bse-mode {tda,full}] [--version]
+exciview inspect [RUN | --source RUN] [--state S] [SRC]
 ```
 
-**Interactive menu options:**
-- `1` — `[Mulliken] Generate Inputs` (FHI-aims or LibBSE)
-- `2` — `[Mulliken] Analyze Output` (FHI-aims, LibBSE, or ABACUS TDA)
-- `3` — `[Volumetric] Generate Inputs (Avg)` (FHI-aims or LibBSE)
-- `4` — `[Volumetric] Sum Cubes (Avg)` / `Average NAO densities` (ABACUS requires TDA)
-- `5` — `[Reciprocal] Band/BZ Analysis` (FHI-aims, LibBSE, or ABACUS LR TDA)
-- `6` — `[Conditional] Generate Orbital Cube Inputs` (FHI-aims/LibBSE)
-- `7` — `[Conditional] Calculate Conditional Density` (FHI-aims/LibBSE TDA & Full-BSE)
-- `0` — Exit
+Prints producer, spin, k-grid, bands, lowest energies (eV), near-degenerate groups ($\Delta E \le 10^{-4}\text{ eV}$), and detected local files. `--state S` adds reciprocal band/k statistics.
 
-*Note:* `--lr-layout`, `--lr-step`, `--ks-dir`, and `--kmesh` apply to ABACUS LR sources only.
-LibBSE also accepts `--spin` and `--bse-mode`. Menus 1–5 support LibBSE
-Full-BSE with [unrelaxed attachment and detachment weights](data-contract.md#libbse-full-bse-averages)
-for reciprocal statistics and FHI-aims projections and cubes.
+## `exciview stage`
+
+```sh
+exciview stage --scf OUT.scf --librpa OUT.librpa --solver solver --analysis analysis
+```
+
+Creates new `solver` and `analysis` directories from upstream ABACUS exports ([abacus.md](abacus.md#stage-a-solver-view-and-an-analysis-view)).
+
+## `exciview mulliken`
+
+```sh
+exciview mulliken prepare --source RUN [--state S] [--retained-mass 0.99] [--output mulliken_snippet.in] [SRC] [--force]
+exciview mulliken run --source RUN [--state S] [--files DIR_OR_GLOB] [--offset N] [--snippet PATH] [--output-prefix PREFIX] [SRC] [--force]
+exciview mulliken run --source RUN [--state S] --pbands FILE --stru-out FILE --band-out FILE [--source-root DIR] [--output-prefix PREFIX] [SRC] [--force]
+```
+
+- `--state` defaults to `0` (or first archived ID); `--output-prefix` defaults to `mulliken_state_<S>` (`.dat`, `.json`, `.npz`).
+- FHI-aims `run` auto-locates `mulliken_snippet.in` beside `--files`, in `--source`, then cwd; use `--files 'DIR/bandmlk{:04d}.out' --offset 1001` for numbered files.
+- `--pbands` implies `--orbital-format abacus`. `prepare` rejects `abacus-lr`.
+
+## `exciview average`
+
+```sh
+exciview average prepare --source RUN [--state S] [--retained-mass 0.99] [--output cube_snippet.in] [SRC] [--force]
+exciview average run --source RUN --orbitals DIR_OR_PATTERN --cube-unit {bohr^-3,angstrom^-3} [--state S] [--snippet PATH] [--output-prefix PREFIX] [SRC] [--force]
+exciview average run --source RUN --orbital-format {abacus,abacus-nao} --orbitals DIR [--cube-unit {bohr^-3,angstrom^-3}] [--orbital-unit bohr^-3/2] [--source-root DIR] [ABACUS] [SRC] [--output-prefix PREFIX] [--force]
+```
+
+- **Unit rule:** FHI-aims `average run` **requires** explicit `--cube-unit` (`bohr^-3` or `angstrom^-3`). ABACUS defaults output `--cube-unit` to `bohr^-3`, uses all active bands, and rejects `--snippet`; ABACUS cube amplitudes are fixed at `bohr^-3/2` (`--orbital-unit` rejects `angstrom^-3/2` and must be omitted for `abacus-nao`).
+- Writes `<prefix>.json`, `<prefix>.npz` (default `average_density_state_<S>`), plus `avg_hole_state_<S>.cube` and `avg_elec_state_<S>.cube` in `<prefix>`'s directory (use separate directories for multiple grids of the same state).
 
 ---
 
-## 2. `exciview-conditional`
-
-Subcommand-based CLI for coherent fixed-hole or fixed-electron conditional densities.
-
-### `exciview-conditional prepare`
-
-Generate FHI-aims orbital cube request snippets (`cube_cond_snippet.in`).
+<a id="1-exciview"></a>
+## 1. Interactive menu (`exciview`)
 
 ```sh
-exciview-conditional prepare \
-  --geometry GEOMETRY_IN --kmesh NX NY NZ \
-  --nv NV --nc NC --v-start V_START --c-start C_START \
-  [--grid GX GY GZ] [--origin X Y Z] [--output FILE] \
-  [--charge Q] [--no-validation-cubes]
+exciview [run_directory] [--orbital-format {aims,abacus,abacus-nao}] [SRC] [--version]
 ```
 
-- Defaults: `--grid 24 24 24`, `--output cube_cond_snippet.in`, `--charge 0`.
+Prompts for a 0-based state index and prints `Running: exciview ...` before each action: `1`/`2` Mulliken, `3`/`4` Average density, `5` Reciprocal (`inspect --state`), `6`/`7` Conditional density (aims/LibBSE), `0` Exit. ABACUS formats show options `2`, `4`, `5`, `0`.
 
-### `exciview-conditional validate`
-
-Verify orbital density closure and translated Bloch phases for a producer run.
+<a id="2-exciview-conditional"></a>
+## 2. `exciview conditional` (`exciview-conditional`)
 
 ```sh
-exciview-conditional validate RUN_OR_ORBITAL_DIR \
-  [--orbitals DIR] [--producer {auto,libbse,fhiaims}] \
-  [--cube-unit {angstrom^-3/2,bohr^-3/2}] [--no-check-orbital-norm] \
-  [--json [PATH]] [--force]
+exciview conditional prepare --geometry FILE --kmesh NX NY NZ --nv NV --nc NC \
+  --v-start V --c-start C [--grid 24 24 24] [--origin X Y Z] [--output cube_cond_snippet.in] \
+  [--charge 0] [--no-validation-cubes] [--force]
+
+exciview conditional validate RUN_OR_ORBITAL_DIR [--orbitals DIR] [--producer {auto,libbse,fhiaims}] \
+  [--cube-unit {angstrom^-3/2,bohr^-3/2}] [--no-check-orbital-norm] [--json [PATH]] [--force]
+
+exciview conditional run --source SOURCE --orbitals DIR (--state S | --states S0 S1 ...) \
+  (--position X Y Z | --atom IDX [--offset DX DY DZ]) [--fix {hole,electron}] \
+  [--geometry FILE] [--cube-unit {angstrom^-3/2,bohr^-3/2}] [--no-check-orbital-norm] \
+  [--allow-unverified-gauge] [--degeneracy-tol EV] [--output-prefix conditional_density] \
+  [--write-cube [PATH]] [--cube-output-unit {bohr^-3,angstrom^-3}] \
+  [--crop-cells CX CY CZ] [--crop-only] [--save-wavefunction] [--legacy-npz-only] \
+  [--source-root DIR] [--min-node-ratio 1e-8] [SRC] [ABACUS] [--force]
 ```
 
-- Default `--cube-unit`: `angstrom^-3/2`.
+Defaults: `--fix hole`, `--cube-unit` = `angstrom^-3/2` (aims / `validate`) or fixed `bohr^-3/2` (ABACUS cubes; omit `--cube-unit` for `abacus-nao`), `--cube-output-unit bohr^-3`, `--min-node-ratio 1e-8`. In `prepare`, `--origin` is the first voxel in Å (converted to FHI-aims's grid center). `--crop-cells` requires `--write-cube` or `--crop-only` and cannot exceed the k-mesh. `--allow-unverified-gauge` is rejected for ABACUS.
 
-### `exciview-conditional run`
-
-Compute a conditional density for one exciton state or a degenerate subspace.
+<a id="3-exciview-nto"></a>
+## 3. `exciview nto` (`exciview-nto`)
 
 ```sh
-exciview-conditional run \
-  --source SOURCE --orbitals ORBITALS \
-  (--state S | --states S0 S1 ...) \
-  (--position X Y Z | --atom INDEX [--offset DX DY DZ]) \
-  [--fix {hole,electron}] \
-  [--producer {auto,fhiaims,libbse,abacus-lr}] \
-  [--orbital-format {aims,abacus,abacus-nao}] \
-  [--spin {singlet,triplet,rpa,ipa}] [--bse-mode {tda,full}] \
-  [--v-start V] [--c-start C] [--geometry FILE] \
-  [--cube-unit {angstrom^-3/2,bohr^-3/2}] [--no-check-orbital-norm] \
-  [--allow-unverified-gauge] [--degeneracy-tol EV] \
-  [--output-prefix PREFIX] [--write-cube [PATH]] \
-  [--cube-output-unit {bohr^-3,angstrom^-3}] \
-  [--crop-cells CX CY CZ] [--crop-only] \
-  [--save-wavefunction] [--legacy-npz-only] \
-  [--source-root DIR] [--min-node-ratio R] [--force]
+exciview nto run --source SOURCE --state S --output-prefix PREFIX \
+  [--orbitals DIR] [--cube-unit {angstrom^-3/2,bohr^-3/2}] \
+  [--cube-output-unit {bohr^-3,angstrom^-3}] [--pair K I]... [--source-root DIR] [SRC] [ABACUS] [--force]
 ```
 
-**ABACUS-specific flags (also shared by `exciview-nto run`):**
-- Producer options: `--lr-layout FILE`, `--lr-step N`, `--ks-dir DIR`, `--kmesh NX NY NZ`.
-- Orbital options: `--stru-out FILE`, `--binding-manifest FILE`, `--stru FILE`, `--grid NX NY NZ`, `--band-out FILE`, `--orb SPECIES FILE` (repeatable), `--nao-source {ks,dat,txt,gamma-dat,gamma-txt}`, `--overlaps FILE`.
+**Scalar TDA only** (Full-BSE rejected). `--pair K I` is 0-based, repeatable, and requires `--orbitals`. Same `--cube-unit` rules as `conditional run` (`bohr^-3/2` only for ABACUS cubes; omit for `abacus-nao`). See [nto.md](nto.md).
 
-**Key defaults:** `--fix hole`, `--producer auto`, `--orbital-format aims`, `--cube-unit` defaults to `angstrom^-3/2` for aims and `bohr^-3/2` for ABACUS cubes, `--output-prefix conditional_density`, `--cube-output-unit bohr^-3`, `--min-node-ratio 1e-8`.
-
----
-
-## 3. `exciview-nto`
-
-### `exciview-nto run`
-
-Compute per-k natural transition orbitals (scalar TDA states) and optionally write coherent marginal and unweighted pair `.cube` densities.
+<a id="4-exciview-report"></a>
+## 4. `exciview report` (`exciview-report`)
 
 ```sh
-exciview-nto run \
-  --source SOURCE --state S --output-prefix PREFIX \
-  [--producer {auto,fhiaims,libbse,abacus-lr}] \
-  [--spin {singlet,triplet,rpa,ipa}] [--bse-mode {tda,full}] \
-  [--v-start V] [--c-start C] [--source-root DIR] \
-  [--orbitals DIR] [--orbital-format {aims,abacus,abacus-nao}] \
-  [--cube-unit {angstrom^-3/2,bohr^-3/2}] \
-  [--cube-output-unit {angstrom^-3,bohr^-3}] \
-  [--pair K I] ... [--force]
+exciview report RUN_DIRECTORY STATE_INDEX OUTPUT_PREFIX [--retained-mass 0.99] \
+  [--spin ...] [--bse-mode {tda,full}] [--v-start V] [--c-start C] [--force]
 ```
 
-- `--pair K I` is zero-based and repeatable; requires `--orbitals`.
-- Accepts the same ABACUS producer and orbital flags listed under `exciview-conditional run`.
-- Default `--cube-output-unit`: `bohr^-3`. See [nto.md](nto.md) for output schema and tie-group conventions.
+Supports FHI-aims ELSI (TDA) and LibBSE (TDA & Full-BSE); rejects `abacus-lr`. `--spin`, `--v-start`, and `--c-start` apply to LibBSE inputs only; directories default to `tda` and archives use their stored mode.
 
----
-
-## 4. `exciview-report`
-
-Export a single-state reciprocal-space JSON + NPZ result bundle.
+<a id="5-exciview-spectrum"></a>
+## 5. `exciview spectrum` (`exciview-spectrum`)
 
 ```sh
-exciview-report RUN_DIRECTORY STATE_INDEX OUTPUT_PREFIX \
-  --retained-mass FRACTION \
-  [--spin {singlet,triplet}] [--bse-mode {tda,full}] [--v-start V] [--c-start C] [--force]
+exciview spectrum RUN_DIRECTORY OUTPUT_CSV --broadening {gaussian,lorentzian} \
+  --width EV --energy-min EV --energy-max EV [--step 0.01] --axis {x,y,z,average} [--force]
 ```
 
-- `RUN_DIRECTORY`: native FHI-aims TDA directory, LibBSE directory, or LibBSE NPZ archive.
-- `--bse-mode` defaults to `tda` for directories and the stored mode for archives. Use `full` for LibBSE Full-BSE.
-- `--retained-mass`: required float in `(0, 1]`.
-- `--spin`, `--v-start`, and `--c-start` apply to LibBSE inputs only.
+Writes broadened $\varepsilon_2(\omega)$ CSV from FHI-aims `BSE_transition_dipole.dat`.
 
----
-
-## 5. `exciview-spectrum`
-
-Compute a broadened $\varepsilon_2(\omega)$ optical absorption spectrum CSV from FHI-aims `BSE_transition_dipole.dat`.
+<a id="6-exciview-import-libbse"></a>
+## 6. `exciview import` (`exciview-import-libbse`)
 
 ```sh
-exciview-spectrum RUN_DIRECTORY OUTPUT_CSV \
-  --broadening {gaussian,lorentzian} \
-  --width EV \
-  --energy-min EV --energy-max EV [--step EV] \
-  --axis {x,y,z,average} [--force]
+exciview import RUN_DIR --v-start V --c-start C [--spin singlet] [--bse-mode tda] \
+  [-o/--output excitons.npz] [--mulliken-dir DIR] [--states S0 S1 ...]
 ```
 
-- Required flags: `--broadening`, `--width`, `--energy-min`, `--energy-max`, `--axis`.
-- Default `--step`: `0.01` eV.
+Gathers LibBSE MPI shards into one `.npz` (preserving original 0-based `--states` IDs; warns to stderr before overwriting an existing regular file).
 
----
-
-## 6. `exciview-import-libbse`
-
-Gather LibBSE rank-local MPI excitation shards into a single self-contained NPZ archive.
+<a id="7-exciview-validate"></a>
+## 7. `exciview validate` (`exciview-validate`)
 
 ```sh
-exciview-import-libbse RUN_DIR \
-  --v-start V_START --c-start C_START \
-  [--spin {singlet,triplet,rpa,ipa}] [--bse-mode {tda,full}] \
-  [-o OUTPUT | --output OUTPUT] \
-  [--mulliken-dir DIR] [--states S0 S1 ...]
+exciview validate RUN_DIRECTORY MANIFEST [--json]
 ```
 
-- `--v-start` and `--c-start` are required one-based band starts.
-- Defaults: `--spin singlet`, `--bse-mode tda`, `-o/--output excitons.npz`.
-- `--states` exports a subset of original zero-based state indices (preserving original IDs inside the NPZ).
+Validates a run against a schema-v1 golden manifest (exit `0` PASS, `1` FAIL).
 
----
-
-## 7. `exciview-validate`
-
-Validate a run directory against a schema-versioned manifest (e.g., under `validation/` or `examples/*/input/manifest.json`).
+<a id="8-exciview-dto"></a>
+## 8. `exciview dto` (`exciview-dto`)
 
 ```sh
-exciview-validate RUN_DIRECTORY MANIFEST [--json]
+exciview dto run --source dto_input.npz --output-prefix out/dto [--frames 0 1 2] \
+  [--track-modes] [--sin-tol 1e-12] [--cos-tol 1e-12] [--ortho-tol 1e-10] [--force]
+
+exciview dto import-qbach --log qbach.out --output-prefix out/qbach \
+  [--spin-factor 2] [--cubes-dir DIR] [--write-density-cubes] [--force]
 ```
 
-- Returns exit code `0` (`PASS`) on full verification and `1` (`FAIL`) on any mismatch.
+`--frames` takes strictly increasing 0-based indices. See [dto.md](dto.md) for Input NPZ v1 schemas, mode tracking, and QBACH normalization.

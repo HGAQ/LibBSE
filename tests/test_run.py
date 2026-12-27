@@ -5,7 +5,6 @@ import struct
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,7 +18,7 @@ from exciview.analysis.spectrum import (
 )
 from exciview.analysis.volumetric import generate_cube_inputs
 from exciview.data import Exciton, ExcitonState, KPoint
-from exciview.io.cube_tools import read_cube_grid
+from exciview.io.cube_tools import _write_density_cube, read_cube_grid_fast
 from exciview.main import main
 from exciview.report_cli import main as report_main, write_exciton_report
 from exciview.run import RunMetadata
@@ -225,11 +224,7 @@ class RunMetadataTests(unittest.TestCase):
             finally:
                 outside.unlink(missing_ok=True)
 
-    @unittest.skipUnless(find_spec("ase"), "ASE is required for average density")
     def test_validates_average_density_golden_data_and_json_output(self):
-        from ase import Atoms
-        from ase.io.cube import write_cube
-
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
             write_run(directory)
@@ -242,17 +237,13 @@ class RunMetadataTests(unittest.TestCase):
             snippet = directory / "cube_snippet.in"
             generate_cube_inputs(exciton, 0.01, snippet)
 
-            atoms = Atoms("H", positions=[[0.1, 0.2, 0.3]], cell=np.diag([2.0] * 3), pbc=True)
             for index, (band, value) in enumerate(((2, 1.0), (3, 2.0)), start=1):
                 path = directory / (
                     f"cube_{index:03d}_eigenstate_density_{band:05d}_"
                     "spin_1_k_point_0001.cube"
                 )
-                with path.open("w") as file:
-                    write_cube(
-                        file, atoms, data=np.full((2, 2, 2), value),
-                        origin=(0.1, 0.2, 0.3), comment="synthetic density",
-                    )
+                _write_density_cube(path, np.full((2, 2, 2), value), np.array([0.1, 0.2, 0.3]),
+                                    np.eye(3), [1], np.array([[0.1, 0.2, 0.3]]), "synthetic")
 
             manifest = json.loads(manifest_path.read_text())
             for path in (snippet, *directory.glob("cube_*.cube")):
@@ -260,7 +251,7 @@ class RunMetadataTests(unittest.TestCase):
                 manifest["files"][path.name] = {
                     "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()
                 }
-            _, _, origin, spacing = read_cube_grid(next(directory.glob("cube_*.cube")))
+            _, header = read_cube_grid_fast(next(directory.glob("cube_*.cube")))
             manifest["average_density"] = {
                 "state_index": 0,
                 "retained_mass": 0.01,
@@ -276,8 +267,8 @@ class RunMetadataTests(unittest.TestCase):
                         "omitted_weight": 0.0,
                         "request_count": 1,
                         "shape": [2, 2, 2],
-                        "origin": origin.tolist(),
-                        "spacing": spacing.tolist(),
+                        "origin": header.origin_angstrom.tolist(),
+                        "spacing": header.voxel_vectors_angstrom.tolist(),
                         "data_sha256": hashlib.sha256(
                             np.full((2, 2, 2), value, dtype="<f8").tobytes()
                         ).hexdigest(),
@@ -441,6 +432,18 @@ class RunMetadataTests(unittest.TestCase):
                 self.assertEqual(spectrum_main([str(directory), str(output), *options]), 0)
             self.assertTrue(output.is_file())
 
+    def test_spectrum_is_invariant_to_regular_k_point_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "spectrum.csv"
+            args = (directory, path, "gaussian", 0.2, 1., 3.)
+            write_run(directory)
+            write_spectrum_csv(*args)
+            expected = path.read_bytes()
+            write_run(directory, AIMS_OUTPUT.replace("at 0.000000", "at -0.500000")
+                      .replace("at 0.500000", "at 0.000000"))
+            write_spectrum_csv(*args, force=True)
+            self.assertEqual(path.read_bytes(), expected)
+
     def test_report_accepts_reordered_native_k_points_and_flags_degeneracy(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
@@ -467,16 +470,14 @@ class RunMetadataTests(unittest.TestCase):
                 np.testing.assert_array_equal(arrays["excitation_energies_eV"], [2.0, 2.00005])
                 self.assertNotIn("transition_dipoles_real", arrays)
 
-    def test_interactive_average_density_reports_missing_ase(self):
+    def test_interactive_average_density_reports_missing_snippet(self):
         with tempfile.TemporaryDirectory() as directory:
             write_run(directory)
-            inputs = ["0", "4", "orbital-{}-{}.cube", "bohr^-3", "0"]
+            inputs = ["0", "4", directory, "bohr^-3", "0"]
             output = io.StringIO()
-            with patch("builtins.input", side_effect=inputs), redirect_stdout(output), patch(
-                "exciview.analysis.volumetric.ASE_AVAILABLE", False
-            ):
+            with patch("builtins.input", side_effect=inputs), redirect_stderr(output):
                 main([directory])
-            self.assertIn("[Error] ASE is required for cube operations.", output.getvalue())
+            self.assertIn("[Error] Missing cube_snippet.in", output.getvalue())
 
     def test_report_rejects_transition_dipole_state_count_mismatch(self):
         with tempfile.TemporaryDirectory() as directory:

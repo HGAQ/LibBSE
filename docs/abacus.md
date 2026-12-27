@@ -1,119 +1,26 @@
-# ABACUS v0 exciton analysis
+# ABACUS exciton analysis
 
-This experimental route accepts scalar insulating runs with `nspin 1`,
-`kpar 1`, `symmetry -1` and an unshifted full Gamma mesh. Use identical
-KPT files for SCF and `get_wf`. For the cube route export complex Bloch orbitals as
-`wfi<B>s1k<K>re.cube` and `wfi<B>s1k<K>im.cube` in Bohr⁻³ᐟ².
-Band and k IDs start at one. Exciton indices start at zero.
+Requires scalar insulating runs (`nspin 1`, `kpar 1`, `symmetry -1`, full unshifted $\Gamma$-centered mesh, identical `KPT` for SCF and `get_wf`). Two routes are supported:
 
-## Direct numerical atomic orbitals
+1. **LibBSE → ABACUS parity (TDA & Full-BSE):** reciprocal reports, Mulliken (`pbands1.xml`), average densities, and coherent conditional densities (Route 1 complex `.cube` files and Route 2 cube-free `abacus-nao` $+Y$) match FHI-aims. NTOs require TDA.
+2. **Experimental native ABACUS LR / internal BSE (`--producer abacus-lr`):** TDA inspection, Mulliken, average, NTO, and conditional density; **native `abacus-lr` Full-BSE is inspection-only**.
 
-For scalar native TDA, `abacus-nao` evaluates Bloch orbitals directly from
-the solver coefficients and radial tables through g. The conditional and
-NTO commands accept the same orbital options. For example, with a LibBSE
-run using the staged solver inputs below,
+ABACUS files index bands and k-points from **1**; ExciView states, k-points, and NTO pairs start at **0**. Complex cubes use `wfi<B>s1k<K>re.cube` and `wfi<B>s1k<K>im.cube` in $\mathrm{bohr}^{-3/2}$.
 
-```sh
-exciview-conditional run --source run --state 1 --orbital-format abacus-nao \
-  --orbitals solver --stru scf/STRU --grid 54 54 54 --fix hole --atom 1 \
-  --offset 0.25 0 0 --crop-only --crop-cells 1 1 1 --write-cube --output-prefix out/cond
-exciview-nto run --source run --state 1 --orbital-format abacus-nao \
-  --orbitals solver --stru scf/STRU --grid 54 54 54 --pair 0 0 --output-prefix out/nto
-```
-
-Keep `stru_out` and `band_out` with the KS files or supply `--stru-out` and
-`--band-out`. For LR also supply `--ks-dir` as described below. Use the
-matching ionic step, atom order and unwrapped centers. Direct, Cartesian,
-Cartesian_au and Cartesian_angstrom are supported. Orbital paths in
-NUMERICAL_ORBITAL are relative to STRU. Repeat `--orb Si path/Si.orb` for
-species overrides. Menu option 4 of `exciview run --orbital-format abacus-nao`
-computes the diagonal average.
-
-Select `--nao-source ks` for scalar LibRPA KS_eigenvector files or `dat`
-or `txt` for complex wfk*_nao restarts when sources coexist. Real Γ-only
-wf_nao restarts always require `gamma-dat` or `gamma-txt`. Each restart
-must contain one step. Solver-backed fields compare the complex columns
-directly. Supply `--overlaps S.npy` (k, AO, AO) to verify C†SC and avoid
-a separate grid norm pass. The optional NAO binding manifest is an exact
-JSON match to the `grid`, `origin_angstrom`, `dr_uniform`, `source` and
-`sha256` fields in a trusted result's `abacus_binding`. Its file keys are
-absolute paths. Preserve a trusted manifest to detect changed basis files.
-
-Fixed positions are evaluated directly in Å. Off-grid values can differ
-from interpolated cubes. For large BvK volumes, select one state and use
-`--crop-only --crop-cells 1 1 1`. The NPZ and optional cube retain the
-window with full-space normalization. Moments and Parseval checks cover
-the entire BvK volume. The NAO path limits retained conditional arrays to
-64 MiB and one complex BvK plane group to 16 MiB.
-
-## Native LR-TDDFT and internal BSE
-
-Point `--producer abacus-lr` at the original completed `OUT.*` directory
-with `out_wfc_lr 1`. Keep its `INPUT.info`, running log, `KPT.info` or
-`kpts_coarse.dat`, energies and every one-based amplitude shard together.
-Select `--spin singlet|triplet`, `--bse-mode tda|full` and `--lr-step N`
-when ambiguous. The unstepped `trans_analysis` table must match the selected
-energies. Missing optics are unavailable. ABACUS `plot_istate` is zero-based
-while the `st<N>` suffix in `exc_cond_*_st<N>` is one-based.
-
-Standalone single-pool solves use the logged process count and the ABACUS
-row-major grid with block size 1. For inherited KS-LR or unknown layouts
-supply `--lr-layout layout.json`, for example
-`{"nprows":2,"npcols":3,"nb":2}` for six world ranks.
-Equal-width shard permutations require independent hashes to detect.
-Use `--kmesh NX NY NZ` to check the complete unshifted mesh.
-
-```python
-from exciview.io.abacus_lr import read_abacus_lr, convert_first_k_to_native
-
-raw = read_abacus_lr("OUT.oracle", 1, spin="singlet", mode="tda")
-native = convert_first_k_to_native(raw, "solver/KS_eigenvector_0.txt")
-```
-
-Internal BSE uses `first_k`. The conversion above returns a separate state.
-Ordinary LR already uses native coefficients. Raw full X and Y are available
-for inspection only. Reciprocal weights and NTO singular values need no KS
-files. For projections and fields, pass `--ks-dir solver` with `stru_out`,
-`band_out` and `KS_eigenvector_0.txt`. This explicitly converts internal
-BSE TDA using the original `rpa_outdir` exports or the job's `inputs.sha256`.
-Ordinary LR requires matching binary NAO restarts in `read_file_dir`
-(or the solve directory for KS-LR). For stepped LR, preserve each matching
-restart and `stru_out` in its own `step<N>/` subdirectory.
-The ordinary LR gauge has synthetic coverage only.
-
-```sh
-exciview OUT.oracle --producer abacus-lr --ks-dir solver
-exciview-conditional run --source OUT.oracle --producer abacus-lr --state 1 \
-  --ks-dir solver --orbital-format abacus --orbitals OUT.get_wf \
-  --stru-out OUT.librpa/stru_out.txt --binding-manifest binding.json \
-  --fix hole --atom 1 --output-prefix out/cond
-exciview-nto run --source OUT.oracle --producer abacus-lr --state 1 \
-  --ks-dir solver --orbital-format abacus --orbitals OUT.get_wf \
-  --stru-out OUT.librpa/stru_out.txt --binding-manifest binding.json \
-  --pair 0 0 --output-prefix out/nto
-```
-
-Use menu 5 for reciprocal statistics, 2 for `pbands1.xml` and 4 for
-diagonal average density. LR cube workflows require the restart and log
-evidence described below. Omit LibBSE control and echo files for LR.
+---
 
 ## Stage a solver view and an analysis view
 
-From the checkout, choose two new directories outside the raw exports.
+For upstream `deepmodeling/abacus-develop` `.txt` exports, stage two fresh directories **after SCF and before LibRPA** (`python tools/stage_abacus_librpa.py` accepts identical flags):
 
 ```sh
-python tools/stage_abacus_librpa.py --scf OUT.scf --librpa OUT.librpa \
-  --solver solver --analysis analysis
+exciview stage --scf OUT.scf --librpa OUT.librpa --solver solver --analysis analysis
 ```
 
-The solver view uses the LibRPA `abacus-legacy` preset with `fn_vxc_scf vxc_out`.
-Only the analysis view contains the five-column `bz_sampling_out`.
-It also contains `band_out`, `KS_eigenvector_0.txt` and the alias hashes in
-`abacus_stage.json`. Keep the raw inputs and preserve modification times
-when copying run files. The QP result must be newer than the stage manifest.
+- `solver` uses LibRPA's `abacus-legacy` preset (`fn_vxc_scf vxc_out`).
+- `analysis` holds five-column `bz_sampling_out`, `band_out`, `KS_eigenvector_0.txt`, and `abacus_stage.json`. Keep raw files and mtimes; `energy_qp` must be newer than `abacus_stage.json`.
 
-Check the fresh result before running LibBSE. For example, for four occupied
-and four virtual bands starting at state one, run the following from Python.
+Validate `energy_qp` before LibBSE (example: 4 valence, 4 conduction bands):
 
 ```python
 from exciview.io.abacus import read_stru_out
@@ -125,34 +32,44 @@ validate_energy_qp_strict(
 )
 ```
 
-Each QP block must start at `ncore + 1` (default 1), cover the active bands
-and end at the same state. Extra virtual bands through the last KS band are
-allowed and checked against `band_out`. Supply `nstates` to require an exact
-count. Retain the original
-LibBSE settings and parameter echo. For analysis, use a copy of `libbse.in`
-pointing `input_dir` at the analysis view, `qp_data` at the checked
-`energy_qp` and `output_dir` at the actual eigenpair files. Record these path
-changes. Set `input_format librpa`, `wavefunction_gauge native`,
-`bse_use_fine_kgrid 0`, `bse_spin_types singlet` and `bse_tda tda` explicitly.
+Each QP block starts at `ncore + 1` (default 1) and covers the active window (extra virtual bands up to the last KS band are checked against `band_out`; pass `nstates` for exact count). Point the ExciView copy of `libbse.in` at `input_dir = analysis`, `qp_data = energy_qp`, and the eigenpair `output_dir` with `input_format librpa`, `wavefunction_gauge native`, `bse_use_fine_kgrid 0`, `bse_tda tda|full|both`, and `bse_spin_types` matching `--spin`.
+
+---
+
+## Periodic LibBSE Full-BSE analysis
+
+Directories default to TDA; pass `--bse-mode full` for Full-BSE `(X, Y)` outputs (including when `bse_tda both` was used):
 
 ```sh
-python -m exciview.conditional_cli run --source run --state 0 \
+exciview report run 0 out/report --bse-mode full --spin singlet --retained-mass 1
+exciview conditional run --source run --state 0 --bse-mode full \
   --orbital-format abacus --orbitals OUT.get_wf --stru-out OUT.librpa/stru_out.txt \
-  --binding-manifest binding.json --fix hole --atom 1 --output-prefix state0
+  --binding-manifest binding.json --fix hole --atom 1 --output-prefix out/cube
+exciview conditional run --source run --state 0 --bse-mode full \
+  --orbital-format abacus-nao --orbitals solver --stru scf/STRU --grid 54 54 54 \
+  --fix hole --atom 1 --output-prefix out/nao
 ```
+
+Both routes coherently sum $X$ and band-reversed $+Y$ before normalizing over the BvK supercell (`--fix electron` gives the hole field). Match `--grid` to the SCF FFT grid and compare cubes and NAOs at a shared grid point (only cubes interpolate off-grid coordinates). Relocated NPZ archives require `--source-root`.
+
+---
 
 ## Mulliken populations and average densities
 
-Set `out_proj_band 1` during the LCAO SCF calculation. For the subsequent
-`get_wf` calculation set **`out_proj_band 0`** and enable `out_wfc_re_im`
-for every active valence and conduction band at every k-point. Keep both
-components of each complex orbital. The average and conditional analyses
-use the same cubes. No `get_pchg` calculation or FHI-aims snippet is needed.
+Set `out_proj_band 1` during SCF for `pbands1.xml`. In Route 1 `get_wf`, set **`out_proj_band 0`** and export both components via `out_wfc_re_im` for all active bands and k-points (average and conditional reuse the same cubes; no `get_pchg` or FHI-aims snippet needed):
 
-Run `exciview run --orbital-format abacus` with the LibBSE directory above.
-Select the state, then choose option 2 for Mulliken populations or option 4
-for average densities. The default format remains `aims`. The equivalent
-Python calls for state zero are
+```sh
+exciview mulliken run --source run --bse-mode full --pbands OUT.scf/pbands1.xml \
+  --stru-out solver/stru_out --band-out analysis/band_out --output-prefix out/mlk
+exciview average run --source run --bse-mode full --orbital-format abacus \
+  --orbitals OUT.get_wf --stru-out solver/stru_out --output-prefix out/cube/avg
+exciview average run --source run --bse-mode full --orbital-format abacus-nao \
+  --orbitals solver --stru scf/STRU --grid 54 54 54 --output-prefix out/nao/avg
+```
+
+Use separate output directories for cube vs. NAO averages of the same state (`avg_{hole,elec}_state_<S>.cube` write beside `<prefix>`). ABACUS `average run` defaults output `--cube-unit` to `bohr^-3` (input cubes are fixed at `bohr^-3/2`; omit `--orbital-unit` for `abacus-nao`). Interactive `exciview run --bse-mode full --orbital-format abacus` (or `abacus-nao`) offers menu `2`, `4`, and `5`.
+
+Python equivalent (Full-BSE state 0 with cubes):
 
 ```python
 from exciview.analysis.conditional import load_conditional_state
@@ -160,89 +77,79 @@ from exciview.analysis.mulliken import analyze_abacus_mulliken
 from exciview.analysis.volumetric import sum_abacus_average_density
 from exciview.io.abacus import AbacusCubeProvider
 
-state = load_conditional_state("run", 0)
+state = load_conditional_state("run", 0, bse_mode="full")
 stru = "OUT.librpa/stru_out.txt"
 analyze_abacus_mulliken(state, "OUT.scf/pbands1.xml", stru, "analysis/band_out")
-provider = AbacusCubeProvider("OUT.get_wf", stru, binding_manifest="binding.json")
-sum_abacus_average_density(state, provider, density_unit="bohr^-3")
+sum_abacus_average_density(state, AbacusCubeProvider("OUT.get_wf", stru, binding_manifest="binding.json"), density_unit="bohr^-3")
 ```
 
-Pair the XML with `stru_out.txt` and `band_out` from the same SCF. The XML
-omits k coordinates. ExciView checks the ordered fractional mesh against
-LibBSE and compares all XML energies with the eV column of `band_out` within
-1e-5 eV or the writer's six-significant-digit rounding. Equal spectra cannot
-distinguish swapped rows. Signed AO populations must sum to one within 1e-5
-per band and k-point. In `mulliken_state_0.npz` rows follow `atom_ids` and
-columns start at l=0. The JSON lists species in row order. The text summary
-is `exciton_analysis_state_0.dat`.
+- `pbands1.xml` must pair with same-SCF `stru_out` and `band_out`: ExciView verifies mesh order, XML vs. `band_out` energies ($10^{-5}\text{ eV}$ or 6-digit rounding; equal spectra cannot detect swapped rows), and unit AO population sums ($10^{-5}$). CLI writes `<prefix>.{dat,json,npz}` (direct Python calls default the text summary to `exciton_analysis_state_<S>.dat`).
+- Average densities require orbital norms within $10^{-3}$ of unity and use all active diagonal weights ($|X|^2$ for TDA; [D2 weights](data-contract.md#libbse-full-bse-averages) $(|X|^2+|Y|^2)/N_+$ for Full-BSE).
 
-The average uses primitive-cell |ψ|² and requires each discrete orbital
-norm to be within 1e-3 of unity. Both `avg_hole_state_0.cube` and
-`avg_elec_state_0.cube` use Bohr geometry. Their density values and the
-`average_density_state_0.npz` arrays use the selected `bohr^-3` or
-`angstrom^-3` unit. Both analyses weight the diagonal bands by |X|²,
-divide by the full retained mass and report zero omitted mass. The JSON
-records the approximation, source hashes and population sums or integrals.
+---
+
+## Direct numerical atomic orbitals
+
+`--orbital-format abacus-nao` (Route 2) evaluates Bloch orbitals directly from KS coefficients and radial `.orb` tables (up to $g$), avoiding per-band cube storage on dense meshes. Shared by `conditional`, `average`, and `nto` (TDA only):
+
+- Keep `stru_out` and `band_out` with KS files or pass `--stru-out`/`--band-out`. Supports `Direct`, `Cartesian`, `Cartesian_au`, `Cartesian_angstrom` (`NUMERICAL_ORBITAL` resolves relative to `STRU`; override with repeatable `--orb SPECIES FILE`).
+- Choose `--nao-source ks` (LibRPA KS files) or `dat`/`txt` (single-step complex `wfk*_nao` restarts); $\Gamma$-only real `wf_nao` requires `gamma-dat` or `gamma-txt`. Pass `--overlaps S.npy` (`(Nk, NAO, NAO)`) to check $C^\dagger S C = I$ without a grid-norm pass.
+- Optional NAO binding manifests match exact `grid`, `origin_angstrom`, `dr_uniform`, `source`, and `sha256` (absolute paths) from a trusted `abacus_binding`.
+- For large BvK supercells, pass `--crop-only --crop-cells 1 1 1` on a single state (NAO caps retained conditional arrays at 64 MiB and one complex BvK plane group at 16 MiB while preserving full-BvK normalization and Parseval checks).
+
+---
 
 ## Coherent marginals and NTO pairs
 
+Scalar **TDA only**:
+
 ```sh
-exciview-nto run --source run --state 0 --output-prefix out/s0 \
+exciview nto run --source run --state 0 --output-prefix out/s0 \
   --orbital-format abacus --orbitals OUT.get_wf --stru-out OUT.librpa/stru_out.txt \
   --binding-manifest binding.json --pair 0 0
 ```
 
-The existing `volumetric` average uses the diagonal-band approximation.
-`coherent_marginals` retains the off-diagonal terms of the native ABACUS
-average-density contractions X†X and XX†. For example, each electron term
-is |Σ_c X_kvc ψ_kc|² before summing over k and v. Each folded primitive
-density integrates to W = Σ|X|² for orthonormal orbitals. Divide by the
-number of k points when repeating the density over the Born–von Kármán
-supercell. The same binding checks apply as for conditional density.
+Writes coherent primitive-cell marginals (`*.coherent.{hole,electron}.cube`) retaining interband $X^\dagger X$ / $X X^\dagger$ interference (primitive integral $W = \sum|X|^2$; divide by $N_k$ over the BvK cell) under the same binding checks as conditional density.
+
+---
+
+## Native LR-TDDFT and internal BSE
+
+Point `--producer abacus-lr` at a completed `OUT.*` directory (`out_wfc_lr 1`, keeping `INPUT.info`, log, `KPT.info`/`kpts_coarse.dat`, energies, and all 1-based shards). Pass `--spin`, `--bse-mode`, `--lr-step N`, or `--kmesh` when needed. ABACUS `plot_istate` is 0-based; `st<N>` in `exc_cond_*_st<N>` is 1-based.
+
+- Single-pool runs infer the row-major BLACS grid (`nb = 1`); custom/inherited grids take `--lr-layout layout.json` (e.g., `{"nprows":2,"npcols":3,"nb":2}`).
+- **Hard boundary:** raw native `abacus-lr` Full-BSE `(X, Y)` is **inspection-only**.
+- **Gauge:** internal BSE uses `first_k`; pass `--ks-dir solver` (`stru_out`, `band_out`, `KS_eigenvector_0.txt`) to convert TDA states to native gauge while keeping the original `rpa_outdir` exports or the job's `inputs.sha256` (or call `exciview.io.abacus_lr.convert_first_k_to_native`). Ordinary LR uses native coefficients (synthetic coverage only) and needs matching binary NAO restarts in `read_file_dir` (or the solve directory for KS-LR; `step<N>/` for stepped LR).
+
+```sh
+exciview inspect OUT.oracle --producer abacus-lr --ks-dir solver --state 1
+exciview conditional run --source OUT.oracle --producer abacus-lr --state 1 \
+  --ks-dir solver --orbital-format abacus --orbitals OUT.get_wf \
+  --stru-out OUT.librpa/stru_out.txt --binding-manifest binding.json \
+  --fix hole --atom 1 --output-prefix out/cond
+```
+
+Interactive `exciview OUT.oracle --producer abacus-lr --ks-dir solver` exposes menu `5`, `2`, and `4`; omit LibBSE control/echo files.
+
+---
 
 ## Binding evidence
 
-Without a manifest, or with only a `type_to_z` map, the result records
-`abacus_binding.status = incomplete`. The following example uses paths relative
-to the binding JSON. Set `lat0` to the run's lattice constant in Bohr.
+Without a manifest (or with `type_to_z` only), cube results record `abacus_binding.status = "incomplete"`. Paths resolve relative to the JSON (`lat0` in bohr; optional top-level `sha256` pins digests):
 
 ```json
 {
-  "type_to_z": {"1": "Si"},
-  "lat0": 10.2,
-  "restart_dir": "OUT.scf",
+  "type_to_z": {"1": "Si"}, "lat0": 10.2, "restart_dir": "OUT.scf",
   "files": {
-    "scf_input": "scf/INPUT",
-    "get_wf_input": "get_wf/INPUT",
-    "scf_kpt": "scf/KPT",
-    "get_wf_kpt": "get_wf/KPT",
-    "scf_log": "OUT.scf/running_scf.log",
-    "get_wf_log": "OUT.get_wf/running_get_wf.log",
-    "echo": "libbse.log",
-    "overlaps": "overlaps.npy",
-    "points": "ao_points.json"
+    "scf_input": "scf/INPUT", "get_wf_input": "get_wf/INPUT",
+    "scf_kpt": "scf/KPT", "get_wf_kpt": "get_wf/KPT",
+    "scf_log": "OUT.scf/running_scf.log", "get_wf_log": "OUT.get_wf/running_get_wf.log",
+    "echo": "libbse.log", "overlaps": "overlaps.npy", "points": "ao_points.json"
   }
 }
 ```
 
-The optional top-level `sha256` object maps input paths to expected digests.
-The CLI obtains the control, KS vectors and bands from the run. For standalone
-`validate_binding(manifest, provider)` supply `control`, `ks` and `band_out`
-in `files`. The overlap array has shape (Nk, NAO, NAO). Point JSON maps
-each one-based `"k,band"` to rows `[ix, iy, iz, real, imag]` in Å⁻³ᐟ².
-Supply independently evaluated complex AO sums at 12 or more distinct
-zero-based grid points including boundary and interior sites and translated
-images with unwrapped indices. Include nontrivial translations at non-Gamma k.
+Standalone `validate_binding(manifest, provider)` also requires `control`, `ks`, and `band_out` under `files`. `overlaps.npy` has shape `(Nk, NAO, NAO)`; `ao_points.json` maps 1-based `"k,band"` to `[ix, iy, iz, real, imag]` ($\mathrm{Å}^{-3/2}$) at $\ge 12$ distinct 0-based interior, boundary, and unwrapped translated points (including nontrivial non-$\Gamma$ translations).
 
-G0 compares ordered log tables and restart vectors. G1 compares the complex
-KS coefficients directly and checks the AO metric. G2 checks the orbital Gram
-matrix, half-voxel Bloch seams and supplied points. Failed checks raise errors.
-Missing independent points leave the status incomplete. A `producer_verified`
-result covers producer evidence only. The internal LibBSE frame remains
-unverified. TRIM-only meshes such as Γ-only or Γ-centred 2×2×2 cannot
-establish the Bloch phase sign because the two translation phases coincide.
-Use a mesh containing a non-TRIM point such as (1/3, 0, 0) for sign evidence.
-
-The interpolator retains the printed k representative, including 2/3 or
-−1/3. Their cell-periodic parts differ by one oscillation per cell, so
-off-grid interpolation can differ by about 0.001 on a 48-plane grid.
+- **G0** checks log tables and restarts; **G1** checks complex KS vectors and AO metric; **G2** checks orbital Gram matrices, half-voxel seams, and reference points. Failures raise errors; missing `points` leaves `incomplete`; `producer_verified` covers producer evidence only (leaving LibBSE's internal frame unverified).
+- TRIM-only meshes ($\Gamma$-only or $\Gamma$-centered $2\times 2\times 2$) cannot verify Bloch phase sign; include a non-TRIM point such as $(1/3, 0, 0)$. Retained k representatives (e.g., $2/3$ vs. $-1/3$) can differ by $\sim 10^{-3}$ in off-grid interpolation on a 48-plane grid.

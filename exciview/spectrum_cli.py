@@ -52,7 +52,7 @@ def write_spectrum_csv(
     if energy_max_eV <= energy_min_eV:
         raise ValueError("energy-max must be greater than energy-min.")
 
-    run = RunMetadata.from_directory(run_directory)
+    run = RunMetadata.from_directory(run_directory, allow_kpoint_reordering=True)
     if run.transition_dipole_file is None:
         raise FileNotFoundError(Path(run.directory) / "BSE_transition_dipole.dat")
     ensure_outputs_do_not_overlap_inputs([output_file], run.source_files)
@@ -107,8 +107,8 @@ def write_spectrum_csv(
     }
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, *, prog="exciview-spectrum"):
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     parser.add_argument("run_directory")
     parser.add_argument("output_csv")
     parser.add_argument("--broadening", choices=tuple(_BROADENING), required=True)

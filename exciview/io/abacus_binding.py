@@ -13,7 +13,7 @@ import numpy as np
 
 from ..results import sha256_file
 from .abacus import read_stru_out
-from .libbse import _energy_qp_path, _read_parameters
+from .libbse import LibBSERunMetadata, _CHANNELS, _energy_qp_path, _parse_string_list, _read_parameters
 
 
 def _finite(words, count):
@@ -497,15 +497,21 @@ def stage_abacus_librpa_v0(scf, librpa, solver, analysis):
     return manifest
 
 
-def _native_control(control):
+def _native_control(control, *, mode=None, spin=None):
     params = _read_parameters(control)
     _scalar_settings(control.read_text())
     if params.get("soc", "0").lower() not in ("0", "false", "f", ".false."):
         raise ValueError("Unsupported SOC in LibBSE control.")
+    approximation = params.get("bse_tda", "").lower()
+    channels = set(_parse_string_list(params.get("bse_spin_types", "")))
+    allowed = channels & {"singlet", "triplet"}
     if (params.get("wavefunction_gauge") != "native" or params.get("bse_use_fine_kgrid") != "0"
-            or params.get("bse_tda") != "tda" or params.get("bse_spin_types") != "singlet"
+            or approximation not in ("tda", "full", "both")
+            or (mode is not None and approximation not in (mode, "both"))
+            or not allowed or not channels.issubset(_CHANNELS)
+            or (spin is not None and spin not in allowed)
             or params.get("input_format") != "librpa"):
-        raise ValueError("Require explicit native, single-grid LibRPA singlet TDA.")
+        raise ValueError("Require explicit native, single-grid LibRPA with matching BSE mode and spin.")
     return params
 
 
@@ -605,12 +611,14 @@ def validate_binding(manifest, provider, *, bands=None, band_out=None, ks=None, 
 def validate_state_binding(s, geometry, state, points, inputs, used_files):
     """Bind an ordered scalar ABACUS mesh and active bands to a native BSE run."""
     meta = state.run_metadata
-    if (state.wavefunction_gauge != "native" or state.bse_approximation != "tda"
+    if state.bse_approximation == "full" and not isinstance(meta, LibBSERunMetadata):
+        raise ValueError("ABACUS Full-BSE fields require a LibBSE source.")
+    if (state.wavefunction_gauge != "native" or state.bse_approximation not in ("tda", "full")
             or state.v_start < 1 or tuple(state.nk_grid) != s.mesh
             or not np.allclose(points, s.kpoints, rtol=0, atol=1e-8)
             or any(abs(p.weight-1/state.nk) > 1e-10 for p in state.k_points or ())
             or state.v_start + state.nv != state.c_start):
-        raise ValueError("Require native single-grid TDA with matching ABACUS k order and weights.")
+        raise ValueError("Require native single-grid data with matching ABACUS k order and weights.")
     control = band_out = ks = None
     if getattr(meta, "source_kind", None) in ("abacus_lr", "abacus_bse"):
         if (meta.ks_dir is None or meta.gauge != "native" or meta.mode != "tda"
@@ -624,13 +632,14 @@ def validate_state_binding(s, geometry, state, points, inputs, used_files):
             raise ValueError("LR geometry or KS coefficients differ from the bound source.")
         used_files.update((band_out, ks, meta.ks_dir/"stru_out"))
     elif meta is not None:
-        if getattr(meta, "input_format", None) != "librpa" or meta.bse_channel != "singlet":
-            raise ValueError("Require scalar LibRPA singlet data.")
+        if (getattr(meta, "input_format", None) != "librpa"
+                or meta.bse_approximation != state.bse_approximation):
+            raise ValueError("Require matching LibRPA state metadata.")
         controls = [p for p in inputs if p.name == "libbse.in"]
         if len(controls) != 1:
             raise ValueError("Require one verified libbse.in.")
         control, = controls
-        params = _native_control(control)
+        params = _native_control(control, mode=state.bse_approximation, spin=meta.bse_channel)
         directory = control.parent / params["input_dir"]
         band_out, ks = directory/"band_out", directory/"KS_eigenvector_0.txt"
         if set(directory.glob("KS_eigenvector*")) != {ks}:

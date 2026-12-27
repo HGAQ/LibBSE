@@ -1,19 +1,21 @@
 # Natural transition orbitals (NTOs)
 
-For a scalar TDA state, `exciview-nto` factors the canonical transition matrix at each k-point. State, k-point, and pair indices start at zero. Supported sources include an FHI-aims ELSI run, a LibBSE directory or NPZ archive, and [native ABACUS LR-TDDFT or internal BSE output](abacus.md#native-lr-tddft-and-internal-bse) with `--producer abacus-lr`.
+For a scalar **TDA** exciton state, `exciview nto` (alias `exciview-nto`) performs a per-k reduced SVD of the canonical transition matrix. **NTOs require TDA**; Full-BSE is rejected. State, k-point, and pair indices are **0-based**. Sources: FHI-aims ELSI, LibBSE directories/NPZ archives, and [native ABACUS LR/internal BSE](abacus.md#native-lr-tddft-and-internal-bse) (`--producer abacus-lr`).
 
 ## CLI usage
 
 ```sh
-exciview-nto run --source RUN --state 1 --output-prefix out/s1
-exciview-nto run --source RUN --state 1 --orbitals CUBES --pair 0 0 --output-prefix out/fields
+exciview nto run --source RUN --state 0 --output-prefix out/s0
+exciview nto run --source RUN --state 0 --orbitals CUBES --pair 0 0 --output-prefix out/fields
 ```
+
+For the first command, replace `RUN` with `examples/conditional_density/input`. The bundled LiF cubes are too coarse for the NTO orbital norm check. For the second command, supply a TDA run and matching native-gauge cubes on a finer grid.
 
 ## Outputs & conventions
 
-- **NPZ archive:** stores ket coefficients, singular values $\sigma$, weights $\lambda = \sigma^2$, and weight fractions $\lambda / W$.
-- **JSON summary:** records $W = \sum \lambda$, participation ratio $W^2 / \sum \lambda^2$, gauge, input hashes, and tied pairs as `[k, first, stop]` with exclusive `stop`. Compare the joint subspace within a tie. Zero-weight vectors are undefined, and rotating degenerate exciton states can change the NTOs of the selected state.
-- **Gauge & real-space fields:** weights work with native, `first_k`, or unknown gauge. Real-space fields require matching native orbitals with norms within `0.001` of unity. With `--orbitals`, both `*.coherent.hole.cube` and `*.coherent.electron.cube` include interference between bands. Repeat `--pair K I` for unweighted pair densities; pair selection leaves the full marginals unchanged.
-- **Units:** cube files default to Bohr⁻³; the Python API in `exciview.analysis.nto` returns densities in Å⁻³.
+- **NPZ:** ket coefficients, singular values $\sigma$, weights $\lambda = \sigma^2$, fractions $\lambda/W$.
+- **JSON:** $W = \sum\lambda$, participation ratio $W^2/\sum\lambda^2$, gauge, SHA-256 digests, and half-open degenerate tie groups `[k, first, stop]` (only the joint subspace is invariant; degenerate exciton rotations change single-state NTOs).
+- **Fields (`--orbitals`):** weights accept any gauge; fields require `native` gauge with orbital norms within `1e-3` of unity and write coherent primitive-cell marginals (`*.coherent.{hole,electron}.cube`). Repeatable `--pair K I` adds unweighted pair cubes without altering marginals.
+- **Units:** cubes default to `bohr^-3`; `exciview.analysis.nto` returns $\mathrm{Å}^{-3}$.
 
-See also [Coherent marginals and NTO pairs (ABACUS)](abacus.md#coherent-marginals-and-nto-pairs) and the [data contract](data-contract.md).
+See [Theory](theory.md#3-natural-transition-orbitals-ntos), [ABACUS NTOs](abacus.md#coherent-marginals-and-nto-pairs), and [Data contract](data-contract.md).

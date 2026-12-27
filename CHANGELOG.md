@@ -1,5 +1,54 @@
 # Changelog
 
+## [0.6.1] - 2026-12-26
+
+- Limit the source distribution to the package and build metadata. Update
+  PyPI project links, installation instructions and absolute README links
+  for documentation, examples and images.
+- Add OIDC Trusted Publishing to PyPI for stable GitHub releases, with
+  manual runs for TestPyPI or PyPI.
+- Update the showcase references to include [arXiv:2406.11122](https://arxiv.org/abs/2406.11122)
+  for periodic BSE@GW and remove the Dynamical BSE entry.
+
+## [0.6.0] - 2026-12-25
+
+### Added
+
+- Inspect runs with `exciview inspect`, stage ABACUS exports with
+  `exciview stage`, and prepare or run `exciview mulliken` and
+  `exciview average`. The interactive menu prints reusable batch commands.
+- Match FHI-aims Mulliken files by k-point and density cubes by filename.
+  Snippet commands now require `--force` to replace existing files.
+- Analyze periodic LibBSE Full-BSE states with ABACUS orbitals. Export
+  reciprocal-space reports, project Mulliken populations and compute average
+  and conditional densities from complex cubes or `NaoProvider`. NTOs require
+  TDA. Full-BSE amplitudes from `abacus_lr` remain inspection-only.
+- Analyze real-time dynamical transition orbitals with `exciview-dto`,
+  including a QBACH adapter for plane-wave runs.
+- Run report, conditional, nto, dto, import, spectrum and validate through
+  `exciview` or `python -m exciview`. All existing scripts remain available.
+- Expose `load`, `load_states`, `reciprocal`, `conditional_density`, `nto`
+  and `dto` directly from Python's `exciview` package on demand.
+
+### Changed
+
+- Run every analysis on Python and NumPy alone. The optional SciPy extra
+  provides the sparse ELSI reader. Average-density grid geometry now uses
+  CODATA 2018. The bundled cube files retain their original bytes.
+- Replace the ASE-based cube helpers (`read_cube_grid`, `safe_read_cube`,
+  `read_cube_data`, `write_cube`) with `read_cube_grid_fast` and
+  `write_bvk_cube`. The reader returns the array and a `CubeHeader`.
+- Default report retained mass to 0.99 and warn before overwriting an
+  imported LibBSE archive.
+- Ship the DTO tutorial figures as WebP with lossless population plots.
+
+### Fixed
+
+- Preserve dotted output prefixes such as `scan_0.5` across result bundles.
+- Return a failure status for a missing run or invalid state in the menu
+  and exit cleanly on end of input.
+- Accept reordered regular k-point lists for spectra.
+
 ## [0.5.0] - 2026-12-17
 
 ### Added
