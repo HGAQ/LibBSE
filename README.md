@@ -50,9 +50,9 @@ revision with the maintainers.
 
 ## Exciton analysis with ExciView
 
-ExciView v0.5.0 computes conditional electron and hole densities from LibBSE
-eigenvectors and FHI-aims cubes (TDA or full BSE) or ABACUS orbitals
-(scalar TDA). It also analyzes Mulliken populations and scalar TDA natural
+ExciView v0.6.1 computes conditional electron and hole densities from LibBSE
+eigenvectors and FHI-aims cubes or ABACUS orbitals (TDA or full BSE).
+It also analyzes Mulliken populations and scalar TDA natural
 transition orbitals. Reports, Mulliken populations, and average densities
 also support LibBSE full BSE. ExciView is
 bundled under [`tools/ExciView/`](tools/ExciView/README.md)
