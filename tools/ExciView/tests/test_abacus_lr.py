@@ -13,6 +13,7 @@ import numpy as np
 import test_abacus_cubes
 from exciview import conditional_cli, nto_cli
 from exciview._constants import RYDBERG_TO_EV
+from exciview.main import main
 from exciview.analysis.conditional import (
     _verified_provenance, compute_conditional_density, load_conditional_states,
 )
@@ -104,6 +105,16 @@ class Reader(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
         self.out = self.base/"OUT.lr"
+
+    def test_prepare_rejects_lr_before_writing_aims_snippets(self):
+        write_run(self.out)
+        for command in ("mulliken", "average"):
+            output = self.base / command
+            with self.subTest(command=command), redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main([command, "prepare", "--source", str(self.out),
+                                       "--output", str(output)]), 1)
+                self.assertIn("ABACUS LR", err.getvalue())
+                self.assertFalse(output.exists())
 
     def test_grids_and_windows(self):
         for i, (grid, nb, nv, nc) in enumerate([

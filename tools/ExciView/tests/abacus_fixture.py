@@ -14,6 +14,23 @@ C = np.array([[0.6, 0.8j], [0.8, -0.6j]])
 X = np.array([0, 0.6, 0.8j])
 
 
+def write_full_bse(root, x, y, spin="singlet"):
+    """Write one full-precision state on the scalar three-point mesh."""
+    _, nv, nc = x.shape
+    control = root/"libbse.in"
+    control.write_text(
+        f"nocc {nv}\nnvirt {nc}\ninput_dir .\noutput_dir .\ninput_format librpa\n"
+        f"bse_nstates 1\nbse_spin_types {spin}\nbse_tda full\n"
+        "bse_use_fine_kgrid 0\nwavefunction_gauge native\n")
+    (root/"bz_sampling_out").write_text("3 1 1\n3\n"+"".join(
+        f"{i+1} {1/3} {k} 0 0\n" for i, k in enumerate(POINTS[:, 0])))
+    (root/f"Excitation_Energy_full_{spin}.dat").write_text(".2\n")
+    for part, block in (("X", x), ("Y", y)):
+        row = " ".join(f"({z.real},{z.imag})" for z in block.flat)
+        (root/f"Excitation_Amplitude_full_{part}_{spin}_0.dat").write_text(row+"\n")
+    return control
+
+
 def rows(values):
     return "".join(" ".join(f"{v:.9f}" for v in row)+"\n" for row in values)
 

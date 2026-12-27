@@ -501,7 +501,7 @@ class LibBSEIOTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 mulliken.analyze_mulliken_output(imported, str(self.root / "missing{}"), 0,
                                                  projections, output_file=self.root / "out.dat")
-            with self.assertRaises(FileNotFoundError if volumetric.ASE_AVAILABLE else ImportError):
+            with self.assertRaises(FileNotFoundError):
                 volumetric.sum_average_density(imported, "missing", cubes, self.root)
             with patch("builtins.input", side_effect=["0", "5", "0"]):
                 main([str(output)])

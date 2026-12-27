@@ -14,7 +14,6 @@ import unittest
 from copy import copy
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
-from importlib.util import find_spec
 from itertools import product
 from pathlib import Path
 from unittest.mock import patch
@@ -388,28 +387,26 @@ class ConditionalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_cube_grid_fast(header_only)
 
-    @unittest.skipUnless(find_spec("ase"), "ASE is required for Cube reader parity")
-    def test_cube_reader_matches_ase(self):
-        from ase.io.cube import read_cube
-        from ase.units import Bohr
-
-        self.assertAlmostEqual(BOHR_TO_ANGSTROM, Bohr, delta=1e-9)
+    def test_cube_reader_matches_scalar_records(self):
         paths = [*(EXAMPLES / "average_density").rglob("*.cube"), *LIF_ORBITALS.glob("*.cube")]
-        ase_to_codata = BOHR_TO_ANGSTROM / Bohr
         for cube in paths:
-            with self.subTest(cube=cube.name), cube.open() as stream:
-                ase = read_cube(stream)
-                new, metadata = read_cube_grid_fast(cube)
-                np.testing.assert_allclose(new, ase["data"], atol=1e-12, rtol=0)
-                for actual, ase_geometry in (
-                    (metadata.origin_angstrom, ase["origin"]),
-                    (metadata.voxel_vectors_angstrom, ase["spacing"]),
-                    (metadata.cell_angstrom, ase["atoms"].cell),
-                    (metadata.atom_positions_angstrom, ase["atoms"].positions),
+            with self.subTest(cube=cube.name):
+                lines = cube.read_text().splitlines()
+                grid = np.loadtxt(lines[2:6])
+                count = int(grid[0, 0])
+                atoms = np.loadtxt(lines[6:6+count], ndmin=2)
+                values = np.array([float(v) for line in lines[6+count:] for v in line.split()])
+                data, header = read_cube_grid_fast(cube)
+                np.testing.assert_array_equal(data.ravel(), values)
+                np.testing.assert_array_equal(data.shape, grid[1:, 0])
+                np.testing.assert_array_equal(header.atom_numbers, atoms[:, 0])
+                for actual, bohr in (
+                    (header.origin_angstrom, grid[0, 1:]),
+                    (header.voxel_vectors_angstrom, grid[1:, 1:]),
+                    (header.cell_angstrom, grid[1:, 1:] * grid[1:, :1]),
+                    (header.atom_positions_angstrom, atoms[:, 2:]),
                 ):
-                    np.testing.assert_allclose(actual, np.asarray(ase_geometry) * ase_to_codata,
-                                               atol=1e-12, rtol=0)
-                np.testing.assert_array_equal(metadata.atom_numbers, ase["atoms"].numbers)
+                    np.testing.assert_allclose(actual, bohr * BOHR_TO_ANGSTROM, atol=1e-12, rtol=0)
 
     def test_04_libbse_gauge_in_memory_and_six_decimal_cubes(self):
         mesh = (2, 2, 1)
@@ -782,7 +779,7 @@ class ConditionalTests(unittest.TestCase):
         self.assertIn("cube filename cube_0001_eigenstate_00001_spin_1_k_point_0001.cube", text)
         self.assertEqual(text.count("output cube eigenstate"), 11)
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(conditional_main([*command, "--no-validation-cubes"]), 0)
+            self.assertEqual(conditional_main([*command, "--no-validation-cubes", "--force"]), 0)
         self.assertEqual(output.read_text().count("output cube eigenstate"), 8)
         geometry.write_text(geometry.read_text().replace("He", "Li"))
         with self.assertRaisesRegex(ValueError, "--charge"):
@@ -1200,18 +1197,13 @@ class ConditionalTests(unittest.TestCase):
         body = path.read_text().splitlines()[7:]
         self.assertEqual([len(line.split()) for line in body], [6, 1] * 12)
         np.testing.assert_array_equal(read_cube_grid_fast(path)[0], density)
-        if find_spec("ase") is not None:
-            from ase.io.cube import read_cube
-
-            with path.open() as stream:
-                np.testing.assert_array_equal(read_cube(stream)["data"], density)
 
     def test_cube_headers_load_lazily_and_unopened_inputs_are_protected(self):
         _geometry(self.root)
         _orbital_cubes(self.root, self._orbitals(1))
         unopened = _cube_path(self.root, 1, 9)
         unopened.write_text("unopened orbital cube")
-        with patch("exciview.analysis.conditional.read_cube_origin_fast", wraps=read_cube_origin_fast) as reader:
+        with patch("exciview.io.aims_cubes.read_cube_origin_fast", wraps=read_cube_origin_fast) as reader:
             store = OrbitalCubeStore(self.root)
             reader.assert_not_called()
             state = _state((1, 1, 1), np.ones((1, 1, 1)))
@@ -1275,14 +1267,17 @@ class ConditionalTests(unittest.TestCase):
         original = prepare_conditional_cube_inputs
 
         def prepare(*args, **kwargs):
-            return original(*args, **kwargs, output=self.root / "menu-cubes.in")
+            kwargs["output"] = self.root / "menu-cubes.in"
+            return original(*args, **kwargs)
 
         stdout = io.StringIO()
         with patch("builtins.input", side_effect=inputs), redirect_stdout(stdout), patch(
-            "exciview.main.conditional.prepare_conditional_cube_inputs", side_effect=prepare
+            "exciview.conditional_cli.prepare_conditional_cube_inputs", side_effect=prepare
         ):
             interactive_main([str(LIF)])
         self.assertIn("Generate Orbital Cube Inputs", stdout.getvalue())
+        self.assertIn("Running: exciview conditional prepare", stdout.getvalue())
+        self.assertIn("Running: exciview conditional run", stdout.getvalue())
         self.assertIn("Calculate Conditional Density", stdout.getvalue())
         self.assertIn(str(self.root / "menu-density.cube"), stdout.getvalue())
         for name in ("menu-cubes.in", "menu-density.json", "menu-density.npz", "menu-density.cube"):

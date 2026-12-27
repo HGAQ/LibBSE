@@ -25,6 +25,7 @@ def _full_bse_components(exciton):
         "relaxation": "unrelaxed",
         "normalization": "promotion_number",
         "promotion_number": x_norm2 + y_norm2,
+        "symplectic_norm": x_norm2 - y_norm2,
         "x_norm2": x_norm2,
         "y_norm2": y_norm2,
         "not_marginal_of_conditional_intensity": True,

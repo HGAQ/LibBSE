@@ -6,8 +6,9 @@ from unittest.mock import patch
 
 import numpy as np
 
-from abacus_fixture import CELL, Fixture, POINTS, X, structure
+from abacus_fixture import CELL, Fixture, POINTS, X, structure, write_full_bse
 from exciview._constants import BOHR_TO_ANGSTROM as BOHR
+from exciview.analysis.conditional import load_conditional_state
 from exciview.analysis.mulliken import analyze_abacus_mulliken
 from exciview.analysis.volumetric import sum_abacus_average_density
 from exciview.io.abacus import AbacusCubeProvider
@@ -81,6 +82,23 @@ class MullikenTests(Fixture):
                 self.assertAlmostEqual(doc["weights"][label+"_retained"], 1.)
                 self.assertEqual(doc["weights"][label+"_omitted"], 0.)
                 self.assertIn(f"{expected[1, 2]:.8f}", self.output.read_text())
+
+    def test_full_bse_mulliken_weights(self):
+        x, y = 1.25*self.x, .75*self.x[::-1].conj()
+        self.qp.unlink()
+        write_full_bse(self.root, x, y)
+        self.state = load_conditional_state(self.root, 0, bse_mode="full")
+        result = self.analyze()
+        doc = result["bundle"]["document"]
+        self.assertAlmostEqual(doc["symplectic_norm"], 1.)
+        self.assertAlmostEqual(doc["promotion_number"], 2.125)
+        self.assertIn("bse_approximation=full", self.output.read_text())
+        weights = (abs(x)**2 + abs(y)**2) / 2.125
+        with np.load(result["bundle"]["npz"]) as arrays:
+            for label, axis, bands in (("hole", 2, slice(2)), ("electron", 1, slice(2, 4))):
+                expected = np.sum(weights.sum(axis)*self.weights[3, :, bands])
+                self.assertAlmostEqual(arrays[label+"_atoms"][1], expected)
+                self.assertAlmostEqual(doc["population_sums"][label], 1.)
 
     def test_gamma_single_row(self):
         self.stru.write_text(self.stru.read_text().split("3 1 1\n")[0]+"1 1 1\n0 0 0\n1\n")
@@ -160,6 +178,8 @@ class AverageTests(Fixture):
             doc = json.loads((self.root/f"{kind}_state_0.json").read_text())
             self.assertEqual(doc["source_sha256"][str(amplitude.resolve())], sha256_file(amplitude))
             self.assertEqual(doc["run"]["bse_channel"], "singlet")
+            if kind == "average_density":
+                self.assertEqual(doc["density_unit"], "bohr^-3")
 
     def test_primitive_densities_and_units(self):
         for unit, scale in (("bohr^-3", 1.), ("angstrom^-3", BOHR**-3)):

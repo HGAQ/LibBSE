@@ -158,7 +158,7 @@ class RunMetadata:
             for iz in range(k_grid[2])
         )
         if allow_kpoint_reordering:
-            from .analysis.conditional import canonical_kpoints
+            from .io.libbse import canonical_kpoints
 
             canonical_kpoints(k_points, k_grid)
         elif any(

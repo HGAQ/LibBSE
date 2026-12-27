@@ -6,6 +6,7 @@ import math
 import os
 import re
 import struct
+import sys
 import tempfile
 import warnings
 import zlib
@@ -17,14 +18,14 @@ from zipfile import BadZipFile, ZipFile
 
 import numpy as np
 
-from .._constants import LIBBSE_OCCUPATION_TOLERANCE, RYDBERG_TO_EV
+from .._constants import LIBBSE_CHANNELS, LIBBSE_OCCUPATION_TOLERANCE, RYDBERG_TO_EV
 from ..data import KPoint
 from ..results import _publish_files, ensure_outputs_do_not_overlap_inputs, sha256_file
 from .aims_parser import _mulliken_kpoint, _parse_mulliken_block_lines
 
 
 ASCII_NORM_ATOL = 2e-6
-_CHANNELS = ("singlet", "triplet", "rpa", "ipa")
+_CHANNELS = LIBBSE_CHANNELS
 _AMPLITUDE_TRANSLATION = str.maketrans("(),", "   ")
 _BASIS_INTEGER = re.compile(rb"\s*([+-]?[0-9]+)")
 
@@ -128,6 +129,10 @@ class LibBSERunMetadata:
             raise ValueError(f"Requested BSE mode {bse_mode!r} is excluded by bse_tda in libbse.in.")
         if spin not in _parse_string_list(params.get("bse_spin_types", "singlet triplet")):
             raise ValueError(f"Requested spin {spin!r} is excluded by bse_spin_types in libbse.in.")
+        if bse_mode == "full" and (data_dir / "abacus_stage.json").is_file():
+            # Reciprocal reports have no orbital provider to validate the staged control.
+            from .abacus_binding import _native_control
+            _native_control(control, mode=bse_mode, spin=spin)
         if not _parse_bool("out_bse_eigenvectors", params.get("out_bse_eigenvectors", "true")):
             raise ValueError("LibBSE import requires out_bse_eigenvectors in libbse.in.")
 
@@ -372,6 +377,20 @@ def _parse_energy_qp(path, *, k_points=None, v_start=None, c_start=None, nc=None
     if len(edges) != 1:
         raise ValueError("energy_qp has no uniform occupied/virtual band edge.")
     return edges.pop()
+
+
+def _integer_triplet(values, name: str) -> np.ndarray:
+    values = np.asarray(values)
+    if values.shape != (3,) or values.dtype.kind not in "iu" or np.any(values < 1):
+        raise ValueError(f"{name} must contain three positive integers.")
+    return values.astype(int)
+
+
+def canonical_kpoints(kpoints, kmesh, *, atol: float = 1e-5) -> tuple[np.ndarray, np.ndarray]:
+    """Return exact modulo-one Γ-centered coordinates and integer FFT indices."""
+    mesh = _integer_triplet(kmesh, "kmesh")
+    indices = _regular_kpoint_indices(kpoints, mesh, atol=atol)
+    return indices / mesh, indices
 
 
 def _regular_kpoint_indices(kpoints, mesh, *, atol=1e-5):
@@ -729,6 +748,8 @@ def convert_libbse_to_npz(run_dir, output, v_start, c_start, spin="singlet",
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         staged = Path(directory) / "excitons.npz"
         np.savez(staged, **arrays)
+        if output.is_file() and not output.is_symlink():
+            print(f"Warning: overwriting existing archive {output}", file=sys.stderr)
         _publish_files([(staged, output)], force=True)
     return {
         "states": energies.size,
@@ -740,8 +761,8 @@ def convert_libbse_to_npz(run_dir, output, v_start, c_start, spin="singlet",
     }
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, *, prog="exciview-import-libbse"):
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     parser.add_argument("run_dir")
     parser.add_argument("--v-start", type=int, required=True)
     parser.add_argument("--c-start", type=int, required=True)

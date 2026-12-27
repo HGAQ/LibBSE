@@ -2,18 +2,14 @@ import os
 import tempfile
 import unittest
 from contextlib import contextmanager
-from importlib.util import find_spec
 from pathlib import Path
 
 import numpy as np
-if find_spec("ase") is not None:
-    from ase import Atoms
-    from ase.io.cube import write_cube
 
 from exciview.analysis.volumetric import generate_cube_inputs, sum_average_density
 from exciview.data import Exciton
 from exciview.io.aims_parser import parse_control_for_cubes
-from exciview.io.cube_tools import read_cube_grid
+from exciview.io.cube_tools import _write_density_cube, read_cube_grid_fast
 
 
 @contextmanager
@@ -42,10 +38,8 @@ def write_density(
     cell=(4.0, 5.0, 6.0),
     position=(0.4, 0.5, 0.6),
 ):
-    atoms = Atoms("H", positions=[position], cell=np.diag(cell), pbc=True)
-    data = np.full(shape, value, dtype=float)
-    with Path(path).open("w") as file:
-        write_cube(file, atoms, data=data, origin=origin, comment="synthetic density")
+    _write_density_cube(path, np.full(shape, value, dtype=float), np.array(origin),
+                        np.diag(np.divide(cell, shape)), [1], np.array([position]), "synthetic")
 
 
 def write_requested_cubes(directory):
@@ -58,7 +52,6 @@ def write_requested_cubes(directory):
         )
 
 
-@unittest.skipUnless(find_spec("ase"), "ASE is required for average density")
 class AverageDensityTests(unittest.TestCase):
     def test_maps_requests_conserves_weights_and_writes_expected_averages(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -84,7 +77,7 @@ class AverageDensityTests(unittest.TestCase):
                     exciton,
                     pattern,
                     snippet,
-                    bundle_prefix=directory / "density-result",
+                    bundle_prefix=directory / "scan_0.5",
                     density_unit="angstrom^-3",
                 )
 
@@ -92,15 +85,15 @@ class AverageDensityTests(unittest.TestCase):
             self.assertEqual(report["hole"]["retained_weight"], 1.0)
             self.assertEqual(report["hole"]["omitted_weight"], 0.0)
             self.assertEqual(report["electron"]["retained_weight"], 1.0)
-            hole, _, origin, spacing = read_cube_grid(directory / "avg_hole_state_4.cube")
-            electron, _, electron_origin, electron_spacing = read_cube_grid(
+            hole, header = read_cube_grid_fast(directory / "avg_hole_state_4.cube")
+            electron, other = read_cube_grid_fast(
                 directory / "avg_elec_state_4.cube"
             )
             np.testing.assert_allclose(hole, 1.5)
             np.testing.assert_allclose(electron, 3.0)
-            np.testing.assert_allclose(origin, [0.1, 0.2, 0.3], atol=1e-6)
-            np.testing.assert_allclose(electron_origin, origin)
-            np.testing.assert_allclose(electron_spacing, spacing)
+            np.testing.assert_allclose(header.origin_angstrom, [0.1, 0.2, 0.3], atol=1e-6)
+            np.testing.assert_allclose(other.origin_angstrom, header.origin_angstrom)
+            np.testing.assert_allclose(other.voxel_vectors_angstrom, header.voxel_vectors_angstrom)
             self.assertIn(
                 "retained_weight=1",
                 (directory / "avg_hole_state_4.cube").read_text().splitlines()[0],
@@ -109,9 +102,19 @@ class AverageDensityTests(unittest.TestCase):
             self.assertEqual(bundle["density_unit"], "angstrom^-3")
             self.assertAlmostEqual(bundle["integrals"]["hole"], 180.0, places=4)
             self.assertAlmostEqual(bundle["integrals"]["electron"], 360.0, places=4)
+            self.assertEqual(report["bundle"]["json"].name, "scan_0.5.json")
+            self.assertEqual(report["bundle"]["npz"].name, "scan_0.5.npz")
             with np.load(report["bundle"]["npz"]) as arrays:
                 np.testing.assert_allclose(arrays["hole_density"], 1.5)
                 np.testing.assert_allclose(arrays["electron_density"], 3.0)
+            alias = directory / "scan_0.7.npz"
+            alias.symlink_to(snippet)
+            with self.assertRaisesRegex(ValueError, "overlaps an input"):
+                sum_average_density(
+                    exciton, pattern, snippet, output_directory=directory,
+                    bundle_prefix=directory / "scan_0.7", density_unit="angstrom^-3", force=True,
+                )
+            self.assertTrue(alias.is_symlink())
             original = (directory / "avg_hole_state_4.cube").read_bytes()
             with self.assertRaisesRegex(ValueError, "output already exists"):
                 sum_average_density(
@@ -194,7 +197,7 @@ class AverageDensityTests(unittest.TestCase):
                 with self.subTest(invalid_value=invalid_value):
                     write_density(mismatched, invalid_value)
                     with working_directory(directory):
-                        with self.assertRaisesRegex(ValueError, "Invalid cube grid or data"):
+                        with self.assertRaisesRegex(ValueError, "Invalid Gaussian cube data"):
                             sum_average_density(exciton, pattern, snippet)
                     self.assertFalse((directory / "avg_hole_state_4.cube").exists())
 
