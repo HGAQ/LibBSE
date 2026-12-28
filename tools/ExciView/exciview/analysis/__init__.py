@@ -2,7 +2,7 @@
 
 from importlib import import_module
 
-__all__ = ["mulliken", "volumetric", "reciprocal", "spectrum", "conditional", "nto"]
+__all__ = ["mulliken", "volumetric", "reciprocal", "spectrum", "conditional", "nto", "dto"]
 
 
 def __getattr__(name):

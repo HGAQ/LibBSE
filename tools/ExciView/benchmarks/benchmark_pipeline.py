@@ -15,13 +15,12 @@ from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
-from ase import Atoms
-from ase.io.cube import write_cube
 
 from exciview import __version__
 from exciview.analysis.conditional import OrbitalCubeStore, compute_conditional_density, conditional_descriptors
 from exciview.analysis.volumetric import generate_cube_inputs, sum_average_density
 from exciview.data import Exciton
+from exciview.io.cube_tools import _write_density_cube
 from exciview.io.elsi import read_elsi_state, read_elsi_state_norms
 from exciview.io.libbse import _read_rank_amplitudes
 
@@ -141,7 +140,7 @@ def run_benchmark(states, nonzeros, reads, kpoints, cube_size):
         snippet = directory / "cube_snippet.in"
         with redirect_stdout(sys.stderr):
             generate_cube_inputs(exciton, retained_mass=1.0, filename=snippet)
-        atoms = Atoms("H", positions=[[0.0, 0.0, 0.0]], cell=np.eye(3) * 5, pbc=True)
+        spacing = np.eye(3) * (5.0 / cube_size)
         for kpoint in range(1, kpoints + 1):
             for sequence, band in enumerate((1, 2), start=1):
                 path = directory / (
@@ -149,8 +148,7 @@ def run_benchmark(states, nonzeros, reads, kpoints, cube_size):
                     f"spin_1_k_point_{kpoint:04d}.cube"
                 )
                 data = np.full((cube_size,) * 3, band + kpoint / 1000)
-                with path.open("w") as file:
-                    write_cube(file, atoms, data=data, comment="benchmark density")
+                _write_density_cube(path, data, np.zeros(3), spacing, [1], np.zeros((1, 3)), "benchmark density")
         pattern = str(
             directory / "cube_*_eigenstate_density_{:05d}_spin_1_k_point_{:04d}.cube"
         )
@@ -168,7 +166,6 @@ def run_benchmark(states, nonzeros, reads, kpoints, cube_size):
                 "platform": platform.platform(),
                 "numpy_version": np.__version__,
                 "scipy_version": version("scipy"),
-                "ase_version": version("ase"),
             },
             "parameters": {
                 "states": states,

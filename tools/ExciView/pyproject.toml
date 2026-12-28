@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "exciview"
-version = "0.5.0"
+version = "0.6.1"
 description = "Exciton and natural transition orbital analysis for FHI-aims, LibBSE, and ABACUS BSE/LR-TDDFT workflows"
 readme = "README.md"
 license = "BSD-3-Clause"
@@ -27,21 +27,22 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-ase = ["ase"]
 scipy = ["scipy"]
-full = ["scipy", "ase"]
+full = ["scipy"]
 
 [project.urls]
-Homepage = "https://github.com/ruiyiQM/ExciView#readme"
+Homepage = "https://ruiyiqm.github.io/ExciView/"
 Repository = "https://github.com/ruiyiQM/ExciView"
-Documentation = "https://github.com/ruiyiQM/ExciView/tree/main/docs"
+Documentation = "https://github.com/ruiyiQM/ExciView/blob/main/docs/README.md"
 Changelog = "https://github.com/ruiyiQM/ExciView/blob/main/CHANGELOG.md"
+Issues = "https://github.com/ruiyiQM/ExciView/issues"
 
 [project.scripts]
 exciview = "exciview.main:main"
 exciview-import-libbse = "exciview.io.libbse:main"
 exciview-conditional = "exciview.conditional_cli:main"
 exciview-nto = "exciview.nto_cli:main"
+exciview-dto = "exciview.dto_cli:main"
 exciview-spectrum = "exciview.spectrum_cli:main"
 exciview-report = "exciview.report_cli:main"
 exciview-validate = "exciview.validate:main"

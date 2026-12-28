@@ -11,7 +11,7 @@
       "positions_angstrom",
       "spacing_angstrom"
     ],
-    "sha256": "ca3c4d665bb21a99a65ca37bad9beeacd4c0ae9b2ae5a4c1b9791b8a50eebd0b"
+    "sha256": "b913076cf45dbbd3f07e9a6d30e847703ebb9c3da136dcc0b806d7b702ccf9c2"
   },
   "cube_files": [
     {
@@ -53,22 +53,22 @@
     ],
     "spacing_angstrom": [
       [
-        0.17541642435259713,
+        0.17541642446502453,
         0.0,
         0.0
       ],
       [
         0.0,
-        0.17541642435259713,
+        0.17541642446502453,
         0.0
       ],
       [
         0.0,
         0.0,
-        0.17541642435259713
+        0.17541642446502453
       ]
     ],
-    "voxel_volume_angstrom3": 0.005397725099458447
+    "voxel_volume_angstrom3": 0.005397725109836932
   },
   "incoherent_marginal": true,
   "integrals": {

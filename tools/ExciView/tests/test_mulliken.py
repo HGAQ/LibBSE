@@ -89,7 +89,7 @@ class MullikenTests(unittest.TestCase):
                 1001,
                 snippet,
                 output_file=output,
-                bundle_prefix=directory / "mulliken-result",
+                bundle_prefix=directory / "scan_0.5",
             )
             np.testing.assert_allclose(report["hole_atoms"], [0.7, 0.3])
             np.testing.assert_allclose(report["electron_atoms"], [0.45, 0.55])
@@ -97,6 +97,8 @@ class MullikenTests(unittest.TestCase):
             self.assertAlmostEqual(report["electron_population_sum"], 1.0)
             self.assertTrue(output.is_file())
             self.assertEqual(report["bundle"]["document"]["kind"], "periodic_bse_mulliken")
+            self.assertEqual(report["bundle"]["json"].name, "scan_0.5.json")
+            self.assertEqual(report["bundle"]["npz"].name, "scan_0.5.npz")
             with np.load(report["bundle"]["npz"]) as arrays:
                 np.testing.assert_allclose(arrays["hole_atoms"], [0.7, 0.3])
             original = output.read_bytes()
@@ -110,6 +112,14 @@ class MullikenTests(unittest.TestCase):
                 )
             self.assertEqual(output.read_bytes(), original)
             input_file = directory / "bandmlk1001.out"
+            alias = directory / "scan_0.7.json"
+            alias.symlink_to(input_file)
+            with self.assertRaisesRegex(ValueError, "overlaps an input"):
+                analyze_mulliken_output(
+                    state, str(directory / "bandmlk{:04d}.out"), 1001, snippet,
+                    output_file=output, bundle_prefix=directory / "scan_0.7", force=True,
+                )
+            self.assertTrue(alias.is_symlink())
             before = input_file.read_bytes()
             with self.assertRaisesRegex(ValueError, "overlaps an input"):
                 analyze_mulliken_output(

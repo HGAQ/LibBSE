@@ -6,13 +6,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from importlib.util import find_spec
 from pathlib import Path
 
 import numpy as np
 
 from exciview.analysis.conditional import compute_conditional_density, load_conditional_state
-from exciview.io.cube_tools import read_cube_grid, read_cube_grid_fast
+from exciview.io.cube_tools import read_cube_grid_fast
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,8 +50,6 @@ class ExampleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             for example, filename in (("mulliken", "mulliken"), ("average_density", "average-density")):
                 with self.subTest(example=example):
-                    if example == "average_density" and find_spec("ase") is None:
-                        self.skipTest("ASE is required for average density")
                     source = ROOT / "examples" / example
                     run = Path(temporary) / example
                     result = subprocess.run([sys.executable, str(source / "run.py"), str(run)],
@@ -81,30 +78,30 @@ class ExampleTests(unittest.TestCase):
                         for key in reference.files:
                             np.testing.assert_allclose(current[key], reference[key], rtol=1e-12, atol=1e-12)
 
-    @unittest.skipUnless(find_spec("ase"), "ASE is required for average density")
     def test_average_density_example_has_visible_normalized_fields(self):
-        from ase.units import Bohr
+        from exciview._constants import BOHR_TO_ANGSTROM
 
         expected = ROOT / "examples" / "average_density" / "expected"
         fields = []
         for name in ("avg_hole_state_0.cube", "avg_elec_state_0.cube"):
             path = expected / name
             self.assertTrue(path.is_file(), f"Missing example output: {path}")
-            data, atoms, origin, spacing = read_cube_grid(path)
+            data, header = read_cube_grid_fast(path)
+            origin, spacing = header.origin_angstrom, header.voxel_vectors_angstrom
             self.assertGreaterEqual(min(data.shape), 24)
             self.assertGreater(float(data.max()), 0.0)
             self.assertGreater(float(np.ptp(data)), 0.5 * float(data.max()))
             visible = data > 0.2 * data.max()
             self.assertGreater(int(visible.sum()), 8)
             self.assertLess(int(visible.sum()), data.size // 2)
-            integral = float(data.sum() * abs(np.linalg.det(spacing)) / Bohr**3)
+            integral = float(data.sum() * abs(np.linalg.det(spacing)) / BOHR_TO_ANGSTROM**3)
             self.assertAlmostEqual(integral, 1.0, places=4)
             atom_grid = np.rint(
-                np.linalg.solve(spacing.T, (atoms.positions - origin).T).T
+                np.linalg.solve(spacing.T, (header.atom_positions_angstrom - origin).T).T
             ).astype(int) % np.array(data.shape)
             atom_values = np.array([data[tuple(index)] for index in atom_grid])
-            mg = atom_values[atoms.numbers == 12].mean()
-            oxygen = atom_values[atoms.numbers == 8].mean()
+            mg = atom_values[header.atom_numbers == 12].mean()
+            oxygen = atom_values[header.atom_numbers == 8].mean()
             if "hole" in name:
                 self.assertGreater(oxygen, 100 * mg)
             else:

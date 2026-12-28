@@ -1,98 +1,98 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 314" width="960" height="314" fill="none" role="img" aria-label="ExciView analysis data flow from FHI-aims, HGAQ/LibBSE, and ABACUS to conditional density, NTOs, weights, spectra, and average densities">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 314" width="960" height="314" fill="none" role="img" aria-label="Scalable ExciView architecture connecting frequency-domain BSE/LR-TDDFT and real-time TDDFT codes through the NumPy core to conditional densities and transition orbitals, average densities and Mulliken analysis, and optical spectra and reciprocal weights">
   <defs>
-    <marker id="arr-dark" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
-      <path d="M1.2 1.4 L6.8 4 L1.2 6.6" fill="none" stroke="#475569" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-    </marker>
-    <marker id="arr-hi-dark" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
+    <marker id="arr-pri-dark" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
       <path d="M1.2 1.4 L6.8 4 L1.2 6.6" fill="none" stroke="#60a5fa" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
-    <marker id="arr-exp-dark" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
-      <path d="M1.2 1.4 L6.8 4 L1.2 6.6" fill="none" stroke="#fb923c" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <marker id="arr-amb-dark" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M1.2 1.4 L6.8 4 L1.2 6.6" fill="none" stroke="#fb923c" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arr-mut-dark" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M1.2 1.4 L6.8 4 L1.2 6.6" fill="none" stroke="#475569" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
     <linearGradient id="hub-glow-dark" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.14"/>
+      <stop offset="0%" stop-color="#93c5fd" stop-opacity="0.14"/>
       <stop offset="100%" stop-color="#fb923c" stop-opacity="0.06"/>
     </linearGradient>
     <style>
       .sans { font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
       .mono { font-family: "IBM Plex Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
-      .eyebrow { font-size: 9.5px; font-weight: 600; letter-spacing: 1.1px; fill: #94a3b8; }
+      .eyebrow { font-size: 9.5px; font-weight: 600; letter-spacing: 1.1px; }
       .title { font-size: 13px; font-weight: 600; fill: #f4f4f5; }
       .sub { font-size: 10.5px; fill: #a1a1aa; }
-      .sub2 { font-size: 9.8px; fill: #94a3b8; }
-      .pill { font-size: 8.8px; font-weight: 600; letter-spacing: 0.4px; }
-      .cmd { font-size: 9.2px; font-weight: 500; fill: #93c5fd; }
+      .chip { font-size: 9.3px; font-weight: 600; }
+      .cmd { font-size: 9.2px; font-weight: 500; }
     </style>
   </defs>
 
   <!-- Column Eyebrows -->
-  <text x="16" y="20" class="mono eyebrow">01 / ELECTRONIC-STRUCTURE INPUTS</text>
-  <text x="342" y="20" class="mono eyebrow">02 / EXCIVIEW CORE</text>
-  <text x="616" y="20" class="mono eyebrow">03 / EXCITON OBSERVABLES &amp; FIELDS</text>
+  <text x="16" y="20" class="mono eyebrow" fill="#94a3b8">01 / INPUT DOMAINS (EXTENSIBLE)</text>
+  <text x="344" y="20" class="mono eyebrow" fill="#94a3b8">02 / EXCIVIEW CORE</text>
+  <text x="606" y="20" class="mono eyebrow" fill="#94a3b8">03 / ANALYSIS OUTPUTS</text>
 
-  <!-- Connecting Bezier Curves: Inputs -> Core -->
+  <!-- Connecting Bezier Wires (2 in + 3 out) -->
   <g fill="none">
-    <path d="M248 74 C296 74, 294 132, 338 132" stroke="#60a5fa" stroke-width="1.45" marker-end="url(#arr-hi-dark)"/>
-    <path d="M248 162 C292 162, 296 162, 338 162" stroke="#60a5fa" stroke-width="1.6" marker-end="url(#arr-hi-dark)"/>
-    <path d="M248 250 C296 250, 294 192, 338 192" stroke="#fb923c" stroke-width="1.35" stroke-dasharray="4.5 3.5" marker-end="url(#arr-exp-dark)"/>
+    <path d="M276 102 C310 102, 306 142, 340 142" stroke="#60a5fa" stroke-width="1.6" marker-end="url(#arr-pri-dark)"/>
+    <path d="M276 232 C310 232, 306 192, 340 192" stroke="#fb923c" stroke-width="1.6" marker-end="url(#arr-amb-dark)"/>
 
-    <!-- Core -> Outputs -->
-    <path d="M526 114 C572 114, 570 60, 612 60" stroke="#60a5fa" stroke-width="1.65" marker-end="url(#arr-hi-dark)"/>
-    <path d="M526 138 C572 138, 570 112, 612 112" stroke="#60a5fa" stroke-width="1.45" marker-end="url(#arr-hi-dark)"/>
-    <path d="M526 162 C572 162, 570 164, 612 164" stroke="#475569" stroke-width="1.35" marker-end="url(#arr-dark)"/>
-    <path d="M526 186 C572 186, 570 216, 612 216" stroke="#475569" stroke-width="1.35" marker-end="url(#arr-dark)"/>
-    <path d="M526 210 C572 210, 570 268, 612 268" stroke="#475569" stroke-width="1.35" marker-end="url(#arr-dark)"/>
+    <path d="M532 134 C568 134, 566 80, 602 80" stroke="#60a5fa" stroke-width="1.65" marker-end="url(#arr-pri-dark)"/>
+    <path d="M532 167 C568 167, 566 167, 602 167" stroke="#fb923c" stroke-width="1.5" marker-end="url(#arr-amb-dark)"/>
+    <path d="M532 200 C568 200, 566 254, 602 254" stroke="#475569" stroke-width="1.4" marker-end="url(#arr-mut-dark)"/>
   </g>
 
-  <!-- LEFT COLUMN: 3 INPUT BACKENDS -->
-  <!-- FHI-aims -->
+  <!-- LEFT COLUMN: 2 EXTENSIBLE DOMAIN CARDS -->
+  <!-- Domain 1: Frequency-Domain BSE / LR-TDDFT -->
   <g>
-    <rect x="16" y="38" width="232" height="72" rx="10" fill="#111827" stroke="#283548" stroke-width="1.15"/>
-    <rect x="190" y="51" width="44" height="17" rx="8.5" fill="#60a5fa" fill-opacity="0.16"/>
-    <text x="212" y="62.5" text-anchor="middle" class="mono pill" fill="#93c5fd">ELSI</text>
-    <text x="32" y="64" class="sans title">FHI-aims</text>
-    <text x="32" y="82" class="sans sub">Native BSE · Dipoles · Cubes</text>
-    <text x="32" y="97" class="mono sub2">All-electron NAOs</text>
-    <circle cx="248" cy="74" r="3.2" fill="#0b0f17" stroke="#60a5fa" stroke-width="1.4"/>
+    <rect x="16" y="42" width="260" height="118" rx="11" fill="#111827" stroke="#60a5fa" stroke-width="1.25"/>
+    <text x="32" y="65" class="mono eyebrow" fill="#60a5fa">FREQUENCY DOMAIN</text>
+    <text x="32" y="84" class="sans title">Periodic BSE &amp; LR-TDDFT</text>
+    <text x="32" y="101" class="sans sub">TDA / Full-BSE (X, Y) · Bloch orbitals</text>
+
+    <rect x="32" y="114" width="66" height="19" rx="5" fill="#1e293b"/>
+    <text x="65" y="127" text-anchor="middle" class="mono chip" fill="#93c5fd">FHI-aims</text>
+
+    <rect x="104" y="114" width="60" height="19" rx="5" fill="#1e293b"/>
+    <text x="134" y="127" text-anchor="middle" class="mono chip" fill="#93c5fd">LibBSE</text>
+
+    <rect x="170" y="114" width="92" height="19" rx="5" fill="#2b1d14"/>
+    <text x="216" y="127" text-anchor="middle" class="mono chip" fill="#fdba74">ABACUS (exp.)</text>
+
+    <text x="32" y="149" class="mono" font-size="8.8" fill="#94a3b8">+ any backend via open JSON/NPZ schema</text>
+    <circle cx="276" cy="102" r="3.2" fill="#0b0f17" stroke="#60a5fa" stroke-width="1.5"/>
   </g>
 
-  <!-- HGAQ / LibBSE -->
+  <!-- Domain 2: Real-Time TDDFT -->
   <g>
-    <rect x="16" y="126" width="232" height="72" rx="10" fill="#111827" stroke="#60a5fa" stroke-width="1.25"/>
-    <rect x="164" y="139" width="70" height="17" rx="8.5" fill="#60a5fa" fill-opacity="0.16"/>
-    <text x="199" y="150.5" text-anchor="middle" class="mono pill" fill="#93c5fd">INTEGRATED</text>
-    <text x="32" y="152" class="sans title">HGAQ / LibBSE</text>
-    <text x="32" y="170" class="sans sub">MPI Shards · TDA &amp; Full-BSE</text>
-    <text x="32" y="185" class="mono sub2">tools/ExciView/ subtree</text>
-    <circle cx="248" cy="162" r="3.2" fill="#0b0f17" stroke="#60a5fa" stroke-width="1.4"/>
-  </g>
+    <rect x="16" y="176" width="260" height="118" rx="11" fill="#111827" stroke="#fb923c" stroke-width="1.25"/>
+    <text x="32" y="199" class="mono eyebrow" fill="#fb923c">TIME DOMAIN</text>
+    <text x="32" y="218" class="sans title">Real-Time TDDFT Dynamics</text>
+    <text x="32" y="235" class="sans sub">Occupied-orbital trajectories &amp; DTO logs</text>
 
-  <!-- ABACUS (Experimental) -->
-  <g>
-    <rect x="16" y="214" width="232" height="72" rx="10" fill="#0f172a" stroke="#fb923c" stroke-width="1.15" stroke-dasharray="4 3"/>
-    <rect x="196" y="227" width="38" height="17" rx="8.5" fill="#fb923c" fill-opacity="0.18"/>
-    <text x="215" y="238.5" text-anchor="middle" class="mono pill" fill="#fdba74">EXP.</text>
-    <text x="32" y="240" class="sans title">ABACUS</text>
-    <text x="32" y="258" class="sans sub">LR-TDDFT / Internal BSE</text>
-    <text x="32" y="273" class="mono sub2">Bloch cubes or direct NAOs</text>
-    <circle cx="248" cy="250" r="3.2" fill="#0b0f17" stroke="#fb923c" stroke-width="1.4"/>
+    <rect x="32" y="248" width="52" height="19" rx="5" fill="#2b1d14"/>
+    <text x="58" y="261" text-anchor="middle" class="mono chip" fill="#fdba74">PySCF</text>
+
+    <rect x="90" y="248" width="54" height="19" rx="5" fill="#2b1d14"/>
+    <text x="117" y="261" text-anchor="middle" class="mono chip" fill="#fdba74">QBACH</text>
+
+    <rect x="150" y="248" width="114" height="19" rx="5" fill="#1e293b"/>
+    <text x="207" y="261" text-anchor="middle" class="mono chip" fill="#a1a1aa">NPZ v1 (any code)</text>
+
+    <text x="32" y="283" class="mono" font-size="8.8" fill="#94a3b8">Ref. C_ref + C_t(t) + metric S</text>
+    <circle cx="276" cy="232" r="3.2" fill="#0b0f17" stroke="#fb923c" stroke-width="1.5"/>
   </g>
 
   <!-- CENTER COLUMN: EXCIVIEW CORE HUB -->
   <g>
-    <rect x="342" y="84" width="184" height="156" rx="14" fill="#101e33" stroke="#60a5fa" stroke-width="1.5"/>
-    <rect x="342" y="84" width="184" height="156" rx="14" fill="url(#hub-glow-dark)"/>
+    <rect x="344" y="78" width="188" height="178" rx="14" fill="#131c2e" stroke="#60a5fa" stroke-width="1.5"/>
+    <rect x="344" y="78" width="188" height="178" rx="14" fill="url(#hub-glow-dark)"/>
 
-    <!-- Minimalist exciton orbit mark -->
-    <g transform="translate(434, 118)">
-      <circle cx="0" cy="0" r="16" stroke="#60a5fa" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="2.5 2.5"/>
-      <ellipse cx="0" cy="0" rx="15" ry="7" transform="rotate(-40)" stroke="#60a5fa" stroke-width="1.3"/>
-      <ellipse cx="0" cy="0" rx="15" ry="7" transform="rotate(40)" stroke="#60a5fa" stroke-width="1.25"/>
-      <circle cx="0" cy="0" r="3.4" fill="#fb923c"/>
+    <g transform="translate(438, 112)">
+      <circle cx="0" cy="0" r="15" stroke="#93c5fd" stroke-opacity="0.35" stroke-width="1" stroke-dasharray="2.5 2.5"/>
+      <ellipse cx="0" cy="0" rx="14" ry="6.5" transform="rotate(-40)" stroke="#60a5fa" stroke-width="1.3"/>
+      <ellipse cx="0" cy="0" rx="14" ry="6.5" transform="rotate(40)" stroke="#93c5fd" stroke-width="1.25"/>
+      <circle cx="0" cy="0" r="3.2" fill="#fb923c"/>
     </g>
 
-    <!-- Embedded F4 Custom Vector Wordmark (scaled to 132px wide) -->
-    <g transform="translate(368, 149) scale(0.515)">
+    <g transform="translate(372, 141) scale(0.515)">
       <g fill="none" stroke="#f4f4f5" stroke-width="4.6" stroke-linecap="square" stroke-linejoin="bevel">
         <path d="M5 12 H29"/>
         <path d="M5 28 H23" stroke="#60a5fa"/>
@@ -111,63 +111,53 @@
       <circle cx="160" cy="12" r="3.0" fill="#60a5fa"/>
     </g>
 
-    <line x1="364" y1="192" x2="504" y2="192" stroke="#263850" stroke-width="1"/>
-    <text x="434" y="210" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#60a5fa">NumPy Core</text>
-    <text x="434" y="226" text-anchor="middle" class="mono" font-size="9" fill="#94a3b8">TDA · Full-BSE (X, Y) · 3D FFT</text>
+    <line x1="366" y1="184" x2="510" y2="184" stroke="#334155" stroke-width="1"/>
+    <text x="438" y="203" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#60a5fa">NumPy Core · 3D FFT · SVD</text>
+    <text x="438" y="220" text-anchor="middle" class="mono" font-size="9" fill="#a1a1aa">Fail-closed validation</text>
+    <text x="438" y="236" text-anchor="middle" class="mono" font-size="9" fill="#94a3b8">Hash-linked JSON / NPZ</text>
 
-    <!-- Hub Right Ports -->
-    <circle cx="526" cy="114" r="3" fill="#0b0f17" stroke="#60a5fa" stroke-width="1.35"/>
-    <circle cx="526" cy="138" r="3" fill="#0b0f17" stroke="#60a5fa" stroke-width="1.35"/>
-    <circle cx="526" cy="162" r="3" fill="#0b0f17" stroke="#475569" stroke-width="1.3"/>
-    <circle cx="526" cy="186" r="3" fill="#0b0f17" stroke="#475569" stroke-width="1.3"/>
-    <circle cx="526" cy="210" r="3" fill="#0b0f17" stroke="#475569" stroke-width="1.3"/>
+    <circle cx="532" cy="134" r="3.1" fill="#0b0f17" stroke="#60a5fa" stroke-width="1.4"/>
+    <circle cx="532" cy="167" r="3.1" fill="#0b0f17" stroke="#fb923c" stroke-width="1.4"/>
+    <circle cx="532" cy="200" r="3.1" fill="#0b0f17" stroke="#475569" stroke-width="1.4"/>
   </g>
 
-  <!-- RIGHT COLUMN: 5 OUTPUT MODULES -->
-  <!-- 1. Conditional Density -->
+  <!-- RIGHT COLUMN: 3 STABLE ANALYSIS OUTPUT GROUPS -->
   <g>
-    <rect x="616" y="38" width="328" height="44" rx="8" fill="#111827" stroke="#60a5fa" stroke-width="1.25"/>
-    <rect x="616" y="45" width="3.2" height="30" rx="1.6" fill="#fb923c"/>
-    <text x="632" y="56.5" class="sans title" font-size="12.2">Conditional Exciton Density</text>
-    <rect x="810" y="45" width="124" height="16" rx="4" fill="#1e293b"/>
-    <text x="872" y="56" text-anchor="middle" class="mono cmd">exciview-conditional</text>
-    <text x="632" y="72.5" class="sans sub" font-size="9.8">Coherent 3D FFT ρₑ(rₑ | rₕ) · TDA &amp; Full-BSE (.cube/.npz)</text>
+    <rect x="606" y="42" width="338" height="76" rx="10" fill="#111827" stroke="#60a5fa" stroke-width="1.25"/>
+    <rect x="606" y="51" width="3.5" height="58" rx="1.75" fill="#60a5fa"/>
+    <text x="622" y="64" class="sans title">Conditional Density &amp; Transition Orbitals</text>
+    <text x="622" y="82" class="sans sub">Fixed-hole ρₑ(rₑ | rₕ) · Per-k NTOs · Real-time DTOs</text>
+    <rect x="622" y="92" width="126" height="17" rx="4" fill="#1e293b"/>
+    <text x="685" y="103.5" text-anchor="middle" class="mono cmd" fill="#93c5fd">exciview conditional</text>
+    <rect x="754" y="92" width="84" height="17" rx="4" fill="#1e293b"/>
+    <text x="796" y="103.5" text-anchor="middle" class="mono cmd" fill="#93c5fd">exciview nto</text>
+    <rect x="844" y="92" width="84" height="17" rx="4" fill="#2b1d14"/>
+    <text x="886" y="103.5" text-anchor="middle" class="mono cmd" fill="#fdba74">exciview dto</text>
   </g>
 
-  <!-- 2. NTOs -->
   <g>
-    <rect x="616" y="90" width="328" height="44" rx="8" fill="#111827" stroke="#60a5fa" stroke-width="1.15"/>
-    <rect x="616" y="97" width="3.2" height="30" rx="1.6" fill="#60a5fa"/>
-    <text x="632" y="108.5" class="sans title" font-size="12.2">Natural Transition Orbitals</text>
-    <rect x="850" y="97" width="84" height="16" rx="4" fill="#1e293b"/>
-    <text x="892" y="108" text-anchor="middle" class="mono cmd">exciview-nto</text>
-    <text x="632" y="124.5" class="sans sub" font-size="10">Per-k SVD (λ = σ²) · Participation &amp; Pair Fields</text>
+    <rect x="606" y="129" width="338" height="76" rx="10" fill="#111827" stroke="#fb923c" stroke-width="1.2"/>
+    <rect x="606" y="138" width="3.5" height="58" rx="1.75" fill="#fb923c"/>
+    <text x="622" y="151" class="sans title">Average Densities &amp; Mulliken Analysis</text>
+    <text x="622" y="169" class="sans sub">Hole &amp; electron .cube (TDA / Full-BSE) · Populations</text>
+    <rect x="622" y="179" width="102" height="17" rx="4" fill="#1e293b"/>
+    <text x="673" y="190.5" text-anchor="middle" class="mono cmd" fill="#93c5fd">exciview average</text>
+    <rect x="730" y="179" width="108" height="17" rx="4" fill="#1e293b"/>
+    <text x="784" y="190.5" text-anchor="middle" class="mono cmd" fill="#93c5fd">exciview mulliken</text>
+    <rect x="844" y="179" width="84" height="17" rx="4" fill="#1e293b"/>
+    <text x="886" y="190.5" text-anchor="middle" class="mono cmd" fill="#93c5fd">.cube → VESTA</text>
   </g>
 
-  <!-- 3. Weights & Reports -->
   <g>
-    <rect x="616" y="142" width="328" height="44" rx="8" fill="#111827" stroke="#283548" stroke-width="1.1"/>
-    <text x="632" y="160.5" class="sans title" font-size="12.2">Reciprocal Weights &amp; Reports</text>
-    <rect x="836" y="149" width="98" height="16" rx="4" fill="#1e293b"/>
-    <text x="885" y="160" text-anchor="middle" class="mono cmd">exciview-report</text>
-    <text x="632" y="176.5" class="sans sub" font-size="9.8">k-point &amp; Band Marginals · State Bundles (JSON / NPZ)</text>
-  </g>
-
-  <!-- 4. Absorption Spectra -->
-  <g>
-    <rect x="616" y="194" width="328" height="44" rx="8" fill="#111827" stroke="#283548" stroke-width="1.1"/>
-    <text x="632" y="212.5" class="sans title" font-size="12.2">Optical Absorption Spectra</text>
-    <rect x="826" y="201" width="108" height="16" rx="4" fill="#1e293b"/>
-    <text x="880" y="212" text-anchor="middle" class="mono cmd">exciview-spectrum</text>
-    <text x="632" y="228.5" class="sans sub" font-size="10">Lorentzian / Gaussian Broadened ε₂(ω) (CSV)</text>
-  </g>
-
-  <!-- 5. Mulliken & Average Densities -->
-  <g>
-    <rect x="616" y="246" width="328" height="44" rx="8" fill="#111827" stroke="#283548" stroke-width="1.1"/>
-    <text x="632" y="264.5" class="sans title" font-size="12.2">Mulliken &amp; Average Densities</text>
-    <rect x="866" y="253" width="68" height="16" rx="4" fill="#1e293b"/>
-    <text x="900" y="264" text-anchor="middle" class="mono cmd">exciview</text>
-    <text x="632" y="280.5" class="sans sub" font-size="9.8">Atomic Projections · Incoherent Hole &amp; Electron (.cube)</text>
+    <rect x="606" y="216" width="338" height="76" rx="10" fill="#111827" stroke="#283548" stroke-width="1.15"/>
+    <rect x="606" y="225" width="3.5" height="58" rx="1.75" fill="#475569"/>
+    <text x="622" y="238" class="sans title">Optical Spectra &amp; Reciprocal Weights</text>
+    <text x="622" y="256" class="sans sub">Broadened ε₂(ω) · k-point &amp; band weights · JSON/NPZ</text>
+    <rect x="622" y="266" width="108" height="17" rx="4" fill="#1e293b"/>
+    <text x="676" y="277.5" text-anchor="middle" class="mono cmd" fill="#93c5fd">exciview spectrum</text>
+    <rect x="736" y="266" width="102" height="17" rx="4" fill="#1e293b"/>
+    <text x="787" y="277.5" text-anchor="middle" class="mono cmd" fill="#93c5fd">exciview report</text>
+    <rect x="844" y="266" width="84" height="17" rx="4" fill="#1e293b"/>
+    <text x="886" y="277.5" text-anchor="middle" class="mono cmd" fill="#93c5fd">CSV / JSON</text>
   </g>
 </svg>

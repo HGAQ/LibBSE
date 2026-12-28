@@ -8,15 +8,14 @@ from pathlib import Path
 import numpy as np
 
 from . import __version__
-from ._constants import RYDBERG_TO_EV
-from .analysis.conditional import (
-    is_abacus_lr_source, load_conditional_state, resolve_degenerate_states,
-)
+from ._constants import LIBBSE_CHANNELS, RYDBERG_TO_EV
+from .analysis.conditional import resolve_degenerate_states
+from ._load import detect_source, load_conditional_state
 from .analysis.reciprocal import exciton_statistics
-from .data import ExcitonState
 from .io import parse_bse_transition_dipoles
 from .results import (
-    ensure_outputs_do_not_overlap_inputs, optional_package_version, sha256_file, write_result_bundle,
+    ensure_outputs_do_not_overlap_inputs, optional_package_version, output_path,
+    sha256_file, write_result_bundle,
 )
 from .run import RunMetadata
 
@@ -25,23 +24,19 @@ def write_exciton_report(run_directory, state_index, output_prefix, retained_mas
                          *, spin=None, bse_mode=None, v_start=None, c_start=None):
     """Write a single-state reciprocal-space bundle from native TDA or LibBSE data."""
     source = Path(run_directory).expanduser()
-    if is_abacus_lr_source(source):
+    kind = detect_source(source)
+    if kind == "abacus-lr":
         raise ValueError("ABACUS LR/BSE reports are unsupported. Use native TDA or LibBSE.")
-    if source.is_file() or (source / "libbse.in").is_file():
-        state = load_conditional_state(
-            source, state_index, producer="libbse", spin=spin, bse_mode=bse_mode,
-            v_start=v_start, c_start=c_start,
-        )
-    else:
+    if kind == "fhiaims":
         if bse_mode not in (None, "tda"):
             raise ValueError("Native FHI-aims ELSI requires TDA. Full-BSE reports require LibBSE.")
-        run = RunMetadata.from_directory(source, allow_kpoint_reordering=True)
         if any(value is not None for value in (spin, v_start, c_start)):
             raise ValueError("--spin, --v-start and --c-start apply to LibBSE inputs.")
-        state = ExcitonState.from_run(run, state_index)
+    state = load_conditional_state(source, state_index, spin=spin, bse_mode=bse_mode,
+                                   v_start=v_start, c_start=c_start)
     prefix = Path(output_prefix).expanduser()
     ensure_outputs_do_not_overlap_inputs(
-        [prefix.with_suffix(".json"), prefix.with_suffix(".npz")], state.input_paths,
+        [output_path(prefix, ".json"), output_path(prefix, ".npz")], state.input_paths,
     )
     run = state.run_metadata
     native = isinstance(run, RunMetadata)
@@ -150,19 +145,19 @@ def write_exciton_report(run_directory, state_index, output_prefix, retained_mas
     return write_result_bundle(prefix, document, arrays, force=force)
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, *, prog="exciview-report"):
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     parser.add_argument("run_directory", help="Native FHI-aims directory, LibBSE directory or NPZ")
     parser.add_argument("state_index", type=int)
     parser.add_argument("output_prefix")
-    parser.add_argument("--spin", choices=("singlet", "triplet"))
+    parser.add_argument("--spin", choices=LIBBSE_CHANNELS)
     parser.add_argument("--bse-mode", choices=("tda", "full"),
                         help="Defaults to TDA for directories and the stored mode for NPZ")
     parser.add_argument("--v-start", type=int)
     parser.add_argument("--c-start", type=int)
     parser.add_argument(
-        "--retained-mass", type=float, required=True,
-        help="Minimum coefficient probability mass to retain (0 < value <= 1)",
+        "--retained-mass", type=float, default=0.99,
+        help="Minimum coefficient probability mass to retain (0 < value <= 1, default: %(default)s)",
     )
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args(argv)

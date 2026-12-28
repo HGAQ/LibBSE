@@ -1,193 +1,138 @@
-# Analyze LibBSE excitons with ExciView
+# Analyze LibBSE Excitons with ExciView
 
-The runnable examples ship with ExciView:
+ExciView analyzes LibBSE eigenstates in reciprocal space, by atomic orbital (Mulliken projections), and in real space (average hole/electron densities and coherent conditional densities). All core analyses run on **Python ≥ 3.9 and NumPy only** (no ASE or SciPy required).
 
-- [Mulliken populations in synthetic MgO](../../tools/ExciView/examples/mulliken/README.md)
-- [Average hole and electron densities in synthetic MgO](../../tools/ExciView/examples/average_density/README.md)
-- [Conditional electron density in rock-salt LiF on a 2×2×2 mesh, computed on ETH Euler](../../tools/ExciView/examples/conditional_density/README.md)
+## Bundled offline examples
 
-Run from the LibBSE root with NumPy, SciPy, and ASE available to Python:
+Runnable examples ship in `tools/ExciView/examples/`:
+- [Synthetic MgO Mulliken populations](../../tools/ExciView/examples/mulliken/README.md)
+- [Synthetic MgO average hole and electron densities](../../tools/ExciView/examples/average_density/README.md)
+- [Rock-salt LiF conditional electron density (2×2×2 mesh, ETH Euler)](../../tools/ExciView/examples/conditional_density/README.md)
+
+Run from the LibBSE root with Python and NumPy:
 
 ```sh
 bash examples/09_libbse_exciview_analysis/run_examples.sh /tmp/libbse-exciview-full
 ```
 
-Use `--numpy-only` to run the LiF example with just NumPy. It averages the
-lowest three degenerate excitons (states 0, 1, and 2) and gives an RMS
-electron–hole distance of about 2.018 Å for the chosen hole position. The
-runner loads ExciView from the checkout and compares each output with its
-reference. Both modes also compute TDA NTO weights and check a full-BSE
-report for LiF state 0.
-Omit the output directory to keep the results in a new temporary
-directory.
+Pass `--numpy-only` to run only the LiF conditional-density check (averaging the threefold $T_{1u}$ degenerate manifold, states `0 1 2`, RMS electron–hole distance `2.018 Å`) and skip the synthetic MgO examples. Both modes verify reference outputs, compute TDA NTO weights, and check a full-BSE report for LiF state `0`. Omit the output path to use a temporary directory.
+
+Install the bundled package:
+
+```sh
+python3 -m pip install "$LIBBSE_ROOT/tools/ExciView"
+```
+
+For a standalone installation from PyPI, run `pip install exciview` or pin this release with `pip install exciview==0.6.1`.
+
+Commands below use unified `exciview <subcommand>` (`python3 -m exciview <subcommand>`). Standalone `exciview-*` scripts, `tools/stage_abacus_librpa.py`, and the `exciview run` interactive menu remain permanently backward-compatible. States, k-points, and NTO pairs are **0-based**; bands and atoms are **1-based**.
+
+---
 
 ## ABACUS → LibRPA → LibBSE → ExciView
 
-Start in a fresh copy of [example 01](../01_abacus_librpa_libbse/README.md).
-Set `LIBBSE_ROOT` to this checkout and install with
-`python3 -m pip install "$LIBBSE_ROOT/tools/ExciView"`. Apply the SCF lines
-from [the ABACUS snippet](abacus_input_snippet.in) before running ABACUS.
-For Si, keep bands 1–4 occupied and 5–8 empty in the BSE window.
+Periodic LibBSE analyses on ABACUS support **both TDA and full-BSE** across reciprocal reports, Mulliken (`pbands1.xml`), average hole/electron densities, and coherent conditional densities (both exported complex Bloch `.cube` files and cube-free direct NAOs). NTOs require TDA.
 
-In your copy of `libbse.in`, **replace** `wavefunction_gauge first_k` with
-`wavefunction_gauge native` and set `out_bse_eigenvectors true` before solving.
-Keep `input_format librpa`, `bse_use_fine_kgrid 0`, `bse_spin_types singlet`
-and `bse_tda tda`. Changing the gauge label after the solve invalidates the
-orbital phases.
+Start from a fresh copy of [example 01](../01_abacus_librpa_libbse/README.md), set `LIBBSE_ROOT`, and apply [abacus_input_snippet.in](abacus_input_snippet.in) (`nspin 1`, `gamma_only 0`, `symmetry -1`, `kpar 1`, complete unshifted $\Gamma$-centered regular SCF k-mesh; for Si, bands `1–4` occupied and `5–8` virtual). In `libbse.in`, **replace** `wavefunction_gauge first_k` with `wavefunction_gauge native` and set `out_bse_eigenvectors true` before solving (changing the gauge label after the solve invalidates the orbital phases); keep `input_format librpa`, `bse_use_fine_kgrid 0`, `bse_spin_types singlet`, and `bse_tda` set to `tda`, `full`, or `both`.
 
-### Prepare the run directory
+### 1. Stage solver and analysis views
 
-For the patched builds in example 01, follow its run instructions. The commands
-below use `run/libbse.in`, a copy pointing to the analysis files. Set
-`input_dir` to a directory with matching `band_out`, `KS_eigenvector_0.txt`
-and five-column `bz_sampling_out`. Use absolute paths for this directory,
-`qp_data` and `output_dir` in the copy. Keep the original control and parameter
-echo. Set `structure` to the matching ABACUS structure export
-(e.g. `structure=OUT.librpa/stru_out`).
+For patched example 01 builds, point `run/libbse.in` at the directory holding `band_out`, `KS_eigenvector_0.txt`, and five-column `bz_sampling_out` (absolute paths for `input_dir`, `qp_data`, `output_dir`; keep original control/echo; set `structure=OUT.librpa/stru_out`). In the commands below, `analysis` denotes your analysis input directory.
 
-For upstream `deepmodeling/abacus-develop` exports with `.txt` filenames,
-run the stages separately. **After SCF and before LibRPA**, create two fresh
-directories with the [staging helper](../../tools/ExciView/tools/stage_abacus_librpa.py):
+For upstream `deepmodeling/abacus-develop` `.txt` exports, stage two fresh directories **after SCF and before LibRPA**:
 
 ```sh
-python3 "$LIBBSE_ROOT/tools/ExciView/tools/stage_abacus_librpa.py" \
-  --scf OUT.scf --librpa OUT.librpa --solver solver --analysis analysis
+exciview stage --scf OUT.scf --librpa OUT.librpa --solver solver --analysis analysis
 ```
 
-The helper strips leading `#` headers from `OUT.scf/eband_vxc.txt` and checks
-dimensions and Ha/eV pairs. If the file is called `vxc_out.dat`, supply a copy
-named `eband_vxc.txt` in a separate `--scf` directory only for the same format.
-Use `input_dir = solver` and `fn_vxc_scf = vxc_out` in `librpa.in`, then run
-LibRPA and LibBSE with the solver files. Use `analysis` for the ExciView
-copy of `libbse.in` and set `structure=solver/stru_out`. See the
-[staging and QP checks](../../tools/ExciView/docs/abacus.md#stage-a-solver-view-and-an-analysis-view).
+*(Backward-compatible script: `python3 "$LIBBSE_ROOT/tools/ExciView/tools/stage_abacus_librpa.py"`.)* Staging reads `OUT.scf/eband_vxc.txt` (stripping leading `#` headers and verifying dimensions and Ha/eV pairs; if your file is `vxc_out.dat`, copy it to `eband_vxc.txt` in a separate `--scf` directory only if the format is identical). Use `input_dir = solver` and `fn_vxc_scf = vxc_out` in `librpa.in`, run LibRPA and LibBSE against `solver`, then point the ExciView `libbse.in` copy at `input_dir = analysis` and set `structure=solver/stru_out`. See [ABACUS staging and QP checks](../../tools/ExciView/docs/abacus.md#stage-a-solver-view-and-an-analysis-view).
 
-### Route 2 — conditional density without orbital cubes
+### 2. Inspect, report, Mulliken, and average densities
 
-Use scalar insulating TDA on a full, unshifted uniform k mesh with
-`symmetry -1` and `kpar 1`. Keep the original `STRU` and radial orbital files.
-For binary `wfk*_nao.dat` restarts from `out_wfc_lcao 2`, run:
+Omit `--bse-mode full` for TDA; include it for full-BSE (including when `bse_tda both` was used):
 
 ```sh
-exciview-conditional run --source run --state 0 --orbital-format abacus-nao \
-  --orbitals OUT.scf --nao-source dat --stru STRU --stru-out "$structure" \
-  --band-out analysis/band_out --grid 54 54 54 --fix hole --atom 1 \
-  --offset 0.25 0 0 --output-prefix si-nao
+exciview inspect run --bse-mode full
+exciview report run 0 out/si-report --bse-mode full --retained-mass 0.99
+
+# Mulliken projections (requires out_proj_band 1 in SCF; writes .dat, .json, .npz):
+exciview mulliken run --source run --state 0 --bse-mode full \
+  --pbands OUT.scf/pbands1.xml --stru-out "$structure" \
+  --band-out analysis/band_out --output-prefix out/si-mulliken
+
+# Average hole/electron densities — Route 2 (direct NAOs, no orbital cubes) or Route 1 (complex cubes):
+exciview average run --source run --state 0 --bse-mode full \
+  --orbital-format abacus-nao --orbitals analysis --nao-source ks \
+  --stru STRU --stru-out "$structure" --grid 54 54 54 --output-prefix out/nao-avg/avg
+
+exciview average run --source run --state 0 --bse-mode full \
+  --orbital-format abacus --orbitals OUT.get_wf \
+  --stru-out "$structure" --output-prefix out/cube-avg/avg
 ```
 
-Here `analysis` denotes the analysis input directory. Alternatively, use
-`--orbitals analysis --nao-source ks` for the staged KS coefficients.
-Adjust the grid and hole position for your system.
+ABACUS `average run` defaults output `--cube-unit` to `bohr^-3` (use separate folders for cube vs. NAO outputs). Interactive `exciview run --orbital-format abacus` (or `abacus-nao`) remains available (menu `2` Mulliken, `4` average, `5` reciprocal) and prints each batch command.
 
-### Route 1 — native complex cubes
+### 3. Coherent conditional density (Route 2 direct NAOs or Route 1 cubes)
 
-In the separate `get_wf` run, set `init_wfc file binary` to read the SCF
-wavefunctions written by `out_wfc_lcao 2`. Keep `symmetry -1` and the same
-KPT. Export both real and imaginary components for bands 1–8 at every k
-point. The charge and overlap outputs alone do not produce orbital cubes.
+**Route 2 — direct from KS coefficients and radial NAO basis functions (recommended on dense meshes):** keep `STRU` and `.orb` files. Works for both TDA and full-BSE ($+Y$ included). Use `--orbitals OUT.scf --nao-source dat` for `wfk*_nao.dat` restarts (`out_wfc_lcao 2`), or `--orbitals analysis --nao-source ks` for staged KS files:
 
 ```sh
-exciview-conditional run --source run --state 0 --orbital-format abacus \
-  --orbitals OUT.get_wf --stru-out "$structure" --fix hole --atom 1 \
-  --offset 0.25 0 0 --output-prefix si-cubes
+exciview conditional run --source run --state 0 --bse-mode full \
+  --orbital-format abacus-nao --orbitals OUT.scf --nao-source dat \
+  --stru STRU --stru-out "$structure" --band-out analysis/band_out \
+  --grid 54 54 54 --fix hole --atom 1 --offset 0.25 0 0 \
+  --output-prefix out/si-nao --write-cube
 ```
 
-Without [binding evidence](../../tools/ExciView/docs/abacus.md#binding-evidence),
-the cube result records incomplete verification.
-
-### Mulliken populations and natural transition orbitals
-
-For Mulliken populations, enable `out_proj_band 1` in the SCF run. Run
-`exciview run --orbital-format abacus`, select state 0 and option 2, then
-supply `OUT.scf/pbands1.xml`, the structure export and `analysis/band_out`
-from that SCF in prompt order.
-
-For scalar TDA from either ABACUS or FHI-aims, the first command computes
-natural transition orbital (NTO) weights without orbital files. The second
-also writes densities for the first pair at the first k point using Route 2.
+**Route 1 — exported complex Bloch `.cube` files:** in a separate `get_wf` run (`init_wfc file binary`, `symmetry -1`, `out_proj_band 0`, identical `KPT`), export real and imaginary cubes for all active bands and k-points (`out_wfc_re_im`):
 
 ```sh
-exciview-nto run --source run --state 0 --bse-mode tda --output-prefix weights
-exciview-nto run --source run --state 0 --orbital-format abacus-nao \
-  --orbitals analysis --nao-source ks --stru STRU --stru-out "$structure" \
-  --grid 54 54 54 --pair 0 0 --output-prefix si-nto
+exciview conditional run --source run --state 0 --bse-mode full \
+  --orbital-format abacus --orbitals OUT.get_wf --stru-out "$structure" \
+  --fix hole --atom 1 --offset 0.25 0 0 --output-prefix out/si-cubes --write-cube
 ```
 
-## FHI-aims → LibBSE → conditional density
+Without [binding evidence](../../tools/ExciView/docs/abacus.md#binding-evidence), cube outputs record `abacus_binding.status = "incomplete"`. Use `--fix electron` for conditional hole density or `--states` for a symmetry-degenerate manifold.
 
-Use a FHI-aims `libBSE_develop` build that exports scalar real and imaginary
-Bloch cubes. The commands below use the LiF band window (occupied 4–6 and
-virtual 7) for illustration. Set the paths, basis, k mesh, and retained bands
-for your calculation. Keep the geometry, basis, regular unshifted k mesh and
-band indices consistent across the export, GW, and BSE runs.
+### 4. Natural transition orbitals (TDA only)
 
-1. **Prepare the orbital requests.** Set `LIBBSE_ROOT` to the absolute path to
-   this checkout, `AIMS_EXE` to the FHI-aims executable, and `LIBBSE_EXE` to
-   the LibBSE executable. Install the local package in your Python environment
-   with `python3 -m pip install "$LIBBSE_ROOT/tools/ExciView"`. From a fresh run
-   directory containing `geometry.in`, run:
+```sh
+exciview nto run --source run --state 0 --bse-mode tda --output-prefix out/weights
+exciview nto run --source run --state 0 --bse-mode tda \
+  --orbital-format abacus-nao --orbitals analysis --nao-source ks \
+  --stru STRU --stru-out "$structure" --grid 54 54 54 --pair 0 0 --output-prefix out/si-nto
+```
+
+---
+
+## FHI-aims → LibBSE → ExciView
+
+Use an FHI-aims `libBSE_develop` build exporting complex Bloch cubes (FHI-aims uses `.cube` files only; no direct NAO provider). Below uses the LiF band window (occupied `4–6`, virtual `7`); keep geometry, species defaults, unshifted $\Gamma$-centered k-mesh, and bands identical across export, $GW$, and BSE.
+
+1. **Prepare orbital requests** (`LIBBSE_ROOT`, `AIMS_EXE`, `LIBBSE_EXE` set):
 
    ```sh
-   mkdir aims_export aims_gw
-   cp geometry.in aims_export/
-   cp geometry.in aims_gw/
-   exciview-conditional prepare --geometry geometry.in --kmesh 2 2 2 \
+   mkdir aims_export aims_gw && cp geometry.in aims_export/ && cp geometry.in aims_gw/
+   exciview conditional prepare --geometry geometry.in --kmesh 2 2 2 \
      --nv 3 --nc 1 --v-start 4 --c-start 7 --grid 24 24 24
    ```
 
-2. **Export KS orbitals, RI data, and momentum.** Copy
-   [the export template](control_cube_template.in) to `aims_export/control.in`
-   and adapt the SCF settings. Insert `cube_cond_snippet.in` before the
-   `species` sections, then append the species defaults. Keep
-   `output librpa version:1 nodielfunc novxc novexx` and
-   `compute_momentummatrix -100 100 0` for this route. On small periodic meshes
-   with at most two points along each axis, including 2×2×2, the generated
-   snippet sets `force_complex_eigenvectors .true.`. Run the export and
-   convert `mommat.h5` with NumPy and h5py:
+2. **Export KS orbitals, LRI data, and velocities.** Copy [control_cube_template.in](control_cube_template.in) to `aims_export/control.in`, insert `cube_cond_snippet.in` before `species`, and append species defaults. Keep `output librpa version:1 nodielfunc novxc novexx` and `compute_momentummatrix -100 100 0` (`force_complex_eigenvectors .true.` is included for meshes with $\le 2$ points/axis). Convert `mommat.h5` (requires NumPy and `h5py`; pass `--libbse-in PATH` to infer the window from `libbse.in`):
 
    ```sh
    (cd aims_export && mpirun -n 1 "$AIMS_EXE" > aims.out)
    python3 "$LIBBSE_ROOT/tools/Formats/aims_mommat_to_velocity.py" aims_export --band-window 4 7
    ```
 
-   If `mommat.h5` contains a partial band window, set `--band-window` to the
-   occupied-through-virtual interval needed by the BSE calculation. With an
-   existing `libbse.in`, use `--libbse-in PATH` to derive the interval from
-   `nocc`, `nvirt`, and the occupations in `band_out`. The converter also
-   looks for a `libbse.in` that points to the export directory in either the
-   export directory or its parent.
+   Coarse-to-fine interpolation and analytic $\chi_0$ head/wing screening require the **full SCF band window** (not `--band-window 4 7`). With `velocity_kgrid fine`, supply fine-grid velocities in `band_kpath_info` order via a separate `velocity_file`, and run this converter on the coarse export only if analytic head/wing screening needs the SCF-grid `velocity_matrix`.
 
-   Coarse-to-fine interpolation and analytic χ₀ head/wing screening require
-   the full SCF band window. With `velocity_kgrid fine`, supply velocity data
-   in `band_kpath_info` order for the fine-grid spectrum. Run this converter
-   on the coarse export only if analytic χ₀ head/wing screening needs the
-   SCF-grid `velocity_matrix`. In that case, set `velocity_file` to the
-   separate fine-grid file.
-
-3. **Generate quasiparticle energies and full W.** Run native FHI-aims GW in
-   `aims_gw/` with the same geometry, species defaults, k mesh, and
-   complex-eigenvector setting as the export. Copy `default_prodbas_acc`
-   and `default_max_l_prodbas` from `aims_export/control.in` to
-   `aims_gw/control.in`. LibBSE rejects auxiliary-basis dimension mismatches
-   between `basis_out` and `periodic_gw_w_q_*_rank_*.dat`. Use
-   [the native GW control](../03_fhiaims_fhiaims_libbse_Wmatrix/control_gw.in)
-   as a starting point. Replace the Si species and band limits with those for
-   your system. Cover the retained bands with `state_lower_limit` and
-   `state_upper_limit`. Set `output k_eigenvalue` to the total mesh size
-   (8 here), keep `read_write_qpe w`, `output gw_regular_kgrid`, and
-   `periodic_gw_output_w .true.`. This separate run supplies `energy_qp` and
-   `periodic_gw_w_q_*_rank_*.dat` to LibBSE.
+3. **Run FHI-aims $GW$ for QPEs and $W$.** Adapt [control_gw.in](../03_fhiaims_fhiaims_libbse_Wmatrix/control_gw.in) in `aims_gw/control.in` matching `default_prodbas_acc`, `default_max_l_prodbas`, complex eigenvectors, and active bands (`output k_eigenvalue` = total k-points, `read_write_qpe w`, `output gw_regular_kgrid`, `periodic_gw_output_w .true.`):
 
    ```sh
    (cd aims_gw && mpirun -n 4 "$AIMS_EXE" > aims.out)
    ```
 
-4. **Solve TDA and full BSE.** Copy
-   [the LibBSE template](libbse_exciview.in) to `libbse.in` and adjust
-   `nocc`, `nvirt`, and the paths if needed. Keep `wavefunction_gauge native`
-   so the BSE amplitudes match the orbital cubes. Set `bse_use_fine_kgrid 0`,
-   `out_bse_eigenvectors true`, and `bse_tda both` to retain both solutions
-   on the SCF mesh.
+4. **Solve TDA and full BSE.** Adapt [libbse_exciview.in](libbse_exciview.in) (`wavefunction_gauge native`, `bse_use_fine_kgrid 0`, `out_bse_eigenvectors true`, `bse_tda both`):
 
    ```sh
    cp "$LIBBSE_ROOT/examples/09_libbse_exciview_analysis/libbse_exciview.in" libbse.in
@@ -195,38 +140,26 @@ band indices consistent across the export, GW, and BSE runs.
    mpirun -n 4 "$LIBBSE_EXE" > libbse.out
    ```
 
-5. **Validate and compute the conditional probability density.** The validator
-   compares exported orbital densities and translated Bloch phases. The run
-   below fixes the hole on an F 2p lobe and averages the electron density of
-   the three lowest degenerate singlets. Adjust `--states`, `--atom`, and
-   `--offset` for your system, or supply
-   `--position X Y Z` in Å.
+5. **Validate and compute conditional densities** (averaging threefold $T_{1u}$ states `0 1 2` with the hole on an F 2p lobe; add `--bse-mode full` for full-BSE, `--fix electron` for conditional hole density, or `--cube-unit bohr^-3/2` for `cube_content_unit bohr`):
 
    ```sh
-   exciview-conditional validate . --orbitals aims_export --producer libbse --json
-   exciview-conditional run --source . --orbitals aims_export \
+   exciview conditional validate . --orbitals aims_export --producer libbse --json
+   exciview conditional run --source . --orbitals aims_export \
      --states 0 1 2 --spin singlet --bse-mode tda --v-start 4 --c-start 7 \
      --fix hole --atom 2 --offset 0.25 0 0 --output-prefix conditional-tda \
      --write-cube --crop-cells 2 2 2
    ```
 
-   Use `--bse-mode full` and a different output prefix for the full-BSE
-   density. Use `--fix electron` to obtain the hole density at a fixed
-   electron position. The NPZ and JSON describe the full Born–von Karman
-   density in Å⁻³. The optional visualization cube defaults to bohr⁻³.
-   Use `--cube-unit bohr^-3/2` if FHI-aims wrote the input orbital cubes with
-   `cube_content_unit bohr`.
+   JSON/NPZ store full Born–von Kármán densities ($\mathrm{Å}^{-3}$); `.cube` defaults to `bohr^-3`.
 
-6. **Generate a full-BSE report for state 0.**
+6. **Reciprocal reports, Mulliken, and average densities** (both TDA and full-BSE unrelaxed D2 weights):
 
    ```sh
-   exciview-report . 0 report-full --bse-mode full --retained-mass 0.99
+   exciview report . 0 report-full --bse-mode full --retained-mass 0.99
+   exciview mulliken prepare --source . --state 0 --bse-mode full --retained-mass 0.99
+   exciview average prepare --source . --state 0 --bse-mode full --retained-mass 0.99
    ```
 
-   With FHI-aims data, ExciView also supports full-BSE Mulliken projections
-   and average electron and hole density cubes using the D2 unrelaxed
-   difference density.
+   After running FHI-aims on the snippets, finish with `exciview mulliken run` or `exciview average run --cube-unit bohr^-3` (FHI-aims `average run` requires explicit `--cube-unit`: `bohr^-3` or `angstrom^-3`).
 
-See the [ExciView manual](../../tools/ExciView/docs/README.md) for the
-[theory](../../tools/ExciView/docs/theory.md) and
-[CLI reference](../../tools/ExciView/docs/cli-reference.md).
+See the [ExciView manual](../../tools/ExciView/docs/README.md) for [theory](../../tools/ExciView/docs/theory.md), [CLI reference](../../tools/ExciView/docs/cli-reference.md), and [data contract](../../tools/ExciView/docs/data-contract.md).

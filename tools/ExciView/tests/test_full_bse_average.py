@@ -19,6 +19,8 @@ from exciview.analysis.conditional import OrbitalCubeStore, compute_conditional_
 from exciview.data import ExcitonState
 from exciview.io.abacus_lr import read_abacus_lr
 from exciview.io.aims_parser import parse_control_for_cubes, parse_mulliken_requests
+from exciview._constants import BOHR_TO_ANGSTROM
+from exciview.io.cube_tools import _write_density_cube
 from exciview.io.libbse import convert_libbse_to_npz
 from exciview.main import main as interactive
 from exciview.report_cli import main as report_main, write_exciton_report
@@ -215,7 +217,7 @@ class FullBSEAverageTests(unittest.TestCase):
         self.assertIn("Total Norm: 1.000000", buffer.getvalue())
         self.assertNotIn("[Error]", buffer.getvalue())
 
-    def test_abacus_full_bse_rejected_before_path_prompts(self):
+    def test_abacus_rejects_aims_full_bse_before_path_prompts(self):
         for orbital_format, option in [("abacus", "2"), ("abacus", "4"), ("abacus-nao", "4")]:
             with self.subTest(orbital_format=orbital_format, option=option):
                 output = io.StringIO()
@@ -223,7 +225,7 @@ class FullBSEAverageTests(unittest.TestCase):
                     with redirect_stdout(output):
                         interactive([str(LIF), "--bse-mode", "full", "--spin", "singlet",
                                      "--orbital-format", orbital_format])
-                self.assertIn("[Error] ABACUS projections and densities require TDA.", output.getvalue())
+                self.assertIn("[Error] ABACUS projections and densities require LibRPA inputs.", output.getvalue())
                 self.assertNotIn("Full-BSE: unrelaxed difference", output.getvalue())
                 self.assertEqual([call.args[0] for call in prompts.call_args_list[2:]],
                                  ["Select: ", "Select: "])
@@ -342,17 +344,10 @@ class FullBSEAverageTests(unittest.TestCase):
                 rho = np.einsum("kb,kbxyz->xyz", marginal, grids)
                 self.assertAlmostEqual(rho.sum(), 1., delta=1e-12)
                 self.assertTrue(np.all(rho >= 0))
-        if not volumetric.ASE_AVAILABLE:
-            return
-        from ase import Atoms
-        from ase.io.cube import write_cube
-        from ase.units import Bohr
-
-        atoms = Atoms("H", cell=np.eye(3) * (2 * Bohr), pbc=True)
         pattern = str(self.root / "band{}_k{}.cube")
         for k, b in np.ndindex(2, 4):
-            with open(pattern.format(b + 1, k + 1), "w") as file:
-                write_cube(file, atoms, data=densities[k, b])
+            _write_density_cube(pattern.format(b + 1, k + 1), densities[k, b], np.zeros(3),
+                                np.eye(3) * BOHR_TO_ANGSTROM, [1], np.zeros((1, 3)), "synthetic")
         for name, state in zip(("tda", "limit", "strong"), states):
             out = self.root / name
             out.mkdir()
@@ -398,37 +393,28 @@ class FullBSEAverageTests(unittest.TestCase):
                 rows = {b: {1: (1., [1.])} for b in range(4, 8)}
                 write_mulliken(f"mlk{i}", point, rows)
             answers = ["0", "2", "mlk{}", "0"]
-            if volumetric.ASE_AVAILABLE:
-                from ase import Atoms
-                from ase.io.cube import write_cube
-
-                store, psi = lif_orbitals()
-                atoms = Atoms(numbers=store.geometry_atoms[0], positions=store.geometry_atoms[1],
-                              cell=store.cell, pbc=True)
-                for k, b in parse_control_for_cubes("cube_snippet.in"):
-                    density = abs(psi[k-1, b-4].reshape(store.shape))**2
-                    with open(f"band{b}_k{k}.cube", "w") as f:
-                        write_cube(f, atoms, data=density, origin=store.origin)
-                answers += ["4", "band{}_k{}.cube", "angstrom^-3"]
+            store, psi = lif_orbitals()
+            for k, b in parse_control_for_cubes("cube_snippet.in"):
+                density = abs(psi[k-1, b-4].reshape(store.shape))**2
+                _write_density_cube(f"band{b}_k{k}.cube", density, store.origin, store.spacing,
+                                    *store.geometry_atoms, "synthetic")
+            answers += ["4", "band{}_k{}.cube", "angstrom^-3"]
             with patch("builtins.input", side_effect=answers + ["5", "0"]):
                 interactive([str(archive)])
         self.assertNotIn("[Error]", log.getvalue())
-        self.assertEqual(log.getvalue().count("normalized by N+."), 5 if volumetric.ASE_AVAILABLE else 4)
+        self.assertEqual(log.getvalue().count("normalized by N+."), 5)
         self.assert_fields(json.loads((self.root / "mulliken_state_0.json").read_text()), state)
-        if volumetric.ASE_AVAILABLE:
-            self.assert_fields(json.loads((self.root / "average_density_state_0.json").read_text()), state)
-            w = abs(state.coefficients)**2 + abs(state.coefficients_y)**2
-            with np.load(self.root / "average_density_state_0.npz") as data:
-                for label, axis, bands in (("hole", 2, psi[:, :3]), ("electron", 1, psi[:, 3:])):
-                    expected = np.einsum("kb,kbr->r", w.sum(axis) / w.sum(), abs(bands)**2)
-                    # ASE writes six decimal places in scientific notation.
-                    np.testing.assert_allclose(data[label + "_density"].ravel(), expected,
-                                               atol=1e-15, rtol=6e-7)
+        self.assert_fields(json.loads((self.root / "average_density_state_0.json").read_text()), state)
+        w = abs(state.coefficients)**2 + abs(state.coefficients_y)**2
+        with np.load(self.root / "average_density_state_0.npz") as data:
+            for label, axis, bands in (("hole", 2, psi[:, :3]), ("electron", 1, psi[:, 3:])):
+                expected = np.einsum("kb,kbr->r", w.sum(axis) / w.sum(), abs(bands)**2)
+                # The density fixture uses six decimal places in scientific notation.
+                np.testing.assert_allclose(data[label + "_density"].ravel(), expected,
+                                           atol=1e-15, rtol=6e-7)
 
     def test_tda_example_bytes(self):
         for name in ("mulliken", "average_density"):
-            if name == "average_density" and not volumetric.ASE_AVAILABLE:
-                continue
             source = EXAMPLES / name / "input"
             state = ExcitonState.from_run(RunMetadata.from_directory(source), 0)
             out = self.root / name

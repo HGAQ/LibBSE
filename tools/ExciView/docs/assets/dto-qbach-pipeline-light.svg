@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 176" width="820" height="176" fill="none" role="img" aria-label="Minimal QBACH cube normalization flow showing A squared over Omega giving unit density for electron and NTO cubes and requiring division by cos squared theta for hole cubes">
+  <defs>
+    <marker id="arr-pri-l" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M1.2 1.4 L6.8 4 L1.2 6.6" fill="none" stroke="#1f4e79" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arr-amb-l" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M1.2 1.4 L6.8 4 L1.2 6.6" fill="none" stroke="#d97706" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      .sans { font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: "IBM Plex Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .title { font-size: 13px; font-weight: 600; }
+      .eq { font-size: 11.5px; font-weight: 600; }
+      .pill { font-size: 10.5px; font-weight: 600; }
+    </style>
+  </defs>
+
+  <rect x="8" y="8" width="804" height="160" rx="12" fill="#fafaf9" stroke="#e4e4e7" stroke-width="1"/>
+
+  <!-- Left: QBACH Cube -->
+  <rect x="28" y="54" width="166" height="68" rx="9" fill="#ffffff" stroke="#d4d4d8" stroke-width="1.2"/>
+  <text x="111" y="80" text-anchor="middle" class="sans title" fill="#0f172a">QBACH Cube</text>
+  <text x="111" y="102" text-anchor="middle" class="mono eq" fill="#1f4e79">A(r) = √Ω |ψ(r)|</text>
+
+  <!-- Fork: A^2 / Omega -->
+  <path d="M194 83 C218 83, 224 55, 272 55" stroke="#1f4e79" stroke-width="1.6" marker-end="url(#arr-pri-l)"/>
+  <path d="M194 93 C218 93, 224 123, 272 123" stroke="#d97706" stroke-width="1.6" marker-end="url(#arr-amb-l)"/>
+  <rect x="218" y="77" width="48" height="22" rx="6" fill="#eff6ff" stroke="#bfdbfe" stroke-width="0.9"/>
+  <text x="242" y="91.5" text-anchor="middle" class="mono pill" fill="#1f4e79">A² / Ω</text>
+
+  <!-- Middle Top: Electron / NTO -->
+  <rect x="276" y="25" width="222" height="58" rx="9" fill="#ffffff" stroke="#1f4e79" stroke-width="1.25"/>
+  <text x="387" y="48" text-anchor="middle" class="sans title" fill="#1f4e79">Electron / NTO</text>
+  <text x="387" y="68" text-anchor="middle" class="mono eq" fill="#0f172a">∫ (A²/Ω) d³r = 1</text>
+
+  <!-- Middle Bottom: Hole -->
+  <rect x="276" y="95" width="222" height="58" rx="9" fill="#ffffff" stroke="#d97706" stroke-width="1.25"/>
+  <text x="387" y="118" text-anchor="middle" class="sans title" fill="#c2410c">Hole</text>
+  <text x="387" y="138" text-anchor="middle" class="mono eq" fill="#0f172a">∫ (A²/Ω) d³r = cos²θₚ</text>
+
+  <!-- Right Connectors -->
+  <path d="M498 54 C548 54, 558 82, 608 82" stroke="#1f4e79" stroke-width="1.6" marker-end="url(#arr-pri-l)"/>
+  <text x="554" y="45" text-anchor="middle" class="mono pill" fill="#1f4e79">direct</text>
+
+  <path d="M498 124 C548 124, 558 96, 608 96" stroke="#d97706" stroke-width="1.6" marker-end="url(#arr-amb-l)"/>
+  <rect x="518" y="126" width="74" height="22" rx="6" fill="#fff7ed" stroke="#fed7aa" stroke-width="0.9"/>
+  <text x="555" y="140.5" text-anchor="middle" class="mono pill" fill="#c2410c">÷ cos²θₚ</text>
+
+  <!-- Right: Unit Density -->
+  <rect x="612" y="54" width="180" height="68" rx="9" fill="#f8fafc" stroke="#1f4e79" stroke-width="1.35"/>
+  <text x="702" y="80" text-anchor="middle" class="sans title" fill="#0f172a">Unit Density</text>
+  <text x="702" y="102" text-anchor="middle" class="mono eq" fill="#1f4e79">∫ ρ(r) d³r = 1</text>
+</svg>

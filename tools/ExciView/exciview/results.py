@@ -10,6 +10,50 @@ from pathlib import Path
 import numpy as np
 
 
+def _verified_provenance(exciton, source_root, provenance):
+    from .io.libbse import _relative_provenance
+    from .run import RunMetadata
+
+    metadata = exciton.run_metadata
+    root = Path(source_root).expanduser().resolve() if source_root is not None else getattr(
+        metadata, "directory", None
+    )
+    if isinstance(metadata, RunMetadata) and not provenance:
+        provenance.update(_relative_provenance(metadata.source_files, metadata.directory))
+    portable, inputs = {}, []
+    for name, digest in provenance.items():
+        original = Path(name)
+        if root is None and not original.is_absolute():
+            raise ValueError("Source SHA-256 verification requires --source-root.")
+        if original.is_absolute():
+            candidate = original
+            if source_root is not None:
+                # Old archives used absolute paths. A supplied root can suffix-map
+                # those paths if the remapped file is present.
+                candidate = root / original.name
+                for count in range(len(original.parts) - 1, 0, -1):
+                    alternative = root.joinpath(*original.parts[-count:])
+                    if alternative.is_file():
+                        candidate = alternative
+                        break
+        else:
+            candidate = root / original
+        if not candidate.is_file() or sha256_file(candidate) != digest:
+            raise ValueError(f"Source SHA-256 verification failed for {name}. Check --source-root.")
+        key = Path(os.path.relpath(candidate, root)).as_posix() if root is not None else name
+        portable[key] = digest
+        inputs.append(candidate)
+    return portable, inputs
+
+
+def output_path(prefix, suffix):
+    """Preserve dots in run labels while replacing a known output extension."""
+    prefix = Path(prefix)
+    if prefix.suffix in {".json", ".npz", ".cube", ".dat", ".csv"}:
+        return prefix.with_suffix(suffix)
+    return prefix.with_name(prefix.name + suffix)
+
+
 def optional_package_version(name):
     """Return the installed distribution version without importing the package."""
     try:
@@ -95,8 +139,8 @@ def _publish_files(staged_files, force=False):
 def write_result_bundle(prefix, document, arrays, force=False, staged_files=()):
     """Atomically publish staged outputs and a hash-linked JSON+NPZ bundle."""
     prefix = Path(prefix).expanduser().absolute()
-    json_path = prefix.with_suffix(".json")
-    npz_path = prefix.with_suffix(".npz")
+    json_path = output_path(prefix, ".json")
+    npz_path = output_path(prefix, ".npz")
     if not force and (_path_exists(json_path) or _path_exists(npz_path)):
         raise ValueError(f"Result bundle already exists for prefix: {prefix}")
     if document.get("schema_version") != 1:

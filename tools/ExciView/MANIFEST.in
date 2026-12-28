@@ -1,1 +1,4 @@
-prune tests
+# Only ship the Python package and the files needed to build it.
+global-exclude *
+include pyproject.toml README.md LICENSE MANIFEST.in
+recursive-include exciview *.py

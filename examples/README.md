@@ -12,7 +12,7 @@ The first eight examples are standalone Si templates based on `../1_LibBSE_test/
 | [06_abacus_librpa_libbse_dynamics](06_abacus_librpa_libbse_dynamics/README.md) | ABACUS | LibRPA | `librpa_chi0` | 2x2x2 | dynamical |
 | [07_abacus_librpa_libbse_interpolate_333_444](07_abacus_librpa_libbse_interpolate_333_444/README.md) | ABACUS | LibRPA | `librpa_wc` | 3x3x3 -> 4x4x4 | static |
 | [08_fhiaims_fhiaims_libbse_interpolate_333_444](08_fhiaims_fhiaims_libbse_interpolate_333_444/README.md) | FHI-aims | FHI-aims | `fhi_aims_w` | 3x3x3 -> 4x4x4 | static |
-| [09_libbse_exciview_analysis](09_libbse_exciview_analysis/README.md) | ABACUS or FHI-aims | LibRPA or FHI-aims | `librpa_wc` or `fhi_aims_w` | 2x2x2 | ExciView analysis of TDA and FHI-aims full BSE |
+| [09_libbse_exciview_analysis](09_libbse_exciview_analysis/README.md) | ABACUS or FHI-aims | LibRPA or FHI-aims | `librpa_wc` or `fhi_aims_w` | 2x2x2 | ExciView analysis of TDA and full BSE |
 
 For examples 01–08, enter the example directory, adjust `env.sh` and Slurm resources if needed, run `./run.sh --check`, then `sbatch run.sh`. The default local executables contain interface extensions that may not be available in an unmodified upstream build. The workflow creates its own intermediate directories and does not reuse old benchmark outputs. Example 09 runs the bundled ExciView analysis examples offline and covers both ABACUS and FHI-aims inputs for LibBSE.
 

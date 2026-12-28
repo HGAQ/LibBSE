@@ -1,223 +1,168 @@
-"""Interactive command-line entry point for ExciView."""
+"""Dispatch batch commands or collect their arguments interactively."""
 
 import argparse
+import shlex
+import sys
+from importlib import import_module
 from pathlib import Path
 
-from exciview import __version__
-from exciview.analysis import conditional, mulliken, reciprocal, volumetric
-from exciview.conditional_cli import add_producer_options, producer_options
-from exciview.data import ExcitonState
-from exciview.io.abacus import AbacusCubeProvider
-from exciview.io.abacus_nao import NaoProvider
-from exciview.run import RunMetadata
+from . import __version__, batch
+from ._constants import LIBBSE_CHANNELS
+from .cli import add_producer_options, producer_options
+from ._load import detect_source, load_conditional_state
 
 
-def _print_run_summary(metadata):
-    summary = metadata.to_run_summary()
-    approximation = "TDA" if summary["tda"] else "Full-BSE"
-    print(
-        f"Detected {tuple(summary['k_grid'])} grid, {metadata.nv} valence × "
-        f"{metadata.nc} conduction bands, {summary['bse_channel']} {approximation}."
-    )
-
-
-def _conditional_inputs(exciton):
-    default = exciton.run_metadata.directory / "geometry.in"
-    geometry = input(f"Geometry [{default}]: ").strip() or default
-    grid = tuple(map(int, input("Cube grid [24 24 24]: ").split() or (24, 24, 24)))
-    charge = float(input("Cell charge [0]: ").strip() or 0)
-    path = conditional.prepare_conditional_cube_inputs(
-        geometry, exciton.nk_grid, exciton.nv, exciton.nc, exciton.v_start,
-        exciton.c_start, grid=grid, charge=charge,
-    )
-    print(f"Wrote {path}.")
-
-
-def _conditional_density(exciton, source):
-    default = exciton.run_metadata.directory
-    orbitals = input(f"Orbital cube directory [{default}]: ").strip() or default
-    particle = input("Fixed particle [hole/electron, default hole]: ").strip() or "hole"
-    position = input("Fixed position X Y Z in Å or one-based atom index: ").split()
-    if len(position) == 1:
-        offset = input("Cartesian offset DX DY DZ in Å [0 0 0]: ").split()
-        fixed = dict(atom_index=int(position[0]), offset=tuple(map(float, offset)) if offset else None)
-    else:
-        fixed = dict(position=tuple(map(float, position)))
-    default_prefix = f"conditional_density_state_{exciton.id}"
-    prefix = input(f"Output prefix [{default_prefix}]: ").strip()
-    cube = input("Write a cube [y/N]: ").strip().lower() in ("y", "yes")
-    options = {}
-    advanced = input("Configure advanced options (source_root/cube_unit/crop/geometry/states)? [y/N]: ")
-    if advanced.strip().lower() in ("y", "yes"):
-        options["source_root"] = input("Source root [auto]: ").strip() or None
-        options["cube_unit"] = input("Orbital cube unit [angstrom^-3/2]: ").strip() or "angstrom^-3/2"
-        crop = input("Cube crop cells CX CY CZ [full]: ").split()
-        options["crop_cells"] = tuple(map(int, crop)) if crop else None
-        options["geometry"] = input("Geometry [auto]: ").strip() or None
-        states = input(f"Zero-based states [{exciton.id}]: ").split()
-        if states:
-            exciton = conditional.load_conditional_states(
-                source, list(map(int, states)), orbitals=orbitals,
-                spin=exciton.run_metadata.bse_channel, bse_mode=exciton.bse_approximation,
-                v_start=exciton.v_start, c_start=exciton.c_start,
-            )
-    result = conditional.compute_conditional_density(
-        exciton, orbitals, fix_particle=particle, **fixed,
-        output_prefix=prefix or default_prefix, write_cube=cube, **options,
-    )
-    paths = [str(result[key]) for key in ("json", "npz", "cube") if result.get(key)]
-    print("Wrote " + ", ".join(paths) + ".")
+_COMMANDS = {
+    "inspect": "batch", "stage": "batch", "report": "report_cli",
+    "mulliken": "batch", "average": "batch", "conditional": "conditional_cli",
+    "nto": "nto_cli", "dto": "dto_cli", "import": "io.libbse",
+    "spectrum": "spectrum_cli", "validate": "validate",
+}
 
 
 def main(argv=None):
-    """Collect calculation metadata, load an exciton, and run the selected analysis."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run_directory", nargs="?", help="Completed FHI-aims, LibBSE or ABACUS LR run or LibBSE NPZ")
-    parser.add_argument("--orbital-format", choices=("aims", "abacus", "abacus-nao"), default="aims",
-                        help="Producer for Mulliken and average-density analysis")
+    """Forward a batch command or start the interactive menu."""
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in _COMMANDS:
+        command = argv[0]
+        prog = f"exciview {command}"
+        if command in ("mulliken", "average"):
+            return batch.density(argv[1:], prog=prog, command=command)
+        if command in ("inspect", "stage"):
+            return getattr(batch, command)(argv[1:], prog=prog)
+        module = import_module(f"exciview.{_COMMANDS[command]}")
+        return module.main(argv[1:], prog=prog)
+    try:
+        return _interactive(argv)
+    except EOFError:
+        print()
+        return 0
+    except (OSError, ValueError, KeyError) as error:
+        print(f"[Error] {error}", file=sys.stderr)
+        return 1
+
+
+def _ask(flag, prompt, *, multiple=False):
+    value = input(prompt + ": ").strip()
+    return [flag, *(value.split() if multiple else [value])] if value else []
+
+
+def _conditional(state, source):
+    directory = state.run_metadata.directory
+    orbitals = input(f"Orbital cube directory [{directory}]: ").strip() or directory
+    flags = _ask("--fix", "Fixed particle [hole/electron, default hole]")
+    position = input("Fixed position X Y Z in Å or one-based atom index: ").split()
+    if len(position) == 1:
+        flags += ["--atom", *position] + _ask("--offset", "Offset DX DY DZ in Å [0 0 0]", multiple=True)
+    else:
+        flags += ["--position", *position]
+    default = f"conditional_density_state_{state.id}"
+    flags += ["--output-prefix", input(f"Output prefix [{default}]: ").strip() or default]
+    if input("Write a cube [y/N]: ").strip().lower() in ("y", "yes"):
+        flags.append("--write-cube")
+    states = []
+    if input("Configure advanced options (source_root/cube_unit/crop/geometry/states)? [y/N]: ").strip().lower() in ("y", "yes"):
+        flags += _ask("--source-root", "Source root [auto]") + _ask("--cube-unit", "Orbital cube unit [angstrom^-3/2]")
+        flags += _ask("--crop-cells", "Cube crop cells CX CY CZ [full]", multiple=True)
+        flags += _ask("--geometry", "Geometry [auto]")
+        states = _ask("--states", f"Zero-based states [{state.id}]", multiple=True)
+    return ["conditional", "run", *source, *(states or ["--state", state.id]), "--orbitals", orbitals, *flags]
+
+
+def _action(opt, state, source, fmt):
+    selected = [*source, "--state", state.id]
+    if opt in ("1", "3"):
+        mass = float(input("Retained probability mass %: ")) / 100
+        return ["mulliken" if opt == "1" else "average", "prepare", *selected, "--retained-mass", mass]
+    if opt == "2":
+        if fmt == "aims":
+            files = input("Directory or glob [bandmlk*.out]: ").strip() or "bandmlk*.out"
+            flags = _ask("--offset", "First file number") if "{" in files else []
+            return ["mulliken", "run", *selected, "--files", files, *flags]
+        return ["mulliken", "run", *selected, "--pbands", input("pbands1.xml path: ").strip(),
+                "--stru-out", input("stru_out.txt path: ").strip(), "--band-out", input("band_out path: ").strip()]
+    if opt == "4":
+        flags = ["--orbital-format", fmt, "--orbitals", input("Orbital directory or pattern: ").strip()]
+        if fmt == "abacus-nao":
+            flags += _ask("--stru", "STRU path") + _ask("--grid", "Grid NX NY NZ", multiple=True)
+            flags += _ask("--nao-source", "NAO source [auto]")
+        elif fmt == "abacus":
+            flags += _ask("--stru-out", "stru_out.txt path") + _ask("--binding-manifest", "Binding manifest [none]")
+        unit = "Input unit (bohr^-3 or angstrom^-3, required)" if fmt == "aims" else "Output unit [bohr^-3]"
+        return ["average", "run", *selected, *flags, *_ask("--cube-unit", unit)]
+    if opt == "5":
+        return ["inspect", *selected]
+    if opt == "6":
+        default = state.run_metadata.directory / "geometry.in"
+        return ["conditional", "prepare", "--geometry", input(f"Geometry [{default}]: ").strip() or default,
+                "--kmesh", *state.nk_grid, "--nv", state.nv, "--nc", state.nc,
+                "--v-start", state.v_start, "--c-start", state.c_start,
+                *_ask("--grid", "Cube grid [24 24 24]", multiple=True), *_ask("--charge", "Cell charge [0]")]
+    return _conditional(state, source)
+
+
+def _interactive(argv):
+    parser = argparse.ArgumentParser(
+        prog="exciview", description="Open the interactive menu with exciview [run_directory].",
+        epilog="Batch commands: exciview <command> ...\n  " + ", ".join(_COMMANDS)
+               + "\nRun exciview <command> --help for details.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("run_directory", nargs="?", help="FHI-aims, LibBSE or ABACUS LR run or LibBSE NPZ")
+    parser.add_argument("--orbital-format", choices=("aims", "abacus", "abacus-nao"), default="aims")
     add_producer_options(parser)
-    parser.add_argument("--spin", choices=("singlet", "triplet"))
+    parser.add_argument("--spin", choices=LIBBSE_CHANNELS)
     parser.add_argument("--bse-mode", choices=("tda", "full"))
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
-
-    print("==================================================")
-    print("          ExciView: BSE Analysis Toolkit          ")
-    print("==================================================")
-
-    source = Path(args.run_directory or input("FHI-aims/LibBSE run or LibBSE NPZ [.]: ").strip()
-                  or ".").expanduser()
-    archive = source.suffix == ".npz" and not source.expanduser().is_dir()
-    libbse_run = (source / "libbse.in").is_file()
-
-    lr = args.producer == "abacus-lr" or conditional.is_abacus_lr_source(source)
-    if not lr and any(v is not None for v in (args.lr_layout, args.lr_step, args.ks_dir, args.kmesh)):
-        parser.error("LR options require an ABACUS LR source.")
-    if not (lr or archive or libbse_run) and (args.spin or args.bse_mode == "full"):
-        parser.error("Native FHI-aims ELSI requires TDA and determines the channel from the run.")
-    if not lr and args.producer not in ("auto", "libbse" if archive or libbse_run else "fhiaims"):
-        parser.error("Requested producer does not match the source.")
-    # Load the selected state once; all menu actions reuse this in-memory object.
-    try:
-        if archive or libbse_run or lr:
-            prompt = "State Index (zero-based): "
-        else:
-            metadata = RunMetadata.from_directory(source, allow_kpoint_reordering=True)
-            _print_run_summary(metadata)
-            prompt = f"State Index [0-{metadata.dimension - 1}]: "
-        try:
-            s_idx = int(input(prompt))
-        except ValueError:
-            return print("[Error] State index must be an integer.")
-        if lr:
-            exciton = conditional.load_conditional_state(
-                source, s_idx, spin=args.spin, bse_mode=args.bse_mode, **producer_options(args),
-            )
-            _print_run_summary(exciton.run_metadata)
-        elif archive:
-            exciton = conditional.load_conditional_state(
-                source, s_idx, spin=args.spin, bse_mode=args.bse_mode,
-            )
-            _print_run_summary(exciton.run_metadata)
-        elif libbse_run:
-            spin = args.spin or input("LibBSE channel [singlet]: ").strip() or None
-            mode = args.bse_mode or input("LibBSE approximation [tda]: ").strip() or None
-            band = input("First conduction band [auto]: ").strip()
-            exciton = conditional.load_conditional_state(
-                source, s_idx, spin=spin, bse_mode=mode, c_start=int(band) if band else None,
-            )
-            _print_run_summary(exciton.run_metadata)
-        else:
-            if not 0 <= s_idx < metadata.dimension:
-                return print(f"[Error] State index must be in [0, {metadata.dimension - 1}].")
-            exciton = ExcitonState.from_run(metadata, s_idx)
-    except (OSError, ValueError, KeyError) as error:
-        return print(f"[Error] {error}")
-
+    root = Path(args.run_directory or input("Run directory or LibBSE NPZ [.]: ").strip() or ".").expanduser()
+    kind = detect_source(root)
+    index = int(input("State Index (zero-based): "))
+    options = dict(spin=args.spin, bse_mode=args.bse_mode, **producer_options(args))
+    if kind == "libbse" and root.is_dir():
+        options["spin"] = args.spin or input("LibBSE channel [singlet]: ").strip() or None
+        options["bse_mode"] = args.bse_mode or input("LibBSE approximation [tda]: ").strip() or None
+        band = input("First conduction band [auto]: ").strip()
+        options["c_start"] = int(band) if band else None
+    state = load_conditional_state(root, index, **options)
+    batch.print_summary(state)
+    source = ["--source", root]
+    for name, value in options.items():
+        if value is not None and value != "auto":
+            source += ["--" + name.replace("_", "-"), *(value if isinstance(value, list) else [value])]
+    fmt = args.orbital_format
+    if kind == "abacus-lr" and fmt == "aims":
+        fmt = "abacus"
+    choices = {
+        "1": "[Mulliken] Generate Inputs", "2": "[Mulliken] Analyze Output",
+        "3": "[Volumetric] Generate Inputs (Avg)", "4": "[Volumetric] Average Density",
+        "5": "[Reciprocal] Band/BZ Analysis", "6": "[Conditional] Generate Orbital Cube Inputs",
+        "7": "[Conditional] Calculate Conditional Density", "0": "Exit",
+    }
     while True:
         print("\n--- Menu ---")
-        abacus = lr or args.orbital_format != "aims"
-        if not abacus:
-            print("1. [Mulliken] Generate Inputs")
-        print("2. [Mulliken] Analyze Output")
-        if not abacus:
-            print("3. [Volumetric] Generate Inputs (Avg)")
-        if args.orbital_format == "abacus-nao":
-            print("4. [Volumetric] Average NAO densities")
-        else:
-            print("4. [Volumetric] Sum Cubes (Avg)")
-        print("5. [Reciprocal] Band/BZ Analysis")
-        if not abacus:
-            print("6. [Conditional] Generate Orbital Cube Inputs")
-            print("7. [Conditional] Calculate Conditional Density")
-        print("0. Exit")
-
+        allowed = choices if fmt == "aims" else ("2", "4", "5", "0")
+        for key in allowed:
+            print(f"{key}. {choices[key]}")
         opt = input("Select: ").strip()
-
         if opt == "0":
-            break
+            return 0
         try:
-            if opt in {"1", "2", "3", "4", "5"}:
-                if abacus and opt in {"2", "4"} and exciton.bse_approximation == "full":
-                    raise ValueError("ABACUS projections and densities require TDA.")
-                reciprocal._state_weights(exciton)
-                if exciton.bse_approximation == "full":
-                    print("Full-BSE: unrelaxed difference (attachment/detachment) densities, "
-                          "normalized by N+.")
-            if abacus and opt in {"1", "3", "6", "7"}:
-                raise ValueError("Use the ABACUS SCF/get_wf workflow and exciview-conditional.")
-            if abacus and opt == "2":
-                mulliken.analyze_abacus_mulliken(
-                    exciton, input("pbands1.xml path: ").strip(),
-                    input("stru_out.txt path: ").strip(), input("band_out path: ").strip(),
-                )
-            elif abacus and opt == "4":
-                if args.orbital_format == "abacus-nao":
-                    provider = NaoProvider.from_directory(
-                        input("KS directory: ").strip(), stru=input("STRU path: ").strip(),
-                        grid=list(map(int, input("Grid NX NY NZ: ").split())),
-                        source=input("NAO source [auto]: ").strip() or None,
-                    )
-                else:
-                    provider = AbacusCubeProvider(
-                        input("get_wf cube directory: ").strip(), input("stru_out.txt path: ").strip(),
-                        binding_manifest=input("Binding manifest [none]: ").strip() or None,
-                    )
-                unit = input("Output density unit [bohr^-3]: ").strip() or "bohr^-3"
-                volumetric.sum_abacus_average_density(exciton, provider, density_unit=unit)
-            elif opt == "1":
-                retained = float(input("Retained probability mass %: ")) / 100
-                mulliken.generate_mulliken_inputs(exciton, retained)
-            elif opt == "2":
-                pat = input("Pattern: ")
-                off = int(input("Offset: "))
-                mulliken.analyze_mulliken_output(
-                    exciton, pat, off, "mulliken_snippet.in",
-                    bundle_prefix=f"mulliken_state_{exciton.id}",
-                )
-            elif opt == "3":
-                retained = float(input("Retained probability mass %: ")) / 100
-                volumetric.generate_cube_inputs(exciton, retained)
-            elif opt == "4":
-                pat = input("Pattern: ")
-                unit = input("Cube density unit [bohr^-3/angstrom^-3]: ").strip()
-                volumetric.sum_average_density(
-                    exciton,
-                    pat,
-                    bundle_prefix=f"average_density_state_{exciton.id}",
-                    density_unit=unit,
-                )
-            elif opt == "5":
-                reciprocal.analyze_bz_and_bands(exciton)
-            elif opt == "6":
-                _conditional_inputs(exciton)
-            elif opt == "7":
-                _conditional_density(exciton, source)
-            else:
-                print("[Error] Unknown menu option.")
-        except (ImportError, OSError, TypeError, ValueError) as error:
+            if opt not in allowed:
+                raise ValueError("Unknown menu option.")
+            if (fmt != "aims" and kind != "abacus-lr" and opt in ("2", "4")
+                    and getattr(state.run_metadata, "input_format", None) != "librpa"):
+                raise ValueError("ABACUS projections and densities require LibRPA inputs.")
+            if state.bse_approximation == "full" and opt in "12345":
+                print("Full-BSE: unrelaxed difference (attachment/detachment) densities, normalized by N+.")
+            command = list(map(str, _action(opt, state, source, fmt)))
+            print("Running: exciview " + shlex.join(command))
+            main(command)
+        except SystemExit:
+            continue  # argparse already printed the diagnostic
+        except ValueError as error:
             print(f"[Error] {error}")
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -4,6 +4,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.claude/
 build/
 dist/
 *.egg-info/

@@ -12,8 +12,9 @@ from unittest.mock import patch
 
 import numpy as np
 
+from abacus_fixture import write_full_bse
 from exciview.analysis import nto
-from exciview.analysis.conditional import compute_conditional_density
+from exciview.analysis.conditional import compute_conditional_density, load_conditional_state
 from exciview.analysis.volumetric import sum_abacus_average_density
 from exciview.data import ExcitonState
 from exciview.io.abacus import AbacusCubeProvider
@@ -21,6 +22,7 @@ from exciview.io.abacus_binding import validate_nao_binding
 from exciview.io.abacus_nao import BOHR, NaoProvider, _spline, harmonics, read_orb, read_stru
 from exciview.io.cube_tools import read_cube_grid_fast, write_bvk_cube
 from exciview.results import sha256_file
+from test_conditional import _coefficients, _state
 
 
 ORB = """Element Si
@@ -386,7 +388,7 @@ class ProviderTests(unittest.TestCase):
             + rows(np.arange(3)[:, None]*reciprocal[0]/3)+"1\n2\n3\n")
         return self.root/"stru_out"
 
-    def test_average_density_matches_cubes(self):
+    def average_providers(self):
         geometry = self.write_stru_out()
         nao = self.provider()
         nao.coefficients /= np.sqrt(nao.orbital_norms([1, 2, 3, 4]))[:, None, :]
@@ -395,12 +397,104 @@ class ProviderTests(unittest.TestCase):
             for part, values in (("re", psi.real), ("im", psi.imag)):
                 write_bvk_cube(self.root/f"wfi{b}s1k{k}{part}.cube", values, nao.origin,
                                nao.spacing, *nao.atoms, cube_output_unit="angstrom^-3")
-        cube = AbacusCubeProvider(self.root, geometry)
+        return nao, AbacusCubeProvider(self.root, geometry)
+
+    def test_average_density_matches_cubes(self):
+        nao, cube = self.average_providers()
         reports = [sum_abacus_average_density(self.state, store, output_directory=self.root/name)
                    for name, store in (("nao", nao), ("cube", cube))]
         for label in ("hole", "electron"):
             a, b = (read_cube_grid_fast(report[label]["output"])[0] for report in reports)
             np.testing.assert_allclose(a, b, rtol=0, atol=1e-13)
+
+    def test_full_bse_nao_and_cube_fields(self):
+        nao, cube = self.average_providers()
+        # Keep the cube contraction and interpolation, bypass text rounding only.
+        psi = np.array([[nao.read_orbital(k, b)[0] for b in range(1, 5)] for k in range(1, 4)])
+
+        def read_orbital(k, band):
+            grid = psi[k-1, band-1].copy()
+            return grid, float(np.vdot(grid, grid).real*cube.voxel_volume)
+
+        cube.read_orbital = read_orbital
+        rng = np.random.default_rng(365)
+
+        def bound_provider(coefficients):
+            self.ks.write_text("".join(f"{k}\n"+"".join(f"{z.real} {z.imag}\n" for z in c.flat)
+                                        for k, c in enumerate(coefficients, 1)))
+            return self.provider()
+
+        nao = bound_provider(nao.coefficients)
+        x, y = _coefficients(rng, 3, 2, 1, True)
+        write_full_bse(self.root, x, y)
+        state = load_conditional_state(self.root, 0, bse_mode="full")
+        weights = abs(x)**2 + abs(y)**2
+        nplus = weights.sum()
+        weights /= nplus
+        for name, store in (("cube", cube), ("nao", nao)):
+            bundle = sum_abacus_average_density(
+                state, store, output_directory=self.root/name, density_unit="angstrom^-3",
+            )["bundle"]
+            self.assertAlmostEqual(bundle["document"]["promotion_number"], nplus)
+            with np.load(bundle["npz"]) as arrays:
+                for label, bands, axis in (("hole", psi[:, :2], 2), ("electron", psi[:, 2:3], 1)):
+                    expected = np.einsum("kb,kbxyz->xyz", weights.sum(axis), abs(bands)**2)
+                    np.testing.assert_allclose(arrays[label+"_density"], expected, rtol=0, atol=1e-14)
+
+        index = (2, 1, 1)
+        fixed = index @ nao.spacing
+        phases = np.exp(2j*np.pi*rng.random((3, 4)))
+        p = phases[:, :2, None]*phases[:, None, 2:3].conj()
+        for particle in ("hole", "electron"):
+            def fields(a, b):
+                if b is None:
+                    current = _state((3, 1, 1), a)
+                else:
+                    write_full_bse(self.root, a, b)
+                    current = load_conditional_state(self.root, 0, bse_mode="full")
+                results = [compute_conditional_density(
+                    current, store, position=fixed, fix_particle=particle, save_wavefunction=True,
+                ) for store in (cube, nao)]
+                for result in results:
+                    doc = result["document"]
+                    self.assertAlmostEqual(doc["normalized_integral"], 1., places=14)
+                    expected = 3*(np.linalg.norm(a)**2 + (0 if b is None else np.linalg.norm(b)**2))
+                    self.assertAlmostEqual(doc["cell_average_integral_angstrom_inv3"],
+                                           expected / abs(np.linalg.det(nao.cell)), places=13)
+                for key in ("amplitude", "density", "fixed_orbital_values"):
+                    np.testing.assert_allclose(results[0]["arrays"][key], results[1]["arrays"][key],
+                                               atol=1e-14, rtol=0)
+                return [r["arrays"]["density"] for r in results]
+
+            # Sum over the three translated primitive cells without the FFT or AO reduction.
+            ref = np.zeros((3, *nao.shape), complex)
+            for k, i, a in np.ndindex(x.shape):
+                v, c = psi[k, i], psi[k, a+2]
+                if particle == "hole":
+                    term = x[k, i, a]*c*v[index].conj() + y[k, i, a]*v*c[index].conj()
+                    sign = 1
+                else:
+                    term = x[k, i, a]*c[index]*v.conj() + y[k, i, a]*v[index]*c.conj()
+                    sign = -1
+                for j, cell in enumerate((-1, 0, 1)):
+                    ref[j] += term*np.exp(sign*2j*np.pi*k*cell/3)
+            rho = (abs(ref)**2).reshape(-1, *nao.shape[1:])
+            base = fields(x, y)
+            np.testing.assert_allclose(base[0], rho/(rho.sum()*nao.voxel_volume), rtol=0, atol=1e-14)
+            self.assertGreater(abs(base[0]-fields(x, -y)[0]).max(), 1e-3)
+            with self.assertRaisesRegex(ValueError, "symplectic norm"):
+                fields(y, x)
+            tda = x / np.linalg.norm(x)
+            for orig, limit in zip(fields(tda, None), fields(tda, np.zeros_like(y))):
+                np.testing.assert_allclose(orig, limit, rtol=0, atol=1e-14)
+            original = nao.coefficients
+            nao = bound_provider(original*phases[:, None])
+            grids = psi
+            psi = grids*phases[:, :, None, None, None]
+            rotated = fields(x*p, y*p.conj())
+            psi = grids
+            nao = bound_provider(original)
+            np.testing.assert_allclose(rotated, base, rtol=0, atol=1e-14)
 
     def test_cli_fields(self):
         from exciview.conditional_cli import main as conditional
