@@ -150,7 +150,7 @@ bse_spin_types  singlet triplet  <span class="cm"># lists: separated by spaces o
 (A_Q)_{pp'} = \big(\varepsilon^{\mathrm{QP}}_{c,\mathbf{k}+\mathbf Q} - \varepsilon^{\mathrm{QP}}_{v,\mathbf{k}}\big)\,\delta_{pp'}
 \;+\; \alpha\, (V_Q)_{pp'} \;-\; \beta\, (W_Q)_{pp'} ,
 \]
-<p>Here \(V_Q\) and \(W_Q\) are the bare exchange and statically screened direct kernels in sector \(Q\). The bare interaction is evaluated at \(Q\) and the screened interaction at the transfer between hole momenta. The channel chosen with <a href="#bse_spin_types"><code>bse_spin_types</code></a> fixes \(\alpha\) and \(\beta\).</p>
+<p>Here \(V_Q\) and \(W_Q\) are the exchange and statically screened direct kernels in sector \(Q\). The file-based driver builds exchange from the unscreened, spatially truncated Coulomb interaction \(V_{\mathrm{cut}}(Q)\) (<code>vq_cut</code>) at all momenta, including \(Q=0\). The option <a href="#bse_2d_full_v_for_w"><code>bse_2d_full_v_for_w</code></a> changes only the construction of \(W\). The direct kernel in \(A_Q\) samples \(W\) at the transfer between hole momenta. The channel chosen with <a href="#bse_spin_types"><code>bse_spin_types</code></a> fixes \(\alpha\) and \(\beta\).</p>
 <table>
   <tr><th>channel</th><th>\(\alpha\)</th><th>\(\beta\)</th><th>reads W</th></tr>
   <tr><td><code>singlet</code></td><td>2</td><td>1</td><td>yes</td></tr>
@@ -280,7 +280,7 @@ M^{\mu}_{nm}(\mathbf{k},\mathbf{q}) = \langle \psi_{n\mathbf{k}} | P_{\mu}(\math
 
 <div class="opt" id="bse_w_boundary_average"><h3><a href="#bse_w_boundary_average">bse_w_boundary_average</a></h3>
 <p class="meta"><b>boolean</b> · default <code>false</code> · static screening only</p>
-<p>For each even grid dimension this option averages the Fourier phases of the two equivalent real-space boundary images at \(R_d=\pm N_d/2\). It applies to \(W(q)\) on the screening grid and to the bare \(V(Q)\) on the ground-state grid. The original samples are unchanged. Enable it when interpolating to a finer exciton mesh, where a single image can break Hermiticity. It is incompatible with <a href="#bse_plasma_energy_ev"><code>bse_plasma_energy_ev</code></a> &gt; 0.</p>
+<p>For each even grid dimension this option averages the Fourier phases of the two equivalent real-space boundary images at \(R_d=\pm N_d/2\). It applies to \(W(q)\) on the screening grid and to \(V_{\mathrm{cut}}(Q)\) on the ground-state grid. The original samples are unchanged. Enable it when interpolating to a finer exciton mesh, where a single image can break Hermiticity. It is incompatible with <a href="#bse_plasma_energy_ev"><code>bse_plasma_energy_ev</code></a> &gt; 0.</p>
 </div>
 
 <h2>Long-range separation</h2>
@@ -410,7 +410,8 @@ out_bse_eigenvectors  false</pre>
 <p class="meta"><b>three fractional reciprocal coordinates</b> · default <code>0 0 0</code></p>
 <p>Exciton momentum Q pairs a hole at k with an electron at k+Q. Enter decimals or fractions. For example, <code>bse_q 1/3 0 0</code> requires a multiple of three points along the first direction. Translation by Q must permute the complete uniform BSE mesh.</p>
 <p>At finite Q the driver supports static TDA, full BSE and independent-particle transitions. Interacting channels require <a href="#bse_memory_optimized"><code>bse_memory_optimized true</code></a> and a positive <a href="#bse_ri_batch_blocks"><code>bse_ri_batch_blocks</code></a>. Use a separate output directory for each Q. Use <code>bse_solver elpa</code> for finite Q. The driver skips vertical optical spectra. Lanczos optics, spectrum restarts and dynamical corrections require Q = 0.</p>
-<p>On the shared-kernel path a static W(R) can be stored once per node, with its own interpolation period. The screened A and B kernels sample W at l−k and l−k−Q, respectively. The shared file reader takes V(Q) directly on the SCF mesh. For a Q between mesh points it interpolates the node-shared V(R) on the SCF cell. Look for <code>RI interaction storage</code> in the log. Long-range subtraction and dynamical screening keep rank-local W blocks.</p>
+<p>On the shared-kernel path a static W(R) can be stored once per node, with its own interpolation period. The screened A and B kernels sample W at l−k and l−k−Q, respectively. For exchange the shared file reader takes \(V_{\mathrm{cut}}(Q)\) directly on the SCF mesh. For a Q between mesh points it interpolates the node-shared \(V_{\mathrm{cut}}(R)\) on the SCF cell. Look for <code>RI interaction storage</code> in the log. Long-range subtraction and dynamical screening keep rank-local W blocks.</p>
+<p>Use <code>exciton_momentum.dat</code> to map the electron indices in finite-Q amplitudes. The bundled <a href="#exciview">ExciView</a> assumes vertical transitions.</p>
 </div>
 
 <div class="opt" id="bse_tda"><h3><a href="#bse_tda">bse_tda</a></h3>
@@ -539,6 +540,7 @@ S(E) = \sum_n f_n \,\frac{1}{\pi}\,\frac{\gamma}{(E-\Omega_n)^2 + \gamma^2} .
 <p>A quick check after a run: the number of values in <code>Excitation_Energy_&lt;type&gt;.dat</code> must equal \(N_{\mathbf{k}}\, n_{\mathrm{occ}}\, n_{\mathrm{virt}}\) (or <code>bse_nstates</code>), and the first column of the oscillator-strength file must be those energies converted to eV (1 Ry = 13.6057 eV).</p>
 
 <h2 id="exciview">Post-processing with ExciView</h2>
+<div class="warn">Use ExciView only for \(Q=0\). Its importer can accept finite-Q amplitudes without reading <code>exciton_momentum.dat</code>. It then assigns the electron to \(k\), which gives incorrect transitions and densities for \(k+Q\) and \(k-Q\).</div>
 <p>ExciView (bundled in <code>tools/ExciView/</code>, BSD 3-Clause) analyzes the exciton amplitudes LibBSE writes. For a LibBSE run it provides k-point and band weights, dominant transitions, and the real-space <em>conditional density</em>: the electron density for a hole fixed at one position (or the hole density for a fixed electron),</p>
 \[
 \rho_{\mathrm{e}}(\mathbf{r}\,|\,\mathbf{r}_{\mathrm{h}}) = \Big|\sum_{vc\mathbf{k}} A^{S}_{vc\mathbf{k}}\;\psi_{c\mathbf{k}}(\mathbf{r})\,\psi^{*}_{v\mathbf{k}}(\mathbf{r}_{\mathrm{h}})\Big|^{2},

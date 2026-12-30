@@ -69,9 +69,13 @@ problem or `both` for both calculations. Interacting channels require batched
 RI. The coupled solver uses distributed complex Hermitian ELPA and requires
 a positive definite stability matrix. See `exciton_momentum.dat` for the
 indices of $k$, $k+Q$ and, for a coupled run, $k-Q$. The driver skips
-vertical spectra. When interpolating from even grids, enable
+vertical spectra. Use ExciView only at $Q=0$ until it reads this momentum map.
+
+The file-based driver uses the unscreened, truncated Coulomb interaction
+$V_{\mathrm{cut}}(Q)$ for exchange, including at $Q=0$.
+When interpolating from even grids, enable
 [`bse_w_boundary_average`](docs/manual.html#bse_w_boundary_average) to
-average the boundary images of $W(q)$ and $V(Q)$.
+average the boundary images of $W(q)$ and $V_{\mathrm{cut}}(Q)$.
 
 The [`MolecularLri` C++ API](src/bse/molecular_lri.h) provides the Hartree
 and screened terms of both $A_Q$ and $B_Q$. Use `MomentumScope::paired`
