@@ -176,8 +176,11 @@ void write_bse_matrix_local(const fs::path &file,
                    << bse_matrix_element.imag() << '\n';
         }
     }
+    output.close();
     if (!output) throw std::runtime_error("failed while writing " + file.string());
 }
+
+enum class ChannelBlock { A, Aminus, B };
 
 void assemble_channel_matrix(
     std::vector<Complex> &matrix,
@@ -186,12 +189,13 @@ void assemble_channel_matrix(
     const InputParameters &options,
     const InteractionCoefficients &coefficients,
     const std::vector<Complex> &hartree,
-    const std::vector<Complex> &screened, bool opposite = false)
+    const std::vector<Complex> &screened, ChannelBlock block = ChannelBlock::A)
 {
     matrix.assign(static_cast<std::size_t>(descriptor.lld())
                       * descriptor.n_loc(),
                   Complex{});
-    add_qp_diagonal(matrix, descriptor, qp, options, opposite);
+    if (block != ChannelBlock::B)
+        add_qp_diagonal(matrix, descriptor, qp, options, block == ChannelBlock::Aminus);
     if (coefficients.hartree != 0.0 && hartree.size() != matrix.size())
         throw std::runtime_error("missing Hartree matrix for BSE channel");
     if (coefficients.screened != 0.0 && screened.size() != matrix.size())
@@ -828,6 +832,44 @@ void run_bse(const InputParameters &options,
         }
     }
     molecular.release_interactions();
+    // A failed A(Q) check can stop the first TDA channel even in "both" mode.
+    // Export all requested blocks first, reusing one rank-local buffer and the
+    // existing RI kernels. Release the buffer before the checks and solves.
+    if (options.out_bse_ab)
+    {
+        ScopedTimer timer(global::profiler, "write_bse_ab_matrices",
+                          "Write BSE matrices (out_bse_ab)", dataset->comm_h.comm);
+        std::vector<Complex> block;
+        auto block_memory = watch_memory("bse_calculation.output_block", block);
+        for (const auto &spin : options.bse_spin_types)
+        {
+            const auto coefficients = interaction_coefficients(spin);
+            const auto write = [&](const char *name, const std::vector<Complex> &matrix) {
+                write_bse_matrix_local(bse_matrix_file(options, name, spin, rank), name,
+                                       spin, coefficients, matrix, descriptor, qp,
+                                       options, rank, nranks);
+            };
+            if (tda_assemble_in_place)
+            {
+                write("A", tda_channel_matrix);
+                continue;
+            }
+            assemble_channel_matrix(block, descriptor, qp, options, coefficients,
+                                    hartree_a, screened_a);
+            write("A", block);
+            if (!options.solve_full()) continue;
+            if (options.finite_q())
+            {
+                if (distinct_opposite)
+                    assemble_channel_matrix(block, descriptor, qp, options, coefficients,
+                                            hartree_minus, screened_minus, ChannelBlock::Aminus);
+                write("Aminus", block);
+            }
+            assemble_channel_matrix(block, descriptor, qp, options, coefficients,
+                                    hartree_b, screened_b, ChannelBlock::B);
+            write("B", block);
+        }
+    }
     //6. Assemble the channel matrices, check their symmetry, and diagonalize them with ELPA.
     const auto validate_a = [&](const std::vector<Complex> &matrix, const char *name) {
         const auto check = check_hermitian(matrix, descriptor, PARAM.constants.matrix_symmetry_threshold);
@@ -871,16 +913,6 @@ void run_bse(const InputParameters &options,
                 ScopedTimer timer(global::profiler, "check_tda_a_matrix",
                                   "Check TDA A-matrix Hermiticity", dataset->comm_h.comm);
                 validate_a(matrix, "A(Q)");
-            }
-
-            if (options.out_bse_ab)
-            {
-                ScopedTimer timer(global::profiler, "write_bse_a_matrix",
-                                  "Write BSE A matrix (out_bse_ab)", dataset->comm_h.comm);
-                write_bse_matrix_local(
-                    bse_matrix_file(options, "A", spin_type, rank), "A",
-                    spin_type, channel_coefficients, matrix, descriptor, qp,
-                    options, rank, nranks);
             }
 
             if (options.bse_solver == "lanczos")
@@ -1061,7 +1093,7 @@ void run_bse(const InputParameters &options,
                 interaction_coefficients(spin_type);
             std::vector<Complex> matrix_a;
             auto matrix_a_memory = watch_memory("matrix_a", matrix_a);
-            std::vector<Complex> matrix_b(local_size, Complex{});
+            std::vector<Complex> matrix_b;
             auto matrix_b_memory = libbse::watch_memory("bse_calculation.matrix_b", matrix_b);
             std::vector<Complex> matrix_minus;
             auto minus_memory = watch_memory("bse_calculation.matrix_minus", matrix_minus);
@@ -1079,8 +1111,8 @@ void run_bse(const InputParameters &options,
             }
             if (distinct_opposite)
             {
-                assemble_channel_matrix(matrix_minus, descriptor, qp, options,
-                                        channel_coefficients, hartree_minus, screened_minus, true);
+                assemble_channel_matrix(matrix_minus, descriptor, qp, options, channel_coefficients,
+                                        hartree_minus, screened_minus, ChannelBlock::Aminus);
                 validate_a(matrix_minus, "A(-Q)");
             }
             else if (options.finite_q())
@@ -1089,15 +1121,8 @@ void run_bse(const InputParameters &options,
             {
                 ScopedTimer timer(global::profiler, "assemble_full_b_matrix",
                                   "Assemble channel full-BSE B matrix", dataset->comm_h.comm);
-                for (std::size_t index = 0; index < local_size; ++index)
-                {
-                    if (channel_coefficients.hartree != 0.0)
-                        matrix_b[index] += channel_coefficients.hartree
-                                           * hartree_b[index];
-                    if (channel_coefficients.screened != 0.0)
-                        matrix_b[index] += channel_coefficients.screened
-                                           * screened_b[index];
-                }
+                assemble_channel_matrix(matrix_b, descriptor, qp, options, channel_coefficients,
+                                        hartree_b, screened_b, ChannelBlock::B);
             }
             // B(Q) = B(-Q)^T. Only a self-inverse Q permits this single-block check.
             if (qp.momentum.self_inverse())
@@ -1107,27 +1132,6 @@ void run_bse(const InputParameters &options,
                 check_symmetric(
                     matrix_b, descriptor,
                     PARAM.constants.matrix_symmetry_threshold);
-            }
-
-            if (options.out_bse_ab)
-            {
-                ScopedTimer timer(global::profiler, "write_bse_ab_matrices",
-                                  "Write BSE A and B matrices (out_bse_ab)", dataset->comm_h.comm);
-                // With bse_tda both the TDA loop has already written the same A.
-                if (!options.solve_tda())
-                    write_bse_matrix_local(
-                        bse_matrix_file(options, "A", spin_type, rank), "A",
-                        spin_type, channel_coefficients, matrix_a, descriptor,
-                        qp, options, rank, nranks);
-                write_bse_matrix_local(
-                    bse_matrix_file(options, "B", spin_type, rank), "B",
-                    spin_type, channel_coefficients, matrix_b, descriptor, qp,
-                    options, rank, nranks);
-                if (options.finite_q())
-                    write_bse_matrix_local(
-                        bse_matrix_file(options, "Aminus", spin_type, rank), "Aminus",
-                        spin_type, channel_coefficients, matrix_minus, descriptor, qp,
-                        options, rank, nranks);
             }
 
             if (rank == 0)

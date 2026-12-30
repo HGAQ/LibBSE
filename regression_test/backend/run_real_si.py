@@ -215,6 +215,46 @@ def check_coupled_output(case, spin, n, nstates, ranks, both):
     return a, am, b
 
 
+def check_nonhermitian_output(executable, work, options):
+    """Use the even-grid interpolation error to exercise the finite-Q failure path."""
+    reference = {}
+    for mode, dump in (('tda', True), ('full', True), ('both', True), ('both', False)):
+        case = work / f'nonhermitian_{mode}_{dump}'
+        # A single TDA channel also exercises in-place assembly.
+        spins = 'singlet' if mode == 'tda' else 'singlet triplet'
+        opts = dict(options, bse_q='1/4 0 0', bse_w_boundary_average='false',
+                    bse_tda=mode, bse_spin_types=spins, out_bse_ab=str(dump).lower())
+        try:
+            run_bse(executable, case, opts, 2)
+        except RuntimeError as error:
+            if 'finite-Q A(Q) is not Hermitian' not in str(error):
+                raise
+        else:
+            raise ValueError('a non-Hermitian finite-Q matrix reached the solver')
+
+        out = case / 'libbse.d'
+        if any(out.glob('Excitation_*')):
+            raise ValueError('unexpected eigenpairs for a non-Hermitian matrix')
+        names = ('A',) if mode == 'tda' else ('A', 'Aminus', 'B')
+        expected = {f'BSE_{name}_{spin}_{rank}.dat' for name in names
+                    for spin in spins.split() for rank in range(2)} if dump else set()
+        np.testing.assert_equal(sorted(p.name for p in out.glob('BSE_*.dat')), sorted(expected))
+        if not dump:
+            continue
+        for spin in spins.split():
+            for name in names:
+                matrix, _ = read_bse_matrix(out, name, spin, 4)
+                if not np.isfinite(matrix).all() or not matrix.any():
+                    raise ValueError(f'invalid {name} output for {spin}')
+                key = (spin, name)
+                if key in reference:
+                    np.testing.assert_allclose(matrix, reference[key], atol=1e-10, rtol=0)
+                reference[key] = matrix
+        a = reference['singlet', 'A']
+        if np.max(abs(a - a.conj().T)) <= 1e-6:
+            raise ValueError('diagnostic output lost the Hermiticity violation')
+
+
 def check_finite_q_full(executable, work):
     fixture = work / 'fixture'
     electronic = fixture / 'electronic'
@@ -269,6 +309,7 @@ def check_finite_q_full(executable, work):
                 positive[spin] = (a, am, b)
             else:
                 np.testing.assert_allclose((am, a, b.T), positive[spin], atol=1e-10, rtol=0)
+    check_nonhermitian_output(executable, work, opts)
 
 
 def main():
