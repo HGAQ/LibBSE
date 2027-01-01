@@ -54,7 +54,7 @@ struct InputParameters
     double chi0_frequency_ha = 0.0;
     // Number of lowest KS states summed in chi0; -1 uses every state in the files.
     int chi0_nstates = -1;
-    bool bse_w_boundary_average = false; // symmetric even-grid endpoint images for W
+    bool bse_w_boundary_average = false; // symmetric even-grid endpoint images for W and finite-Q V
     bool bse_2d_lr_correction = false;
     std::string bse_2d_lr_mode = "full"; // full | gamma_only
     // Required when 2D LR correction is on: the 2D polarizability alpha
@@ -105,6 +105,9 @@ struct InputParameters
     int bse_lanczos_max_steps = 5000;
     std::vector<std::string> bse_spin_types{"singlet", "triplet"};
     std::string bse_tda = "both";
+    // Total exciton momentum in fractional reciprocal coordinates.
+    std::array<double, 3> bse_q{};
+    bool finite_q() const noexcept;
     int bse_use_fine_kgrid = 1;
     // Write the assembled BSE matrices A (and B for the full BSE) of every
     // spin channel: one text file per MPI rank with its local block-cyclic

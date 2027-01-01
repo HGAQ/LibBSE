@@ -328,6 +328,7 @@ void calculate_gaps(QuasiparticleBands &qp_bands, const InputParameters &options
     double cbm = std::numeric_limits<double>::max();
     double vbm = -std::numeric_limits<double>::max();
     qp_bands.direct_gap_ry = std::numeric_limits<double>::max();
+    qp_bands.transition_gap_ry = std::numeric_limits<double>::max();
     for (int ik = 0; ik != qp_bands.nk; ++ik)
     {
         const auto offset = static_cast<std::size_t>(ik) * qp_bands.nbands;
@@ -341,6 +342,10 @@ void calculate_gaps(QuasiparticleBands &qp_bands, const InputParameters &options
         {
             ck = std::min(ck, qp_bands.energies_ry[offset + ib]);
         }
+        const auto electron = static_cast<std::size_t>(qp_bands.momentum.plus(ik)) * qp_bands.nbands;
+        const auto begin = qp_bands.energies_ry.begin() + electron;
+        const double cq = *std::min_element(begin + options.nocc, begin + qp_bands.nbands);
+        qp_bands.transition_gap_ry = std::min(qp_bands.transition_gap_ry, cq - vk);
         vbm = std::max(vbm, vk);
         cbm = std::min(cbm, ck);
         qp_bands.direct_gap_ry = std::min(qp_bands.direct_gap_ry, ck - vk);
@@ -395,6 +400,12 @@ QuasiparticleBands read_qp_bands(const InputParameters &options, const librpa_in
     else
     {
         throw std::invalid_argument("unsupported quasiparticle format: " + format);
+    }
+    if (options.finite_q())
+    {
+        std::vector<KPoint> points;
+        for (const auto &k : dataset.kfrac_band_list) points.push_back({k.x, k.y, k.z});
+        qp_bands.momentum = ExcitonMomentum(points, options.bse_q);
     }
     calculate_gaps(qp_bands, options);
     if (rank == 0)

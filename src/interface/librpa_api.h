@@ -49,11 +49,12 @@ libbse::TensorMap<libbse::Complex> build_bare_coulomb(
 libbse::TensorMap<libbse::Complex> build_bare_full_coulomb(
     librpa_int::Dataset &dataset);
 
-// Dense cut Coulomb matrix of all auxiliary functions (all atoms in atom
-// order, row major) at q = 0, which is all the Hartree kernel needs:
-//   sum_R V_PQ(R) = Re V_PQ(q=0)
-// for V(R) of build_bare_coulomb. coulomb_block_views lists the cut Coulomb
-// blocks V_IJ(q) (of Dataset::vq_cut or of a node-shared store).
+// Dense cut Coulomb matrix in atom order (row major), or an empty
+// vector if Q needs interpolation from the SCF cell.
+std::vector<libbse::Complex> build_bare_coulomb_q(
+    const librpa_int::Dataset &dataset,
+    const std::vector<libbse::CoulombBlockView> &coulomb_block_views,
+    const std::array<double, 3> &momentum);
 std::vector<libbse::Complex> build_bare_coulomb_gamma(
     const librpa_int::Dataset &dataset,
     const std::vector<libbse::CoulombBlockView> &coulomb_block_views);

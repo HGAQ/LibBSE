@@ -118,7 +118,7 @@ MatrixCheckSolution check_matrix(const std::vector<Complex> &matrix,
                   << matrix_name << '^' << symbol << "||_F = "
                   << result.relative_error << '\n'
                   << "|  CHECK " << (result.passed ? "PASS" : "WARNING")
-                  << ": Matrix " << matrix_name << " is "
+                  << ": Matrix " << matrix_name << (result.passed ? " is " : " is not ")
                   << (conjugate ? "Hermitian" : "symmetric")
                   << " under threshold " << threshold << '\n';
     }
